@@ -17,7 +17,7 @@ export class EffectsBrowser {
 
   // Applies fn(clip) to each selected V1 clip, or to the project look when none is selected.
   toClips(label, fnClip, fnLook) {
-    const sel = this.store.selected().filter((s) => s.track.kind === "video");
+    const sel = this.store.selected().filter((s) => s.track.kind === "video" || s.track.kind === "layer");
     if (!sel.length && !fnLook) { toast(t("selectClipFirst"), "info"); return; }
     this.store.change((p) => {
       if (sel.length) for (const s of sel) { const f = this.store.findClip(s.clip.id); if (f) fnClip(f.clip); }

@@ -27,9 +27,22 @@ It looks and works like a pro editor:
   play controls, Exact preview and **Export frame** (PNG into the project's `exports` folder).
 - **Source** monitor: double-click a file in the Project panel, mark In/Out (`I`, `O`),
   then **Insert** (`,`) or **Overwrite** (`.`) at the playhead.
-- **Effect Controls**: Motion (position, scale, rotation, push-in), Opacity, Time Remapping
-  (speed), Volume, the title or light leak, the selected transition. With nothing selected:
-  the sequence settings. Blue numbers can be dragged or clicked to type; double-click resets.
+- **Effect Controls**: Motion (position, scale, rotation, push-in, fill or fit the frame), Opacity
+  and **blend mode**, Time Remapping (speed), Volume, the title or light leak, the selected
+  transition. With nothing selected: the sequence settings. Blue numbers can be dragged or
+  clicked to type; double-click resets.
+- **Keyframes**: click the ⏱ stopwatch of Position, Scale, Rotation, Opacity or Volume to animate
+  it. Changing the value at another time adds a key there; ◀ ◆ ▶ go to the previous key, add or
+  remove a key, go to the next. When the panel is wide, the keys show on lanes at the right: drag
+  a key to move it, right-click it for Linear, Ease in and out, Ease in, Ease out or Hold, select
+  it and press `Delete` to remove it. Keys also show as small diamonds on the clip in the timeline.
+- **Video tracks**: V1 plus as many tracks above it as you like (the **+** button in the timeline
+  bar, or right-click a track → Add video track / Add audio track / Delete track). Clips on V2 and
+  up are drawn over the tracks below, with their opacity and one of 27 **blend modes** (Normal,
+  Dissolve, Darken, Multiply, Color Burn, Linear Burn, Darker Color, Lighten, Screen, Color Dodge,
+  Linear Dodge, Lighter Color, Overlay, Soft Light, Hard Light, Vivid Light, Linear Light,
+  Pin Light, Hard Mix, Difference, Exclusion, Subtract, Divide, Hue, Saturation, Color,
+  Luminosity). Drag a clip up or down to move it to another video track (or another sound track).
 - **Color** (right): Basic Correction (input LUT, white balance, tone), Creative (8 looks +
   intensity, custom .cube, faded film, sharpen, vibrance), RGB **Curves**, **Color Wheels**
   (shadows, midtones, highlights) and **Vignette**, each with an on/off switch. It grades the

@@ -110,3 +110,21 @@ export function browse({ title, mode = "any", kinds = "video,audio,image", start
 }
 
 export { apply };
+
+// A small right-click menu at (x, y). items: [{label, onClick, disabled, sep, checked}].
+export function contextMenu(x, y, items) {
+  document.querySelectorAll(".ctx-menu").forEach((m) => m.remove());
+  const menu = h("div", { class: "menu ctx-menu" });
+  for (const it of items) {
+    if (it.sep) { menu.append(h("div", { class: "menu-sep" })); continue; }
+    menu.append(h("button", { disabled: !!it.disabled, class: it.checked ? "checked" : "", onclick: (e) => { e.stopPropagation(); menu.remove(); it.onClick?.(); } }, it.label));
+  }
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + "px";
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + "px";
+  menu.style.insetInlineEnd = "auto";
+  const close = (e) => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener("pointerdown", close, true); } };
+  setTimeout(() => document.addEventListener("pointerdown", close, true));
+  return menu;
+}

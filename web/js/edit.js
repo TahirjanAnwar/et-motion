@@ -98,3 +98,50 @@ export function marksCsv(project, fmt) {
   }
   return rows.map((r) => r.map((v) => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v)).join(",")).join("\r\n") + "\r\n";
 }
+
+// ---------- video and audio tracks ----------
+// V1 is kind "video"; the upper video tracks (V2, V3 ...) are kind "layer" and are listed top first.
+export const isVideoKind = (k) => k === "video" || k === "layer";
+export const isSoundKind = (k) => k === "audio" || k === "music";
+
+// Video tracks from the bottom (V1) up.
+export function videoTracks(project) {
+  return [...project.tracks.filter((t) => t.kind === "video"), ...project.tracks.filter((t) => t.kind === "layer").reverse()];
+}
+
+// The project look (Color panel → All clips) applies to video files on every track and to pictures on V1.
+export function lookFor(project, clip, track) {
+  const m = project.media[clip.media];
+  return track.kind === "video" || m?.kind === "video" ? project.settings.look : null;
+}
+
+// A clip on V1 fills the frame unless set to Fit; on the upper tracks it fits (whole picture shows).
+export const fitOf = (clip, track) => clip.fit || (track.kind === "layer" ? "fit" : "fill");
+
+// Adds a video track on top of the others ("layer") or an audio track under the others ("audio").
+export function addTrack(project, kind) {
+  const prefix = kind === "layer" ? "v" : "a";
+  let n = 2;
+  while (project.tracks.some((t) => t.id === prefix + n)) n++;
+  const tr = { id: prefix + n, kind, name: "", clips: [] };
+  const tracks = project.tracks;
+  if (kind === "layer") {
+    const i = tracks.findIndex((t) => t.kind === "layer" || t.kind === "video");
+    tracks.splice(i < 0 ? tracks.length : i, 0, tr);
+  } else {
+    let i = -1;
+    tracks.forEach((t, k) => { if (t.kind === "audio") i = k; });
+    tracks.splice(i < 0 ? tracks.length : i + 1, 0, tr);
+  }
+  return tr;
+}
+
+// Only added tracks can be removed (V1, A1, the music, titles and light tracks stay).
+export const canDeleteTrack = (track) => track && (track.kind === "layer" || (track.kind === "audio" && track.id !== "a1"));
+
+export function deleteTrack(project, id) {
+  const tr = project.tracks.find((t) => t.id === id);
+  if (!canDeleteTrack(tr)) return false;
+  project.tracks = project.tracks.filter((t) => t !== tr);
+  return true;
+}

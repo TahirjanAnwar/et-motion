@@ -404,3 +404,29 @@ button.big { padding: 8px 14px; font-size: 13px; width: 100%; justify-content: c
 .mixer { height: auto; min-height: calc(100% - 30px); }
 .fader-wrap { min-height: 140px; }
 .fader { height: auto; min-height: 140px; align-self: stretch; }
+
+/* ---------- round 2: keyframes, upper tracks, blend modes ---------- */
+.prop.kf-row, .prop.kf-head { grid-template-columns: 18px minmax(84px, 40%) 1fr auto; }
+#effect-controls.wide .prop { grid-template-columns: 18px minmax(84px, 22%) minmax(70px, 1fr) 66px 45%; }
+#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(84px, 22%) minmax(70px, 1fr) 66px 45%; }
+.kf-lane { display: none; width: 100%; height: 20px; background: #1a1a1a; border-radius: 2px; cursor: pointer; }
+.kf-ruler { height: 18px; cursor: col-resize; }
+#effect-controls.wide .kf-lane { display: block; }
+.prop.kf-head { display: none; }
+#effect-controls.wide .prop.kf-head { display: grid; position: sticky; top: 0; z-index: 2; background: var(--panel, #232323); }
+.prop .name.dim { color: var(--dim); font-size: 10px; }
+button.stopwatch { background: none; border: none; padding: 0; color: #7d7d7d; font-size: 12px; cursor: pointer; line-height: 1; }
+button.stopwatch.on { color: #4f97f2; }
+button.stopwatch:hover { color: #cfcfcf; }
+.kf-btns { display: inline-flex; gap: 1px; align-items: center; }
+.kf-btns.off { visibility: hidden; }
+.kf-btn { background: none; border: none; padding: 0 3px; color: #9a9a9a; font-size: 9px; min-width: 0; cursor: pointer; line-height: 1; }
+.kf-btn:hover { color: #fff; }
+.kf-btn.kf-add { font-size: 11px; }
+.kf-btn.kf-add.on { color: #4f97f2; }
+.ctx-menu { top: auto; inset-inline-end: auto; }
+.menu-sep { height: 1px; background: #333; margin: 3px 4px; }
+.menu button.checked::before { content: "✓ "; }
+.menu button:disabled { opacity: .45; pointer-events: none; }
+/* time runs left to right everywhere (like the timeline), also in Uyghur and Arabic */
+.kf-btns, .kf-lane { direction: ltr; }

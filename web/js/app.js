@@ -15,7 +15,7 @@ import { EffectsBrowser } from "./effectsbrowser.js";
 import { ProjectPanel, InfoPanel, MarkersPanel, HistoryPanel } from "./projectpanel.js";
 import { SourceMonitor, ScrubBar, Scopes, AudioMixer } from "./monitors.js";
 import { MeterPanel } from "./meter.js";
-import { cutAt, removeRange, rippleDelete } from "./edit.js";
+import { cutAt, removeRange, rippleDelete, isVideoKind } from "./edit.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
@@ -94,7 +94,7 @@ function addEdit(all = false) {
       for (const s of sel) { const f = store.findClip(s.clip.id); if (f && !f.track.lock && tm > f.clip.start + EPS && tm < f.clip.start + f.clip.dur - EPS) cutAt(f.track, tm); }
       return;
     }
-    for (const tr of unlocked(p)) if (all || tr.kind === "video" || tr.kind === "audio") cutAt(tr, tm);
+    for (const tr of unlocked(p)) if (all || isVideoKind(tr.kind) || tr.kind === "audio") cutAt(tr, tm);
   }, { label: t("hAddEdit") });
 }
 
@@ -276,7 +276,7 @@ function keys(e) {
   else if (lk === "w") rippleTrim(true);
   else if (lk === "f") matchFrame();
   else if (lk === "s") toggleSnap();
-  else if (k === "Delete" || k === "Backspace") { did(); deleteSelected(sh); }
+  else if (k === "Delete" || k === "Backspace") { did(); if (!(ec.kfSel && layout.focused === "pane-ec" && ec.deleteSelectedKey())) deleteSelected(sh); }
   else if (k === "+" || k === "=") timeline.zoom(1.4);
   else if (k === "-") timeline.zoom(1 / 1.4);
   else if (k === "\\") timeline.fit();
@@ -376,7 +376,7 @@ async function main() {
   timeline = new Timeline($("#timeline"), store, { onSeek: (tm) => viewer.seek(tm), getTime: () => viewer.t });
   jobsBar = new JobsBar($("#jobs"));
   jobsBar.render();
-  ec = new EffectControls($("#effect-controls"), store);
+  ec = new EffectControls($("#effect-controls"), store, { getTime: () => viewer.t, seek: (tm) => { viewer.pause(); viewer.seek(Math.round(tm * store.fps) / store.fps); } });
   ec.onDelete = () => deleteSelected(false);
   ec.onOpenLumetri = () => layout.showTab("pane-right", "color");
   lumetri = new Lumetri($("#lumetri"), store);
@@ -413,6 +413,7 @@ async function main() {
   viewer.onTime((tm, playing) => {
     if (playing) timeline.follow_(tm);
     timeline.invalidate();
+    ec.onTime();
     const tc = fmtTC(tm, store.fps);
     $("#t-time").textContent = tc; $("#tl-time").textContent = tc;
     if (playing !== wasPlaying) { wasPlaying = playing; $("#t-play").innerHTML = icon(playing ? "pause" : "play", 18); $("#t-play").title = playing ? t("pause") : t("play"); }
@@ -473,6 +474,7 @@ async function main() {
   $("#tl-snap").onclick = toggleSnap;
   $("#tool-split").onclick = () => addEdit(false);
   $("#tool-delete").onclick = () => deleteSelected(false);
+  $("#tl-addtrack").onclick = (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); timeline.addTrackMenu(r.left, r.bottom + 2); };
   $("#tool-title").onclick = () => addTitle("text");
   $("#tool-light").onclick = () => addLight();
   $("#zoom-in").onclick = () => timeline.zoom(1.4);

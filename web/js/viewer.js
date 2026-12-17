@@ -1,13 +1,14 @@
 // The Program monitor: plays the timeline live (video elements + WebGL grade + overlay canvas + sound),
 // or plays the rendered preview file ("exact preview") when it is up to date.
 import { PictureGL } from "./gl.js";
-import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, motionOf } from "./grade.js";
+import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS } from "./grade.js";
+import { motionAt, opacityAt, volAt } from "./keyframes.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume } from "./meter.js";
-import { transitionWindows, trackGain } from "./edit.js";
+import { transitionWindows, trackGain, videoTracks, lookFor, fitOf } from "./edit.js";
 
-const POOL = 5;
+const POOL = 8;
 const PUSH_ZOOM = 0.07;
 const dbToGain = (db) => Math.pow(10, (db || 0) / 20);
 
@@ -185,24 +186,31 @@ export class Viewer {
     return s;
   }
 
-  // The clips to show now: one, or two during a transition (with its progress).
+  // The clips to show now on V1: one, or two during a transition (with its progress); and the clips
+  // of the upper video tracks, bottom first.
   activeLayers() {
+    const p = this.store.project, t = this.t;
+    const stack = [];
+    for (const tr of videoTracks(p).slice(1)) {
+      if (tr.hide) continue;
+      const c = tr.clips.find((x) => t >= x.start - 1e-6 && t < x.start + x.dur - 1e-6);
+      if (c) stack.push({ clip: c, track: tr });
+    }
     const tr = this.store.track("video");
-    if (!tr || tr.hide) return { layers: [] };
+    if (!tr || tr.hide) return { layers: [], stack, v1: tr };
     const fps = this.store.fps;
     for (const w of transitionWindows(tr.clips, fps)) {
-      if (this.t >= w.t0 - 1e-6 && this.t < w.t1 - 1e-6) return { layers: [w.a, w.b], trans: { id: w.type, t: (this.t - w.t0) / (w.t1 - w.t0) } };
+      if (t >= w.t0 - 1e-6 && t < w.t1 - 1e-6) return { layers: [w.a, w.b], trans: { id: w.type, t: (t - w.t0) / (w.t1 - w.t0) }, stack, v1: tr };
     }
-    const c = this.clipAt("video", this.t);
-    return { layers: c ? [c] : [] };
+    const c = this.clipAt("video", t);
+    return { layers: c ? [c] : [], stack, v1: tr };
   }
 
-  syncSlot(slot, c, withSound) {
+  syncSlot(slot, c, withSound, track) {
     const p = this.store.project, m = p.media[c.media];
     const v = slot.v, want = this.srcTime(c, this.t), speed = (c.speed || 1) * (this.rate || 1);
-    const vt = p.tracks.find((x) => x.kind === "video");
     const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && (c.speed || 1) === 1 && m.audio;
-    const g = sound ? dbToGain(c.vol) * trackGain(p, vt) : 0;
+    const g = sound ? dbToGain(volAt(c, this.t)) * trackGain(p, track) : 0;
     v.muted = !sound || g <= 0;
     if (sound) v.volume = Math.max(0, Math.min(1, g));
     if (this.playing && speed > 0 && speed <= 16) {
@@ -217,21 +225,25 @@ export class Viewer {
 
   updateVideo() {
     const p = this.store.project;
-    const { layers, trans } = this.activeLayers();
-    this.activeIds = layers.map((c) => c.id);
-    const v1 = this.store.track("video")?.clips || [];
-    this.upcomingIds = v1.filter((c) => c.start > this.t && c.start < this.t + 3 && p.media[c.media]?.kind === "video" && !this.activeIds.includes(c.id)).slice(0, POOL - 2).map((c) => c.id);
+    const { layers, trans, stack, v1 } = this.activeLayers();
+    this.activeIds = [...layers.map((c) => c.id), ...stack.map((s) => s.clip.id)];
+    const ahead = [];
+    for (const tr of videoTracks(p)) if (!tr.hide) ahead.push(...tr.clips.filter((c) => c.start > this.t && c.start < this.t + 3 && p.media[c.media]?.kind === "video" && !this.activeIds.includes(c.id)));
+    ahead.sort((a, b) => a.start - b.start);
+    this.upcomingIds = ahead.slice(0, Math.max(0, POOL - this.activeIds.length - 1)).map((c) => c.id);
     const cur = this.clipAt("video", this.t);
     const used = new Set();
-    const out = layers.map((c) => {
+    const one = (c, track, sound) => {
       const m = p.media[c.media];
       let slot = null;
-      if (m?.kind === "video") { slot = this.slotFor(c); if (slot) { this.syncSlot(slot, c, c === cur); used.add(slot); } }
-      return { clip: c, media: m, slot };
-    });
+      if (m?.kind === "video") { slot = this.slotFor(c); if (slot) { this.syncSlot(slot, c, sound, track); used.add(slot); } }
+      return { clip: c, media: m, slot, track };
+    };
+    const out = layers.map((c) => one(c, v1, c === cur));
+    const up = stack.map((s) => one(s.clip, s.track, true));
     for (const s of this.pool) if (!used.has(s) && !s.v.paused) s.v.pause();
     for (const id of this.upcomingIds) { const f = this.store.findClip(id); if (f) this.slotFor(f.clip); }
-    return { layers: out, trans };
+    return { layers: out, trans, stack: up };
   }
 
   image(m) {
@@ -256,20 +268,20 @@ export class Viewer {
     return null;
   }
 
-  layerFor(l, look) {
-    const { clip: c, media: m, slot } = l;
+  layerFor(l) {
+    const { clip: c, media: m, slot, track } = l;
     let source = null, sw = 0, sh = 0;
     if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
     else if (m?.kind === "image") { const im = this.image(m); if (im) { source = im; sw = im.naturalWidth; sh = im.naturalHeight; } }
     if (!source) return null;
-    const stack = gradeStack(look, c.grade);
+    const stack = gradeStack(lookFor(this.store.project, c, track), c.grade);
     const luts = stackLuts(stack);
     const ready = luts.every((x) => this.getLut(x));
     const key = stack.length ? JSON.stringify(stack) + (ready ? "" : "~") : "";
     const lut = key ? this.gl.lut(key, () => bakeLut(stack, (x) => this.getLut(x))) : null;
     const sp = spatial(stack);
     const zoom = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (this.t - c.start) / c.dur)) : 1;
-    return { source, sw, sh, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionOf(c), opacity: c.opacity ?? 100, frameH: this.store.project.settings.height };
+    return { source, sw, sh, fit: fitOf(c, track), lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: this.store.project.settings.height };
   }
 
   syncSound(force = false) {
@@ -289,7 +301,7 @@ export class Viewer {
         let a = this.audios.get(c.id);
         if (!a) { const el = new Audio(); el.preload = "auto"; el.src = this.mediaUrl(m); attach(el); a = { el, clip: c.id }; this.audios.set(c.id, a); }
         const exp = c.in + (this.t - c.start);
-        let g = dbToGain(c.vol) * tg;
+        let g = dbToGain(volAt(c, this.t)) * tg;
         const lt = this.t - c.start;
         if (c.fadeIn && lt < c.fadeIn) g *= lt / c.fadeIn;
         if (c.fadeOut && c.dur - lt < c.fadeOut) g *= Math.max(0, (c.dur - lt) / c.fadeOut);
@@ -313,17 +325,18 @@ export class Viewer {
       for (const fn of this.drawListeners) fn();
       return;
     }
-    const { layers, trans } = this.updateVideo();
+    const { layers, trans, stack } = this.updateVideo();
     if (this.playing) this.syncSound(false);
-    const look = p.settings.look;
-    const gl = layers.map((l) => this.layerFor(l, look));
+    const gl = layers.map((l) => this.layerFor(l));
+    const up = stack.map((l) => this.layerFor(l));
+    const all = [...layers, ...stack];
     let drawn = false;
-    if (gl.length && gl.every(Boolean)) {
+    if (all.length && gl.every(Boolean) && up.every(Boolean)) {
       const tt = trans ? { type: TRANSITIONS[trans.id]?.[1] ?? 0, t: trans.t } : null;
-      drawn = this.gl.draw(gl, tt);
+      drawn = this.gl.draw(gl, tt, up);
       this.lastKey = this.activeIds.join();
-    } else if (layers.length && this.lastKey === this.activeIds.join()) drawn = true;   // keep the last picture while loading
-    if (!drawn) { if (!layers.length) this.gl.clear(); else if (this.lastKey && !layers.some((l) => this.lastKey.includes(l.clip.id))) this.gl.clear(); }
+    } else if (all.length && this.lastKey === this.activeIds.join()) drawn = true;   // keep the last picture while loading
+    if (!drawn) { if (!all.length) this.gl.clear(); else if (this.lastKey && !all.some((l) => this.lastKey.includes(l.clip.id))) this.gl.clear(); }
     const o = this.ovCanvas.getContext("2d");
     const W = this.ovCanvas.width, H = this.ovCanvas.height;
     o.clearRect(0, 0, W, H);

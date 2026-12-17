@@ -220,12 +220,16 @@ export class AudioMixer {
     const p = this.store.project, el = this.el;
     el.replaceChildren();
     if (!p) return;
-    const tracks = p.tracks.filter((x) => x.kind !== "overlay");
+    // video tracks (their camera sound) from V1 up, then the sound tracks
+    const vids = [...p.tracks.filter((x) => x.kind === "video"), ...p.tracks.filter((x) => x.kind === "layer").reverse()];
+    const tracks = [...vids, ...p.tracks.filter((x) => x.kind === "audio" || x.kind === "music")];
     const name = { v1: t("tCameraSound"), a1: t("tSound"), m1: t("tMusic") };
     const strips = h("div", { class: "mixer" });
     let n = 1;
     for (const tr of tracks) {
-      const label = tr.kind === "video" ? "V1" : "A" + n++;
+      const vi = vids.indexOf(tr);
+      const label = vi >= 0 ? "V" + (vi + 1) : "A" + n++;
+      if (vi > 0 && !name[tr.id]) name[tr.id] = t("tCameraSound");
       const fader = h("input", { type: "range", min: -60, max: 6, step: 0.5, value: tr.vol || 0, class: "fader", orient: "vertical" });
       const val = h("span", { class: "val" }, `${(tr.vol || 0) > 0 ? "+" : ""}${tr.vol || 0} dB`);
       let snap = null;

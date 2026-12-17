@@ -94,7 +94,11 @@ export function run(cmd, args, { cwd, onStderr, onStdout, signal, binary = false
       signal?.children?.delete(child);
       if (signal?.cancelled) return reject(new CancelledError());
       if (code !== 0) {
-        const tail = err.trim().split(/\r?\n/).slice(-6).join("\n");
+        // the real cause, without FFmpeg's closing lines that follow every error
+        const noise = /Task finished with error|Terminating thread|Could not open encoder|Nothing was written|Error while filtering|Conversion failed/;
+        const lines = err.trim().split(/\r?\n/);
+        const useful = lines.filter((l) => !noise.test(l));
+        const tail = (useful.length ? useful : lines).slice(-6).join("\n");
         return reject(new Error(`${path.basename(cmd)} failed (${code}): ${tail}`));
       }
       const buf = Buffer.concat(out);

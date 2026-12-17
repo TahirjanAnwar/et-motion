@@ -19,7 +19,7 @@ export class Lumetri {
   // The clip being graded (or null for the project look).
   clip() {
     if (this.target === "look") return null;
-    const v = this.store.selected().find((s) => s.track.kind === "video");
+    const v = this.store.selected().find((s) => s.track.kind === "video" || s.track.kind === "layer");
     return v ? v.clip : null;
   }
   grade(p) {

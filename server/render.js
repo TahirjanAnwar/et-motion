@@ -10,14 +10,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { run, ffmpegPath, hasNvenc, hash, clamp, readJson } from "./util.js";
 import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parseCube, TRANSITIONS, motionOf, hasMotion, vignetteAt } from "../web/js/grade.js";
-import { transitionWindows, trackGain } from "../web/js/edit.js";
+import { transitionWindows, trackGain, videoTracks, lookFor, fitOf } from "../web/js/edit.js";
+import { motionKeyed, propExpr, keysOf, valueAt } from "../web/js/keyframes.js";
+import { blendKind, lut2Expr } from "../web/js/blend.js";
 import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
 import { overlayClips } from "../web/js/fx.js";
 
 export { soundRanges, duckGain };
 
-export const RENDER_VERSION = 2;
+export const RENDER_VERSION = 3;
 export const PUSH_ZOOM = 0.07;
 
 export function outputSize(project, res) {
@@ -71,26 +73,44 @@ function encoderArgs(H, master) {
     : ["-c:v", "libx264", "-preset", master ? "medium" : "veryfast", "-crf", master ? "16" : "22", "-pix_fmt", "yuv420p"];
 }
 
-// Splits V1 into clip, transition and gap segments on the frame grid.
+// Splits V1 into clip, transition and gap segments on the frame grid. Segments outside transitions are
+// also cut where clips of the upper video tracks start or end, so a small change there renders little.
+// Each segment lists the upper-track clips it shows (bottom first) with the frames they cover.
 export function videoSegments(project) {
   const fps = project.settings.fps;
   const end = Math.round(timelineEnd(project) * fps);
   const vt = project.tracks.find((t) => t.kind === "video");
   const v1 = (vt && !vt.hide ? vt.clips : []).slice().sort((a, b) => a.start - b.start);
   const wins = transitionWindows(v1, fps);
-  const segs = [];
+  const base = [];
   let f = 0;
   for (const c of v1) {
     let f0 = Math.max(f, Math.round(c.start * fps)), f1 = Math.round((c.start + c.dur) * fps);
     const tin = wins.find((w) => w.b === c), tout = wins.find((w) => w.a === c);
     if (tin) f0 = Math.max(f0, tin.f1);
     if (tout) f1 = Math.min(f1, tout.f0);
-    if (f0 > f && !tin) segs.push({ f0: f, f1: f0, clip: null });
-    if (f1 > f0) segs.push({ f0, f1, clip: c });
+    if (f0 > f && !tin) base.push({ f0: f, f1: f0, clip: null });
+    if (f1 > f0) base.push({ f0, f1, clip: c });
     f = Math.max(f, f1);
-    if (tout && tout.f1 > tout.f0) { segs.push({ f0: tout.f0, f1: tout.f1, clip: c, next: tout.b, trans: tout.type }); f = tout.f1; }
+    if (tout && tout.f1 > tout.f0) { base.push({ f0: tout.f0, f1: tout.f1, clip: c, next: tout.b, trans: tout.type }); f = tout.f1; }
   }
-  if (end > f) segs.push({ f0: f, f1: end, clip: null });
+  if (end > f) base.push({ f0: f, f1: end, clip: null });
+  const upper = [];
+  for (const tr of videoTracks(project).slice(1)) {
+    if (tr.hide) continue;
+    for (const c of tr.clips) {
+      const a = Math.round(c.start * fps), b = Math.round((c.start + c.dur) * fps);
+      if (b > a) upper.push({ clip: c, track: tr, a, b });
+    }
+  }
+  const cuts = [...new Set(upper.flatMap((u) => [u.a, u.b]))].sort((x, y) => x - y);
+  const segs = [];
+  for (const sg of base) {
+    const pts = sg.trans ? [] : cuts.filter((x) => x > sg.f0 && x < sg.f1);
+    let s0 = sg.f0;
+    for (const x of [...pts, sg.f1]) { segs.push({ ...sg, f0: s0, f1: x }); s0 = x; }
+  }
+  for (const sg of segs) sg.layers = upper.filter((u) => u.a < sg.f1 && u.b > sg.f0).map((u) => ({ ...u, a: Math.max(u.a, sg.f0), b: Math.min(u.b, sg.f1) }));
   return segs;
 }
 
@@ -138,20 +158,49 @@ function overlayRuns(have, f0, f1) {
   return runs;
 }
 
-// Filters for one clip from timeline frame f0, N frames long. Adds its inputs to args and returns
-// the filter text ending in [out].
-function clipChain(o, clip, f0, N, args, out) {
-  const { project, projectDir, W, H, fps, look } = o;
+// Writes a small text file into the project cache and returns its path for FFmpeg (relative).
+function cacheText(projectDir, sub, text, ext) {
+  const name = hash(text) + ext;
+  const dst = path.join(projectDir, "cache", sub, name);
+  if (!fs.existsSync(dst)) { fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.writeFileSync(dst, text); }
+  return `cache/${sub}/${name}`;
+}
+
+// A noise picture (for the Dissolve blend mode), raw 8-bit grey.
+function noiseMask(projectDir, W, H) {
+  const name = `noise_${W}x${H}.gray`;
+  const dst = path.join(projectDir, "cache", "vig", name);
+  if (!fs.existsSync(dst)) {
+    const buf = Buffer.alloc(W * H);
+    let seed = 99;
+    for (let i = 0; i < buf.length; i++) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; buf[i] = seed >> 23; }
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, buf);
+  }
+  return "cache/vig/" + name;
+}
+
+const inputCount = (args) => args.filter((a) => a === "-i").length;
+const fx = (v) => Number(v.toFixed(6));
+
+// Filters for one clip from timeline frame f0, N frames long. Adds its inputs to args and returns the
+// filter text ending in [out]. flat (V1): the picture over black, yuv444p10le. Otherwise (upper tracks):
+// yuva444p10le with the picture's cover in the alpha.
+// Order like other editors: speed, fill/fit, push-in, sharpen, colour, vignette, then Motion, Opacity.
+export function clipChain(o, clip, track, f0, N, args, out, flat) {
+  const { project, projectDir, W, H, fps } = o;
   const media = project.media[clip.media];
   const D = N / fps;
-  const idx = args.filter((a) => a === "-i").length;
+  const idx = inputCount(args);
   const speed = clip.speed || 1;
   const parts = [];
   if (!media || media.kind === "audio") {
-    return `color=c=black:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuv444p10le[${out}]`;
+    return flat ? `color=c=black:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuv444p10le[${out}]`
+      : `color=c=black@0:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p10le[${out}]`;
   }
   if (!fs.existsSync(media.path)) throw new Error("Missing file: " + media.path);
-  if (media.kind === "image") {
+  const image = media.kind === "image";
+  if (image) {
     args.push("-loop", "1", "-framerate", String(fps), "-t", (D + 0.5).toFixed(4), "-i", media.path);
     parts.push(`[${idx}:v]setpts=PTS-STARTPTS`);
   } else {
@@ -163,43 +212,134 @@ function clipChain(o, clip, f0, N, args, out) {
     parts.push(`[${idx}:v]setpts=(PTS-STARTPTS)/${speed}`);
     if (pre > 0) parts.push(`tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`);
   }
-  parts.push(`fps=${fps}`, `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
+  parts.push(`fps=${fps}`);
+  const fit = fitOf(clip, track) === "fit";
+  const keyed = motionKeyed(clip);
+  const still = !keyed && hasMotion(clip);
+  const opKeys = keysOf(clip, "opacity");
+  const op = clip.opacity ?? 100;
+  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100;
+  if (fit) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic`, "format=yuva444p10le", `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`);
+  else parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
   if (clip.push) {
     const t0 = (f0 / fps - clip.start).toFixed(4);
     parts.push(`scale=w='2*trunc(${W}*(1+${PUSH_ZOOM}*clip((t+${t0})/${clip.dur.toFixed(4)},0,1))/2)':h=-2:eval=frame:flags=bicubic`, `crop=${W}:${H}`);
   }
+  if (alpha) parts.push("format=yuva444p10le");
+  parts.push(`tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`, `trim=end_frame=${N}`, "setpts=PTS-STARTPTS");
+  // colour (on the picture without its alpha)
+  const look = lookFor(project, clip, track);
   const stack = gradeStack(look, clip.grade);
   const sp = spatial(stack);
-  if (sp.sharpen) parts.push(`unsharp=5:5:${sharpenAmount(sp.sharpen).toFixed(3)}:5:5:0`);
+  const col = [];
+  if (alpha) col.push("format=yuva444p10le", "format=yuv444p10le");
+  if (sp.sharpen) col.push(`unsharp=5:5:${sharpenAmount(sp.sharpen).toFixed(3)}:5:5:0`);
   const cube = gradeCube(projectDir, stack);
-  const opacity = (clip.opacity ?? 100) / 100;
-  if (cube || opacity < 1) {
-    parts.push("format=gbrp16le");
-    if (cube) parts.push(`lut3d=file=${cube}:interp=tetrahedral`);
-    if (opacity < 1) parts.push(`colorchannelmixer=rr=${opacity}:gg=${opacity}:bb=${opacity}`);
-  }
-  parts.push(`tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`, `trim=end_frame=${N}`, "setpts=PTS-STARTPTS");
-  let graph = parts.join(",");
-  let last;
-  if (hasMotion(clip)) {
-    const m = motionOf(clip), k = H / project.settings.height;
-    const sw = Math.max(2, Math.round((W * m.scale) / 100 / 2) * 2), sh = Math.max(2, Math.round((H * m.scale) / 100 / 2) * 2);
-    graph += `,format=yuva444p10le,scale=${sw}:${sh}:flags=bicubic`;
-    if (m.rot) graph += `,rotate=a=${((m.rot * Math.PI) / 180).toFixed(6)}:ow='rotw(${((m.rot * Math.PI) / 180).toFixed(6)})':oh='roth(${((m.rot * Math.PI) / 180).toFixed(6)})':c=none`;
-    graph += `[${out}m];color=c=black:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuv444p10le[${out}k];`;
-    graph += `[${out}k][${out}m]overlay=x='(W-w)/2+${(m.x * k).toFixed(2)}':y='(H-h)/2+${(m.y * k).toFixed(2)}':format=yuv444p10:eof_action=pass,format=yuv444p10le`;
-    last = true;
-  } else graph += ",format=yuv444p10le";
+  if (cube) col.push("format=gbrp16le", `lut3d=file=${cube}:interp=tetrahedral`);
+  col.push("format=yuv444p10le");
+  let graph;
+  if (alpha) graph = parts.join(",") + `,split[${out}c][${out}s];[${out}s]format=yuva444p10le,alphaextract[${out}a];[${out}c]` + col.join(",");
+  else graph = parts.join(",") + "," + col.join(",");
   if (sp.vig) {
     const mask = vignetteMask(projectDir, sp.vig, W, H);
-    const mi = args.filter((a) => a === "-i").length;
+    const mi = inputCount(args);
     args.push("-f", "rawvideo", "-pix_fmt", "gray", "-s", `${W}x${H}`, "-i", mask);
-    graph += `[${out}v];[${mi}:v]loop=loop=${N}:size=1:start=0,setpts=N/(${fps}*TB),trim=end_frame=${N}[${out}a];` +
-      `color=c=${sp.vig.amt < 0 ? "black" : "white"}:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p[${out}c];` +
-      `[${out}c][${out}a]alphamerge[${out}w];[${out}v][${out}w]overlay=format=yuv444p10:eof_action=pass,format=yuv444p10le`;
+    graph += `[${out}v];[${mi}:v]loop=loop=${N}:size=1:start=0,setpts=N/(${fps}*TB),trim=end_frame=${N}[${out}vm];` +
+      `color=c=${sp.vig.amt < 0 ? "black" : "white"}:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p[${out}vc];` +
+      `[${out}vc][${out}vm]alphamerge[${out}vw];[${out}v][${out}vw]overlay=format=yuv444p10:eof_action=pass,format=yuv444p10le`;
   }
-  void last;
-  return graph + `[${out}]`;
+  if (!alpha) return graph + `,setsar=1[${out}]`;
+  graph += `[${out}g];[${out}g][${out}a]alphamerge,format=yuva444p10le`;
+  // Motion
+  const k = H / project.settings.height;
+  if (still) {
+    const m = motionOf(clip);
+    const sw = Math.max(2, Math.round((W * m.scale) / 100 / 2) * 2), sh = Math.max(2, Math.round((H * m.scale) / 100 / 2) * 2);
+    const rad = ((m.rot * Math.PI) / 180).toFixed(6);
+    graph += `,scale=${sw}:${sh}:flags=bicubic`;
+    if (m.rot) graph += `,rotate=a=${rad}:ow='rotw(${rad})':oh='roth(${rad})':c=none`;
+    graph += `[${out}m];color=c=black@0:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p10le[${out}k];` +
+      `[${out}k][${out}m]overlay=x='(W-w)/2+${(m.x * k).toFixed(2)}':y='(H-h)/2+${(m.y * k).toFixed(2)}':format=yuv444p10:eof_action=pass,format=yuva444p10le`;
+  } else if (keyed) {
+    // keyframed Motion: the four corners follow the keys frame by frame (the same maths as the preview)
+    const st = `(${fx(clip.in + (f0 / fps - clip.start) * speed)}+in*${fx(speed / fps)})`;
+    const X = propExpr(clip, "x", st), Y = propExpr(clip, "y", st), S = propExpr(clip, "scale", st), R = propExpr(clip, "rot", st);
+    const hw = W / 2 + 1, hh = H / 2 + 1;
+    const cs = `cos((${R})*PI/180)`, sn = `sin((${R})*PI/180)`, sc = `((${S})/100)`;
+    const corner = (dx, dy) => [
+      `${hw}+(${X})*${fx(k)}+${sc}*(${dx}*${cs}-(${dy})*${sn})`,
+      `${hh}+(${Y})*${fx(k)}+${sc}*(${dx}*${sn}+(${dy})*${cs})`,
+    ];
+    const c4 = [corner(-hw, -hh), corner(hw, -hh), corner(-hw, hh), corner(hw, hh)];
+    const opts = c4.flatMap(([x, y], i) => [`x${i}='${x}'`, `y${i}='${y}'`]).join(":");
+    graph += `,pad=${W + 2}:${H + 2}:1:1:color=black@0,perspective=${opts}:sense=destination:eval=frame:interpolation=cubic,crop=${W}:${H}:1:1`;
+  }
+  // Opacity
+  if (opKeys) {
+    const lines = [];
+    for (let n = 0; n < N; n++) {
+      const v = Math.max(0, Math.min(100, valueAt(clip, "opacity", (f0 + n) / fps))) / 100;
+      lines.push(`${(Math.max(0, n - 0.5) / fps).toFixed(5)} lut@${out}op a val*${v.toFixed(4)};`);
+    }
+    const cmd = cacheText(projectDir, "cmd", lines.join("\n") + "\n", ".txt");
+    graph += `,sendcmd=f=${cmd},lut@${out}op=a=val*1`;
+  } else if (op < 100) graph += `,lut=a=val*${(Math.max(0, op) / 100).toFixed(4)}`;
+  if (flat) {
+    graph += `[${out}p];color=c=black:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuv444p10le[${out}b];` +
+      `[${out}b][${out}p]overlay=format=yuv444p10:eof_action=pass,format=yuv444p10le`;
+  } else graph += ",format=yuva444p10le";
+  return graph + `,setsar=1[${out}]`;
+}
+
+// Puts an upper-track picture [top] (yuva444p10le) over [below] (yuv444p10le) with its blend mode.
+export function compose(o, below, top, mode, out, N, args) {
+  const { projectDir, W, H, fps } = o;
+  const kind = blendKind(mode);
+  const over = (a, b) => `[${a}][${b}]overlay=format=yuv444p10:eof_action=pass,format=yuv444p10le[${out}]`;
+  if (kind === "normal") return over(below, top);
+  const g = [`[${top}]split[${out}lc][${out}ls]`, `[${out}ls]format=yuva444p10le,alphaextract[${out}al]`, `[${out}lc]format=yuva444p10le,format=yuv444p10le[${out}l]`];
+  if (kind === "dissolve") {
+    const ni = inputCount(args);
+    args.push("-f", "rawvideo", "-pix_fmt", "gray", "-s", `${W}x${H}`, "-i", noiseMask(projectDir, W, H));
+    g.push(`[${ni}:v]loop=loop=${N}:size=1:start=0,setpts=N/(${fps}*TB),trim=end_frame=${N},format=gray10le[${out}nz]`,
+      `[${out}al][${out}nz]lut2=c0='if(gt(x,y),1023,0)'[${out}am]`,
+      `[${out}l][${out}am]alphamerge[${out}la]`, over(below, `${out}la`));
+    return g.join(";");
+  }
+  g.push(`[${below}]split[${out}b0][${out}bb]`, `[${out}b0]format=yuv444p10le[${out}b1]`, `[${out}bb]format=yuv444p10le[${out}b2]`);
+  let mix;
+  if (kind === "rgb") {
+    const e = lut2Expr(mode);
+    g.push(`[${out}l]format=gbrp10le[${out}lr]`, `[${out}b1]format=gbrp10le[${out}br]`,
+      `[${out}lr][${out}br]lut2=c0='${e}':c1='${e}':c2='${e}',format=yuv444p10le[${out}mx]`);
+    mix = `${out}mx`;
+  } else if (kind === "pick") {
+    const cmp = mode === "darkerColor" ? "lt" : "gt";
+    g.push(`[${out}l]split[${out}l1][${out}l2]`, `[${out}b1]split[${out}b3][${out}b4]`,
+      `[${out}l1]extractplanes=y[${out}ly]`, `[${out}b3]extractplanes=y[${out}by]`,
+      `[${out}ly][${out}by]lut2=c0='if(${cmp}(x,y),1023,0)',mergeplanes=format=yuv444p10le:map0s=0:map0p=0:map1s=0:map1p=0:map2s=0:map2p=0[${out}mk]`,
+      `[${out}b4][${out}l2][${out}mk]maskedmerge[${out}mx]`);
+    mix = `${out}mx`;
+  } else if (kind === "planes") {
+    const lum = mode === "luminosity";        // brightness from the clip, colour from below (or the other way)
+    g.push(`[${out}l][${out}b1]mergeplanes=format=yuv444p10le:map0s=${lum ? 0 : 1}:map0p=0:map1s=${lum ? 1 : 0}:map1p=1:map2s=${lum ? 1 : 0}:map2p=2[${out}mx]`);
+    mix = `${out}mx`;
+  } else {
+    // hue / saturation: chroma as length and angle; hue = angle of the clip with the length of what is
+    // below, saturation = the other way round; brightness from below
+    const C = "hypot(x-512,y-512)";
+    const Ang = "if(lt(hypot(x-512,y-512),2),0,1+round((atan2(y-512,x-512)+PI)/(2*PI)*1022))";
+    const [cs, hs] = mode === "hue" ? ["b", "l"] : ["l", "b"];
+    g.push(`[${out}l]extractplanes=u+v[${out}lu][${out}lv]`, `[${out}b1]extractplanes=y+u+v[${out}by][${out}bu][${out}bv]`,
+      `[${out}${cs}u][${out}${cs}v]lut2=c0='${C}',split[${out}c1][${out}c2]`,
+      `[${out}${hs}u][${out}${hs}v]lut2=c0='${Ang}',split[${out}h1][${out}h2]`,
+      `[${out}c1][${out}h1]lut2=c0='if(eq(y,0),512,clip(round(512+x*cos((y-1)/1022*2*PI-PI)),0,1023))'[${out}nu]`,
+      `[${out}c2][${out}h2]lut2=c0='if(eq(y,0),512,clip(round(512+x*sin((y-1)/1022*2*PI-PI)),0,1023))'[${out}nv]`,
+      `[${out}by][${out}nu][${out}nv]mergeplanes=format=yuv444p10le:map0s=0:map0p=0:map1s=1:map1p=0:map2s=2:map2p=0[${out}mx]`);
+    mix = `${out}mx`;
+  }
+  g.push(`[${mix}][${out}al]alphamerge[${out}ma]`, over(`${out}b2`, `${out}ma`));
+  return g.join(";");
 }
 
 async function renderSegment(ctx, seg, o, signal) {
@@ -207,10 +347,11 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, grade: c.grade, motion: c.motion, opacity: c.opacity } : null;
+  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit } : null;
+  const layers = (seg.layers || []).map((u) => ({ c: desc(u.clip), kind: project.media[u.clip.media]?.kind, blend: u.clip.blend || "", a: u.a, b: u.b }));
   const key = hash({
     v: RENDER_VERSION, W, H, fps, master, f0: seg.f0, N, bars, runs, ov: runs.length ? path.basename(ovDir) : "", look,
-    clip: desc(seg.clip), next: desc(seg.next), trans: seg.trans || null,
+    clip: desc(seg.clip), next: desc(seg.next), trans: seg.trans || null, layers,
   });
   const out = path.join(projectDir, "cache", "seg", `${key}.mp4`);
   if (fs.existsSync(out)) return out;
@@ -218,12 +359,26 @@ async function renderSegment(ctx, seg, o, signal) {
 
   const args = ["-hide_banner", "-v", "error", "-nostdin", "-y"];
   let graph;
+  const v1 = project.tracks.find((t) => t.kind === "video");
   if (!seg.clip) graph = `color=c=black:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuv444p10le[base]`;
   else if (seg.next) {
-    graph = clipChain(o, seg.clip, seg.f0, N, args, "la") + ";" + clipChain(o, seg.next, seg.f0, N, args, "lb") + ";" +
+    graph = clipChain(o, seg.clip, v1, seg.f0, N, args, "la", true) + ";" + clipChain(o, seg.next, v1, seg.f0, N, args, "lb", true) + ";" +
       `[la][lb]xfade=transition=${TRANSITIONS[seg.trans]?.[0] || "fade"}:duration=${D.toFixed(4)}:offset=0,format=yuv444p10le[base]`;
-  } else graph = clipChain(o, seg.clip, seg.f0, N, args, "base");
+  } else graph = clipChain(o, seg.clip, v1, seg.f0, N, args, "base", true);
   let last = "base";
+  // the upper video tracks, bottom first
+  (seg.layers || []).forEach((u, i) => {
+    const n = u.b - u.a, id = `u${i}`;
+    graph += ";" + clipChain(o, u.clip, u.track, u.a, n, args, id + "x", false);
+    const padS = u.a - seg.f0, padE = seg.f1 - u.b;
+    let top = id + "x";
+    if (padS > 0 || padE > 0) {
+      graph += `;[${top}]tpad=start=${padS}:start_mode=add:stop=${padE}:stop_mode=add:color=black@0[${id}t]`;
+      top = id + "t";
+    }
+    graph += ";" + compose(o, last, top, u.clip.blend, id, N, args);
+    last = id;
+  });
   const firstOv = args.filter((a) => a === "-i").length;
   runs.forEach(([s, e], i) => {
     const idx = firstOv + i;
@@ -264,6 +419,10 @@ function duckExpr(ranges, duckDb, ramp) {
 }
 
 const dbGain = (db) => `volume=${(db || 0).toFixed(2)}dB`;
+// The level of a clip: fixed, or following its volume keys (t = seconds from the clip's start).
+const clipGain = (c, extraDb) => keysOf(c, "vol")
+  ? `volume='pow(10,((${propExpr(c, "vol", `(${(c.in || 0).toFixed(6)}+t*${c.speed || 1})`)})+${extraDb.toFixed(3)})/20)':eval=frame`
+  : dbGain((c.vol || 0) + extraDb);
 
 async function mixSound(ctx, project, projectDir, T, signal) {
   const { duckDb = -10, ramp = 0.8 } = project.settings;
@@ -285,7 +444,7 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       const m = project.media[c.media];
       if (!m || !fs.existsSync(m.path) || c.mute || tg === null) continue;
       const i = add(m.path, {});
-      const f = [`atrim=start=${c.in.toFixed(4)}:duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", dbGain((c.vol || 0) + tg)];
+      const f = [`atrim=start=${c.in.toFixed(4)}:duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, tg)];
       if (c.fadeIn) f.push(`afade=t=in:st=0:d=${c.fadeIn}`);
       if (c.fadeOut) f.push(`afade=t=out:st=${Math.max(0, c.dur - c.fadeOut).toFixed(3)}:d=${c.fadeOut}`);
       f.push(`adelay=${Math.round(c.start * 1000)}:all=1`);
@@ -294,17 +453,18 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       chains.push(`[${i}:a]${f.join(",")}`);
     }
   }
-  // camera sound, level-matched to -20 dBFS (at most +6 dB louder)
-  const vt = project.tracks.find((t) => t.kind === "video");
-  const vg = tdb(vt);
-  for (const c of vt?.clips || []) {
-    const m = project.media[c.media];
-    if (!c.sound || (c.speed || 1) !== 1 || !m?.audio || !fs.existsSync(m.path) || vg === null) continue;
-    const sc = loadScan(ctx.dataDir, m.key);
-    const lvl = sc ? levelAt(sc, c.in + c.dur / 2, c.dur / 2 + 0.5) : -20;
-    const match = clamp(-20 - lvl, -12, 6);
-    const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
-    chains.push(`[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${dbGain(match + (c.vol || 0) + vg)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
+  // camera sound (V1 and the upper video tracks), level-matched to -20 dBFS (at most +6 dB louder)
+  for (const vt of project.tracks.filter((t) => t.kind === "video" || t.kind === "layer")) {
+    const vg = tdb(vt);
+    for (const c of vt.clips) {
+      const m = project.media[c.media];
+      if (!c.sound || (c.speed || 1) !== 1 || !m?.audio || !fs.existsSync(m.path) || vg === null) continue;
+      const sc = loadScan(ctx.dataDir, m.key);
+      const lvl = sc ? levelAt(sc, c.in + c.dur / 2, c.dur / 2 + 0.5) : -20;
+      const match = clamp(-20 - lvl, -12, 6);
+      const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
+      chains.push(`[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${clipGain(c, match + vg)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
+    }
   }
   // extra sounds (voiceover, effects)
   for (const t of project.tracks.filter((t) => t.kind === "audio")) {
@@ -313,7 +473,7 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       const m = project.media[c.media];
       if (!m || c.mute || !fs.existsSync(m.path) || tg === null) continue;
       const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
-      const f = [`atrim=duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", dbGain((c.vol || 0) + tg), fadeEdges(c, c.start, c.start + c.dur), `adelay=${Math.round(c.start * 1000)}:all=1`];
+      const f = [`atrim=duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, tg), fadeEdges(c, c.start, c.start + c.dur), `adelay=${Math.round(c.start * 1000)}:all=1`];
       chains.push(`[${i}:a]${f.join(",")}`);
     }
   }

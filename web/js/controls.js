@@ -4,6 +4,7 @@
 import { h } from "./dialogs.js";
 import { icon } from "./icons.js";
 import { t } from "./i18n.js";
+import { keysOf, valueAt, setValue, toggleKeys, setKey, removeKeyAt, keyIndex, srcTimeOf, tlTimeOf } from "./keyframes.js";
 
 const OPEN_KEY = "etm-open-sections";
 const openState = new Map(Object.entries(JSON.parse(localStorage.getItem(OPEN_KEY) || "{}")));
@@ -103,7 +104,9 @@ export class Props {
   }
 
   select(name, value, options, onChange) {
-    const s = h("select", {}, ...options.map(([v, txt]) => h("option", { value: v, selected: String(v) === String(value) }, txt)));
+    const opt = ([v, txt]) => h("option", { value: v, selected: String(v) === String(value) }, txt);
+    // options: [value, text] pairs, or groups {group: true, label, items: [[value, text] ...]} (a line between groups)
+    const s = h("select", {}, ...options.map((o) => (o.group ? h("optgroup", { label: o.label || "──────" }, ...o.items.map(opt)) : opt(o))));
     s.onchange = () => this.store.change((p) => onChange(p, s.value), { label: name });
     return h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, s));
   }
@@ -117,4 +120,46 @@ export class Props {
   }
 
   buttons(...btns) { return h("div", { class: "prop-btns" }, ...btns); }
+
+  // A number that can change over time (keyframes): the stopwatch turns keys on/off, the value is the
+  // one at the playhead (changing it sets a key there), ◀ ◆ ▶ go to / add / remove keys, and the lane
+  // on the right shows the keys over the clip. ctx = {id, getTime, seek, rows, lane(canvas, prop)}.
+  keyed(name, ctx, prop, range, { fmt, def, hint } = {}) {
+    const store = this.store, fps = store.fps;
+    const clipNow = () => store.findClip(ctx.id)?.clip;
+    const tAt = () => { const c = clipNow(), tl = ctx.getTime(); return c ? Math.max(c.start, Math.min(c.start + c.dur - 1 / fps, tl)) : tl; };
+    const c0 = clipNow();
+    const keyed = !!keysOf(c0, prop);
+    const edit = (fn, label) => store.change(() => { const f = store.findClip(ctx.id); if (f) fn(f.clip); }, { label });
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const val = this.value(r2(valueAt(c0, prop, tAt())), range, (pp, v) => { const f = store.findClip(ctx.id); if (f) setValue(f.clip, prop, tAt(), v, fps); }, { fmt, label: name, def });
+    const sw = h("button", { class: "stopwatch" + (keyed ? " on" : ""), title: t("toggleAnim"), onclick: () => edit((c) => toggleKeys(c, prop, tAt(), fps), t("toggleAnim") + " · " + name) }, "⏱");
+    const jump = (dir) => {
+      const c = clipNow(); if (!c) return;
+      const list = (keysOf(c, prop) || []).map((k) => tlTimeOf(c, k.t)).filter((x) => x >= c.start - 1e-6 && x <= c.start + c.dur + 1e-6);
+      const now = ctx.getTime();
+      const target = dir > 0 ? list.find((x) => x > now + 1e-3) : list.reverse().find((x) => x < now - 1e-3);
+      if (target !== undefined) ctx.seek(target);
+    };
+    const onKey = () => { const c = clipNow(); return !!c && keyIndex(keysOf(c, prop), srcTimeOf(c, tAt()), fps) >= 0; };
+    const add = h("button", { class: "kf-btn kf-add", title: t("addRemoveKey"), onclick: () => edit((c) => {
+      if (onKey()) removeKeyAt(c, prop, tAt(), fps); else setKey(c, prop, tAt(), valueAt(c, prop, tAt()), fps);
+    }, t("addRemoveKey") + " · " + name) }, "◆");
+    const nav = h("span", { class: "kf-btns" + (keyed ? "" : " off") },
+      h("button", { class: "kf-btn", title: t("prevKey"), onclick: () => jump(-1) }, "◀"), add,
+      h("button", { class: "kf-btn", title: t("nextKey"), onclick: () => jump(1) }, "▶"));
+    const lane = h("canvas", { class: "kf-lane" });
+    const row = h("div", { class: "prop kf-row", title: hint || "" }, sw, h("span", { class: "name" }, name), h("span", { class: "ctl" }, val), nav, lane);
+    const drawLane = ctx.lane(lane, prop);
+    ctx.rows.push({
+      update: () => {
+        const c = clipNow(); if (!c) return;
+        if (!this.panel.editing) val.set(r2(valueAt(c, prop, tAt())));
+        add.classList.toggle("on", onKey());
+        drawLane();
+      },
+    });
+    add.classList.toggle("on", onKey());
+    return row;
+  }
 }
