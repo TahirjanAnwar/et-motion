@@ -3,9 +3,14 @@
 // (3D LUT from grade.js), vignette, Motion and Opacity; during a transition two clips are mixed the
 // way the export's xfade does. Then each clip on the upper video tracks is drawn over it, bottom to
 // top, with its own Motion, Opacity (and the picture's transparency) and blend mode (blend.js).
+// A clip with picture effects (blur, mosaic ...) is first drawn into its own frame buffer without
+// Motion, the effects run over it (fxgl.js), and the result is then drawn like a picture.
+// Transitions work on premultiplied colour, so a clip can also fade from or to nothing (one side
+// empty): over black on V1, over what is below on the upper tracks.
 // The same maths is used by the export (server/render.js) so both look the same.
 import { sharpenAmount } from "./grade.js";
 import { blendIndex } from "./blend.js";
+import { FxGL } from "./fxgl.js";
 
 const VS = `#version 300 es
 in vec2 pos; out vec2 uv;
@@ -14,11 +19,11 @@ void main() { uv = vec2(pos.x, -pos.y) * 0.5 + 0.5; gl_Position = vec4(pos, 0.0,
 const FS = `#version 300 es
 precision highp float; precision highp sampler3D;
 in vec2 uv; out vec4 color;
-uniform float aspect, tProg; uniform int tType, nLayers, uMode, uBlend; uniform vec2 res;
+uniform float aspect, tProg; uniform int tType, nLayers, uMode, uBlend, uSlot, emptyA, emptyB; uniform vec2 res;
 uniform sampler2D texA, texB, texBase; uniform sampler3D lutA, lutB;
 uniform vec4 coverA, coverB;      // xy = picture scale (fill or fit), z = push zoom, w = lut on
 uniform vec4 motA, motB;          // x, y (in frame heights), scale, rotation (radians)
-uniform vec4 fxA, fxB;            // sharpen, opacity, lut size, unused
+uniform vec4 fxA, fxB;            // sharpen, opacity, lut size, 1 = the picture is a frame buffer (upside down)
 uniform vec4 vigA, vigB;          // amount, mid, roundness, feather (as in grade.js)
 uniform vec2 texelA, texelB;
 
@@ -47,11 +52,12 @@ vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig
   vec2 fp = 0.5 + vec2(q.x / aspect, q.y);              // the point in the clip's own frame
   vec2 st = 0.5 + (fp - 0.5) * cover.xy / cover.z;
   float inside = inBox(st) * inBox(fp);
-  vec4 tx = texture(tex, st);
+  vec2 tc = fx.w > 0.5 ? vec2(st.x, 1.0 - st.y) : st;
+  vec4 tx = texture(tex, tc);
   vec3 col = tx.rgb;
   if (fx.x > 0.0) {
-    vec3 n = texture(tex, st + vec2(texel.x, 0.0)).rgb + texture(tex, st - vec2(texel.x, 0.0)).rgb
-           + texture(tex, st + vec2(0.0, texel.y)).rgb + texture(tex, st - vec2(0.0, texel.y)).rgb;
+    vec3 n = texture(tex, tc + vec2(texel.x, 0.0)).rgb + texture(tex, tc - vec2(texel.x, 0.0)).rgb
+           + texture(tex, tc + vec2(0.0, texel.y)).rgb + texture(tex, tc - vec2(0.0, texel.y)).rgb;
     col = clamp(col + fx.x * (col - n * 0.25), 0.0, 1.0);
   }
   if (cover.w > 0.5) col = texture(lut, (col * (fx.z - 1.0) + 0.5) / fx.z).rgb;
@@ -60,9 +66,11 @@ vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig
   return vec4(col, inside * tx.a * fx.y);
 }
 
-vec3 A(vec2 p) { vec4 l = layer(texA, lutA, coverA, motA, fxA, vigA, texelA, p); return l.rgb * l.a; }
-vec3 B(vec2 p) { vec4 l = layer(texB, lutB, coverB, motB, fxB, vigB, texelB, p); return l.rgb * l.a; }
+// premultiplied colour of slot A or B (nothing when the slot is empty)
+vec4 A(vec2 p) { if (emptyA == 1) return vec4(0.0); vec4 l = layer(texA, lutA, coverA, motA, fxA, vigA, texelA, p); return vec4(l.rgb * l.a, l.a); }
+vec4 B(vec2 p) { if (emptyB == 1) return vec4(0.0); vec4 l = layer(texB, lutB, coverB, motB, fxB, vigB, texelB, p); return vec4(l.rgb * l.a, l.a); }
 vec3 gray(vec3 c) { return vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+vec4 gray4(vec4 c) { return vec4(gray(c.rgb), c.a); }
 
 // ---- blend modes (same maths as blend.js / the export) ----
 float sep(int m, float a, float b) {
@@ -104,45 +112,55 @@ vec3 blendColor(int m, vec3 a, vec3 b) {
   return vec3(sep(m, a.r, b.r), sep(m, a.g, b.g), sep(m, a.b, b.b));
 }
 
-void main() {
-  if (uMode == 1) {                                 // a clip of an upper track over what is below
-    vec4 l = layer(texA, lutA, coverA, motA, fxA, vigA, texelA, uv);
-    vec3 b = texture(texBase, vec2(uv.x, 1.0 - uv.y)).rgb;
-    float a = l.a;
-    if (uBlend == 1) a = rnd(floor(uv * res)) < a ? 1.0 : 0.0;
-    color = vec4(mix(b, blendColor(uBlend, clamp(l.rgb, 0.0, 1.0), b), a), 1.0);
-    return;
-  }
-  if (nLayers < 1) { color = vec4(0.0, 0.0, 0.0, 1.0); return; }
-  if (nLayers < 2) { color = vec4(A(uv), 1.0); return; }
+// The transition between A and B at frame point p (premultiplied).
+vec4 trans(vec2 p) {
   float t = clamp(tProg, 0.0, 1.0);
-  vec2 p = uv; vec3 o;
   vec2 ac = vec2((p.x - 0.5) * aspect, p.y - 0.5);
   float R = length(vec2(aspect, 1.0)) * 0.5;
-  if (tType == 0) o = mix(A(p), B(p), t);
-  else if (tType == 1) o = t < 0.5 ? A(p) * (1.0 - t * 2.0) : B(p) * (t * 2.0 - 1.0);
-  else if (tType == 2) o = t < 0.5 ? mix(A(p), vec3(1.0), t * 2.0) : mix(vec3(1.0), B(p), t * 2.0 - 1.0);
-  else if (tType == 3) { vec3 a = A(p), b = B(p); o = t < 0.5 ? mix(a, mix(gray(a), gray(b), t), t * 2.0) : mix(mix(gray(a), gray(b), t), b, t * 2.0 - 1.0); }
-  else if (tType == 4) o = rnd(floor(p * vec2(aspect * 540.0, 540.0))) < t ? B(p) : A(p);
-  else if (tType == 5) o = p.x > 1.0 - t ? B(p) : A(p);
-  else if (tType == 6) o = p.x < t ? B(p) : A(p);
-  else if (tType == 7) o = p.y > 1.0 - t ? B(p) : A(p);
-  else if (tType == 8) o = p.y < t ? B(p) : A(p);
-  else if (tType == 9) o = p.x < 1.0 - t ? A(p + vec2(t, 0.0)) : B(p - vec2(1.0 - t, 0.0));
-  else if (tType == 10) o = p.x > t ? A(p - vec2(t, 0.0)) : B(p + vec2(1.0 - t, 0.0));
-  else if (tType == 11) o = p.y < 1.0 - t ? A(p + vec2(0.0, t)) : B(p - vec2(0.0, 1.0 - t));
-  else if (tType == 12) o = p.y > t ? A(p - vec2(0.0, t)) : B(p + vec2(0.0, 1.0 - t));
-  else if (tType == 13) o = length(ac) < t * R ? B(p) : A(p);
-  else if (tType == 14) o = length(ac) > (1.0 - t) * R ? B(p) : A(p);
-  else if (tType == 15) o = abs(p.y - 0.5) < t * 0.5 ? B(p) : A(p);
-  else if (tType == 16) o = abs(p.x - 0.5) < t * 0.5 ? B(p) : A(p);
-  else if (tType == 17) { float a = atan(ac.x, -ac.y) / 6.28318 + 0.5; o = a < t ? B(p) : A(p); }
-  else if (tType == 18) { vec2 z = 0.5 + (p - 0.5) / (1.0 + t); o = mix(A(z), B(p), smoothstep(0.35, 1.0, t)); }
-  else if (tType == 19) { float bs = max(1.0, 60.0 * (1.0 - abs(t * 2.0 - 1.0))); vec2 g = vec2(aspect * 540.0, 540.0) / bs; vec2 pq = (floor(p * g) + 0.5) / g; o = mix(A(pq), B(pq), t); }
-  else if (tType == 20) o = mix(A(p), B(p), smoothstep(-0.12, 0.12, p.x - (1.12 - t * 1.24)));
-  else if (tType == 21) o = mix(A(p), B(p), smoothstep(-0.12, 0.12, (t * 1.24 - 0.12) - p.x));
-  else o = mix(A(p), B(p), t);
-  color = vec4(o, 1.0);
+  vec4 K = vec4(0.0), Wh = vec4(1.0);   // like FFmpeg's xfade: black has no cover, white is opaque
+  if (tType == 0) return mix(A(p), B(p), t);
+  // dips: FFmpeg xfade's fadeblack / fadewhite / fadegrays curves (P runs from 1 to 0)
+  if (tType >= 1 && tType <= 3) {
+    vec4 a = A(p), b = B(p), ka = tType == 1 ? K : tType == 2 ? Wh : gray4(a), kb = tType == 1 ? K : tType == 2 ? Wh : gray4(b);
+    float P = 1.0 - t;
+    return mix(mix(b, kb, smoothstep(0.2, 1.0, P)), mix(ka, a, smoothstep(0.8, 1.0, P)), P);
+  }
+  if (tType == 4) return rnd(floor(p * vec2(aspect * 540.0, 540.0))) < t ? B(p) : A(p);
+  if (tType == 5) return p.x > 1.0 - t ? B(p) : A(p);
+  if (tType == 6) return p.x < t ? B(p) : A(p);
+  if (tType == 7) return p.y > 1.0 - t ? B(p) : A(p);
+  if (tType == 8) return p.y < t ? B(p) : A(p);
+  if (tType == 9) return p.x < 1.0 - t ? A(p + vec2(t, 0.0)) : B(p - vec2(1.0 - t, 0.0));
+  if (tType == 10) return p.x > t ? A(p - vec2(t, 0.0)) : B(p + vec2(1.0 - t, 0.0));
+  if (tType == 11) return p.y < 1.0 - t ? A(p + vec2(0.0, t)) : B(p - vec2(0.0, 1.0 - t));
+  if (tType == 12) return p.y > t ? A(p - vec2(0.0, t)) : B(p + vec2(0.0, 1.0 - t));
+  if (tType == 13) return length(ac) < t * R ? B(p) : A(p);
+  if (tType == 14) return length(ac) > (1.0 - t) * R ? B(p) : A(p);
+  if (tType == 15) return abs(p.y - 0.5) < t * 0.5 ? B(p) : A(p);
+  if (tType == 16) return abs(p.x - 0.5) < t * 0.5 ? B(p) : A(p);
+  if (tType == 17) { float a = atan(ac.x, -ac.y) / 6.28318 + 0.5; return a < t ? B(p) : A(p); }
+  if (tType == 18) { vec2 z = 0.5 + (p - 0.5) / (1.0 + t); return mix(A(z), B(p), smoothstep(0.35, 1.0, t)); }
+  if (tType == 19) { float bs = max(1.0, 60.0 * (1.0 - abs(t * 2.0 - 1.0))); vec2 g = vec2(aspect * 540.0, 540.0) / bs; vec2 pq = (floor(p * g) + 0.5) / g; return mix(A(pq), B(pq), t); }
+  if (tType == 20) return mix(A(p), B(p), smoothstep(-0.12, 0.12, p.x - (1.12 - t * 1.24)));
+  if (tType == 21) return mix(A(p), B(p), smoothstep(-0.12, 0.12, (t * 1.24 - 0.12) - p.x));
+  return mix(A(p), B(p), t);
+}
+
+void main() {
+  if (uMode == 2) {                                 // one clip's frame, straight colour (for its effects)
+    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, fxB, vigB, texelB, uv) : layer(texA, lutA, coverA, motA, fxA, vigA, texelA, uv);
+    return;
+  }
+  vec4 o = nLayers < 1 ? vec4(0.0) : nLayers < 2 ? A(uv) : trans(uv);
+  if (uMode == 1) {                                 // a clip of an upper track over what is below
+    vec3 b = texture(texBase, vec2(uv.x, 1.0 - uv.y)).rgb;
+    float a = o.a;
+    vec3 l = a > 1e-5 ? clamp(o.rgb / a, 0.0, 1.0) : vec3(0.0);
+    if (uBlend == 1) a = rnd(floor(uv * res)) < a ? 1.0 : 0.0;
+    color = vec4(mix(b, blendColor(uBlend, l, b), a), 1.0);
+    return;
+  }
+  color = vec4(o.rgb, 1.0);                         // V1 over black
 }`;
 
 const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "fx", "vig", "texel"];
@@ -161,9 +179,11 @@ export class PictureGL {
     };
     const prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+    gl.bindAttribLocation(prog, 0, "pos");
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     this.prog = prog;
+    this.fx = new FxGL(gl);
     gl.useProgram(prog);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -171,7 +191,7 @@ export class PictureGL {
     const loc = gl.getAttribLocation(prog, "pos");
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ["aspect", "tProg", "tType", "nLayers", "uMode", "uBlend", "res", "texBase"]) this.u[n] = gl.getUniformLocation(prog, n);
+    for (const n of ["aspect", "tProg", "tType", "nLayers", "uMode", "uBlend", "uSlot", "emptyA", "emptyB", "res", "texBase"]) this.u[n] = gl.getUniformLocation(prog, n);
     for (const L of ["A", "B"]) for (const n of LAYER_UNIFORMS) this.u[n + L] = gl.getUniformLocation(prog, n + L);
     this.tex = [gl.createTexture(), gl.createTexture()];
     this.tex.forEach((t, i) => {
@@ -246,8 +266,11 @@ export class PictureGL {
   }
 
   // Sets the uniforms of layer slot i (0 = A, 1 = B). False when the picture cannot be read.
+  // L.empty: nothing in this slot (a clip fading from or to nothing). L.pfx: picture effects.
   setLayer(i, L) {
     const gl = this.gl, W = this.canvas.width, H = this.canvas.height, s = i ? "B" : "A";
+    gl.uniform1i(this.u["empty" + s], L.empty ? 1 : 0);
+    if (L.empty) return true;
     gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.tex[i]);
     try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source); } catch { return false; }
     const sa = L.sw / L.sh, ta = W / H;
@@ -258,18 +281,37 @@ export class PictureGL {
     gl.activeTexture(gl.TEXTURE2 + i); gl.bindTexture(gl.TEXTURE_3D, lut.tex);
     gl.uniform4f(this.u["cover" + s], sx, sy, L.zoom || 1, L.lut ? 1 : 0);
     const m = L.motion || { x: 0, y: 0, scale: 100, rot: 0 }, fh = L.frameH || 1080;
-    gl.uniform4f(this.u["mot" + s], m.x / fh, m.y / fh, m.scale / 100, (m.rot * Math.PI) / 180);
-    gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), Math.max(0, Math.min(100, L.opacity ?? 100)) / 100, lut.size, 0);
     const v = L.vig || { amt: 0, mid: 50, round: 0, feather: 50 };
     gl.uniform4f(this.u["vig" + s], v.amt, v.mid, v.round, v.feather);
     const ts = Math.max(1, Math.min(L.sw, L.sh) / 1080) * 1.25;   // about one 1080p pixel
     gl.uniform2f(this.u["texel" + s], ts / L.sw, ts / L.sh);
+    const op = Math.max(0, Math.min(100, L.opacity ?? 100)) / 100;
+    if (L.pfx?.length) {
+      // the clip's frame without Motion into a frame buffer, then its effects, then use the result
+      gl.uniform4f(this.u["mot" + s], 0, 0, 1, 0);
+      gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), 1, lut.size, 0);
+      const prep = this.fx.fb("fxprep", W, H);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prep.fb);
+      gl.viewport(0, 0, W, H);
+      gl.uniform1f(this.u.aspect, W / H);
+      gl.uniform1i(this.u.uMode, 2); gl.uniform1i(this.u.uSlot, i);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      const res = this.fx.run(prep, L.pfx, W, H, H / 1080, "fxout" + i);
+      gl.useProgram(this.prog);
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, res.tex);
+      gl.activeTexture(gl.TEXTURE2 + i); gl.bindTexture(gl.TEXTURE_3D, this.identity.tex);
+      gl.uniform4f(this.u["cover" + s], 1, 1, 1, 0);
+      gl.uniform4f(this.u["vig" + s], 0, 50, 0, 50);
+      gl.uniform4f(this.u["fx" + s], 0, op, 2, 1);
+    } else gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), op, lut.size, 0);
+    gl.uniform4f(this.u["mot" + s], m.x / fh, m.y / fh, m.scale / 100, (m.rot * Math.PI) / 180);
     return true;
   }
 
-  // layers: V1 [{source, sw, sh, fit, lut, sharpen, vig, zoom, motion, opacity, frameH}] (0, 1 or 2),
-  // trans: {type (shader number), t (0..1)} when two are mixed; stack: clips of the upper tracks
-  // (same fields + blend), bottom first.
+  // layers: V1 [{source, sw, sh, fit, lut, sharpen, vig, zoom, motion, opacity, frameH, pfx} or
+  // {empty: true}] (0, 1 or 2); trans: {type (shader number), t (0..1)} when two are mixed;
+  // stack: the upper tracks, bottom first: a layer (same fields + blend), or {pair: [a, b], trans}
+  // during a transition on that track.
   draw(layers, trans = null, stack = []) {
     const gl = this.gl; if (!gl || (!layers.length && !stack.length)) return false;
     const W = this.canvas.width, H = this.canvas.height;
@@ -277,24 +319,35 @@ export class PictureGL {
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.blank);
     const n = Math.min(2, layers.length);
     for (let i = 0; i < n; i++) if (!this.setLayer(i, layers[i])) return false;
+    const base = () => {
+      gl.uniform1f(this.u.aspect, W / H);
+      gl.uniform2f(this.u.res, W, H);
+      gl.viewport(0, 0, W, H);
+    };
     this.target(stack.length ? 0 : null);
-    gl.viewport(0, 0, W, H);
-    gl.uniform1f(this.u.aspect, W / H);
-    gl.uniform2f(this.u.res, W, H);
-    if (n < 2) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tex[1]); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, this.identity.tex); }
-    if (n < 1) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.identity.tex); }
+    base();
+    if (n < 2) { gl.uniform1i(this.u.emptyB, 1); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tex[1]); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, this.identity.tex); }
+    if (n < 1) { gl.uniform1i(this.u.emptyA, 1); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.identity.tex); }
     gl.uniform1i(this.u.uMode, 0);
     gl.uniform1i(this.u.nLayers, n);
     gl.uniform1i(this.u.tType, trans?.type ?? 0);
     gl.uniform1f(this.u.tProg, trans?.t ?? 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     let src = 0;
-    stack.forEach((L, k) => {
-      if (!this.setLayer(0, L)) gl.uniform4f(this.u.fxA, 0, 0, 2, 0);   // cannot read it: show what is below
+    stack.forEach((item, k) => {
+      const pair = item.pair || [item];
+      pair.forEach((L, i) => {
+        if (!this.setLayer(i, L)) { gl.uniform1i(this.u["empty" + (i ? "B" : "A")], 1); }   // cannot read it: leave it out
+      });
       this.target(k === stack.length - 1 ? null : 1 - src);
+      base();
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.fbo[src].tex);
       gl.uniform1i(this.u.uMode, 1);
-      gl.uniform1i(this.u.uBlend, blendIndex(L.blend));
+      gl.uniform1i(this.u.nLayers, pair.length);
+      gl.uniform1i(this.u.tType, item.trans?.type ?? 0);
+      gl.uniform1f(this.u.tProg, item.trans?.t ?? 0);
+      const bl = pair.length > 1 ? (pair[1].empty ? pair[0] : pair[1]).blend : item.blend;   // like the export
+      gl.uniform1i(this.u.uBlend, blendIndex(bl));
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       src = 1 - src;
     });

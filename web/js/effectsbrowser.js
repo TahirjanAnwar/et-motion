@@ -6,6 +6,7 @@ import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { LOOK_IDS, LOOKS, TEASER_LOOK, GRADE_DEFAULT, TRANSITION_GROUPS } from "./grade.js";
 import { LIGHTS, PALETTES, TITLE_STYLES } from "./fx.js";
+import { FX, FX_GROUPS, FX_IDS, newFx } from "./effects.js";
 
 export class EffectsBrowser {
   constructor(el, store, actions) {
@@ -28,6 +29,16 @@ export class EffectsBrowser {
   items() {
     const swatch = (fn) => { const c = [0.15, 0.45, 0.8].map((v) => fn([v * 1.05, v, v * 0.92]).map((x) => Math.round(Math.max(0, Math.min(1, x)) * 255))); return `linear-gradient(90deg, rgb(${c[0]}), rgb(${c[1]}), rgb(${c[2]}))`; };
     const look = (id) => ({ name: t("look_" + id), sw: swatch(LOOKS[id]), run: () => this.toClips(t("look_" + id), (c) => { c.grade = { ...(c.grade || {}), look: id, lookAmt: c.grade?.lookAmt ?? 100 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), look: id }; }) });
+    // the older one-click items, shown first in their group
+    const extra = {
+      colorFx: [{ name: t("lumetri"), run: () => this.a.openLumetri() }, { name: t("look_blackWhite"), run: () => look("blackWhite").run() }],
+      blur: [{ name: t("sharpen"), run: () => this.toClips(t("sharpen"), (c) => { c.grade = { ...(c.grade || {}), sharpen: 40 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), sharpen: 40 }; }) }],
+      stylize: [
+        { name: t("vignette"), run: () => this.toClips(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
+        { name: t("fadedFilm"), run: () => this.toClips(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
+      ],
+      transform: [{ name: t("pushIn"), run: () => this.toClips(t("pushIn"), (c) => { c.push = true; }) }],
+    };
     return [
       { id: "presets", name: t("fxPresets"), items: [
         { name: t("lookWarm") + " · " + t("allClipsLook"), sw: "linear-gradient(90deg,#3a2a1e,#c99a6a,#f4dcc0)", run: () => this.store.change((p) => { p.settings.look = { ...(p.settings.look || {}), ...TEASER_LOOK, lut: p.settings.look?.lut || "" }; }, { label: t("lookWarm") }) },
@@ -35,21 +46,10 @@ export class EffectsBrowser {
       ] },
       { id: "looks", name: t("fxLooks"), items: LOOK_IDS.map(look) },
       { id: "video", name: t("fxVideo"), groups: [
-        { id: "v-color", name: t("fxColor"), items: [
-          { name: t("lumetri"), run: () => this.a.openLumetri() },
-          { name: t("look_blackWhite"), run: () => look("blackWhite").run() },
-        ] },
-        { id: "v-blur", name: t("fxBlurSharpen"), items: [
-          { name: t("sharpen"), run: () => this.toClips(t("sharpen"), (c) => { c.grade = { ...(c.grade || {}), sharpen: 40 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), sharpen: 40 }; }) },
-        ] },
-        { id: "v-stylize", name: t("fxStylize"), items: [
-          { name: t("vignette"), run: () => this.toClips(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
-          { name: t("fadedFilm"), run: () => this.toClips(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
-        ] },
-        { id: "v-transform", name: t("fxTransform"), items: [
-          { name: t("pushIn"), run: () => this.toClips(t("pushIn"), (c) => { c.push = true; }) },
-          { name: t("flipH"), run: () => this.toClips(t("flipH"), (c) => { const m = c.motion || {}; c.motion = { ...m, scale: m.scale ?? 100, rot: ((m.rot || 0) + 180) % 360 }; }) },
-        ] },
+        ...FX_GROUPS.map((g) => ({ id: "v-" + g, name: t("fxg_" + g), items: [
+          ...(extra[g] || []),
+          ...FX_IDS.filter((k) => FX[k].group === g).map((k) => ({ name: t("fx_" + k), run: () => this.toClips(t("addEffect") + " " + t("fx_" + k), (c) => { c.fx = [...(c.fx || []), newFx(k)]; }) })),
+        ] })),
         { id: "v-time", name: t("fxTime"), items: [
           { name: t("slowMo50"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.5; }) },
           { name: t("slowMo25"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.25; }) },

@@ -28,14 +28,19 @@ It looks and works like a pro editor:
 - **Source** monitor: double-click a file in the Project panel, mark In/Out (`I`, `O`),
   then **Insert** (`,`) or **Overwrite** (`.`) at the playhead.
 - **Effect Controls**: Motion (position, scale, rotation, push-in, fill or fit the frame), Opacity
-  and **blend mode**, Time Remapping (speed), Volume, the title or light leak, the selected
-  transition. With nothing selected: the sequence settings. Blue numbers can be dragged or
+  and **blend mode**, Time Remapping (speed), the clip's **video effects**, its transition in and
+  out, Volume, the title or light leak. **＋ Add effect** puts an effect on the clip; each effect
+  has an on/off switch, reset, ▲ ▼ to change the order and ✕ to remove it. With nothing
+  selected: the sequence settings. Blue numbers can be dragged or
   clicked to type; double-click resets.
 - **Keyframes**: click the ⏱ stopwatch of Position, Scale, Rotation, Opacity or Volume to animate
   it. Changing the value at another time adds a key there; ◀ ◆ ▶ go to the previous key, add or
   remove a key, go to the next. When the panel is wide, the keys show on lanes at the right: drag
   a key to move it, right-click it for Linear, Ease in and out, Ease in, Ease out or Hold, select
   it and press `Delete` to remove it. Keys also show as small diamonds on the clip in the timeline.
+  Click the name of an animated value to open its **value graph**: drag a key to change its time
+  and value; choose **Bezier** (right-click) and drag the handles to shape the curve
+  (`Alt` moves one side only).
 - **Video tracks**: V1 plus as many tracks above it as you like (the **+** button in the timeline
   bar, or right-click a track → Add video track / Add audio track / Delete track). Clips on V2 and
   up are drawn over the tracks below, with their opacity and one of 27 **blend modes** (Normal,
@@ -45,10 +50,22 @@ It looks and works like a pro editor:
   Luminosity). Drag a clip up or down to move it to another video track (or another sound track).
 - **Color** (right): Basic Correction (input LUT, white balance, tone), Creative (8 looks +
   intensity, custom .cube, faded film, sharpen, vibrance), RGB **Curves**, **Color Wheels**
-  (shadows, midtones, highlights) and **Vignette**, each with an on/off switch. It grades the
-  selected clip, or all clips (the look on top of every clip).
-- **Effects** (right): presets, looks, video effects, 22 **video transitions** (click one: it goes
-  on the cut nearest the playhead; `Ctrl+D` adds a Cross Dissolve), light leaks and titles.
+  (shadows, midtones, highlights), **Hue / Saturation curves** (Hue vs Sat, Hue vs Hue,
+  Hue vs Luma, Luma vs Sat, Sat vs Sat), **HSL Secondary** (pick a colour range with hue,
+  saturation and brightness limits, see it as a grey mask, then change only that range) and
+  **Vignette**, each with an on/off switch. It grades the selected clip, or all clips (the look on
+  top of every clip).
+- **Effects** (right): presets, looks, **27 video effects**, 22 **video transitions**, light leaks
+  and titles. Video effects: Brightness & Contrast, Levels, Hue/Saturation, Color Balance, Photo
+  Filter, Black & White, Tint, Sepia, Leave Color, Change Color, Posterize, Threshold, Solarize,
+  Invert, Gaussian Blur, Directional Blur, Lens Distortion, Mirror, RGB Split, Glow, Noise,
+  Mosaic, Find Edges, Emboss, Flip, Crop and Edge Feather. The preview and the export give the same
+  picture.
+- **Transitions** work on every video track (V1, V2, V3…). Click one: it goes on the nearest edit
+  to the playhead on the selected clip (or on any unlocked video track). Between two touching clips it is a
+  cut transition; at a clip start or end with nothing next to it, the clip fades or wipes in from
+  (or out to) the tracks below, or black on V1. Select a transition in the timeline to change its
+  type and length or delete it. `Ctrl+D` adds a Cross Dissolve.
 - **Color Scopes**: waveform, RGB parade, vectorscope and histogram, live.
 - **Audio Track Mixer**: volume, mute and solo per track; loudness meter (LUFS) next to the timeline.
 - **Project / Info / Markers / History** panels: bins by folder, list or icon view, search,

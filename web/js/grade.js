@@ -2,18 +2,23 @@
 // is what you render. All colour steps are baked into one 3D LUT (33 points per side); sharpen and
 // vignette work on the picture and are applied by both renderers with the same numbers.
 //
-// A grade has sections that can each be switched off (g.off = {basic, creative, curves, wheels, vig}):
+// A grade has sections that can each be switched off (g.off = {basic, creative, curves, wheels, hsl, vig}):
 //   Basic Correction: temp, tint, exp, con, hi, sh, wh (whites), bl (blacks), sat, inLut (input LUT)
 //   Creative: look (built-in look id), lookAmt, lut (custom look .cube), fade (faded film), sharpen, vib
-//   Curves: curve = {m, r, g, b}, each a list of [x, y] points from 0 to 1
+//   Curves: curve = {m, r, g, b}, each a list of [x, y] points from 0 to 1; hue curves
+//     hc = {hs, hh, hl, ls, ss} (Hue vs Sat, Hue vs Hue, Hue vs Luma, Luma vs Sat, Sat vs Sat)
 //   Color Wheels: wS, wM, wH = {x, y, l} (x, y inside the unit circle, l = lightness -100..100)
+//   HSL Secondary: hsl = {hue, hueW, hueSoft, satLo, satHi, lumLo, lumHi, soft, invert, show,
+//     temp, tint, con, sat, bright, hueShift}: a colour range is picked and only it is changed
 //   Vignette: vAmt (-5..5), vMid (0..100), vRound (-100..100), vFeather (0..100)
-// A clip's grade is applied first and the project look on top of it (like an adjustment layer).
+// A clip's grade is applied first, then the clip's colour effects (effects.js), then the project look
+// on top (like an adjustment layer).
+import { colorFn, lutSizeFor, rgbHsl, hslRgb } from "./effects.js";
 
 export const GRADE_DEFAULT = {
   exp: 0, con: 0, hi: 0, sh: 0, wh: 0, bl: 0, sat: 100, temp: 0, tint: 0, inLut: "",
   look: "", lookAmt: 100, lut: "", fade: 0, sharpen: 0, vib: 0,
-  curve: null, wS: null, wM: null, wH: null,
+  curve: null, hc: null, wS: null, wM: null, wH: null, hsl: null,
   vAmt: 0, vMid: 50, vRound: 0, vFeather: 50, off: null,
 };
 
@@ -86,6 +91,77 @@ export function curveTable(pts) {
 }
 const lookup = (t, v) => (t ? t[Math.round(clamp01(v) * 1023)] : v);
 
+// ---------- hue / saturation curves ----------
+// Hue vs Sat, Hue vs Hue, Hue vs Luma and Luma vs Sat are flat at 0.5 when nothing changes (the hue
+// ones wrap around: red at both ends). Sat vs Sat is a normal curve (the diagonal).
+export const HUE_CURVES = ["hs", "hh", "hl", "ls", "ss"];
+export const HUE_CURVE_FLAT = [[0, 0.5], [1, 0.5]];
+export function smoothTable(pts, periodic) {
+  if (!pts || !pts.length) return null;
+  const p = pts.slice().sort((a, b) => a[0] - b[0]);
+  if (p.every((q) => Math.abs(q[1] - 0.5) < 1e-4)) return null;
+  const n = p.length, table = new Float32Array(1024);
+  if (n === 1) { table.fill(p[0][1]); return table; }
+  // points with neighbours (wrapped around when periodic, held flat at the ends otherwise)
+  const at = (i) => {
+    if (periodic) { const k = Math.floor(i / n), j = ((i % n) + n) % n; return [p[j][0] + k, p[j][1]]; }
+    if (i < 0) return [p[0][0] - 1, p[0][1]];
+    if (i >= n) return [p[n - 1][0] + 1, p[n - 1][1]];
+    return p[i];
+  };
+  // monotone tangents: flat where the curve turns or is flat, so a bump never bends the rest
+  const slope = (i) => {
+    const [xa, ya] = at(i - 1), [x0, y0] = at(i), [x1, y1] = at(i + 1);
+    const d0 = (y0 - ya) / Math.max(1e-6, x0 - xa), d1 = (y1 - y0) / Math.max(1e-6, x1 - x0);
+    if (d0 * d1 <= 0) return 0;
+    const m = (d0 + d1) / 2, lim = 3 * Math.min(Math.abs(d0), Math.abs(d1));
+    return Math.sign(m) * Math.min(Math.abs(m), lim);
+  };
+  for (let k = 0; k < 1024; k++) {
+    let x = k / 1023;
+    if (!periodic && x <= p[0][0]) { table[k] = p[0][1]; continue; }
+    if (!periodic && x >= p[n - 1][0]) { table[k] = p[n - 1][1]; continue; }
+    if (periodic && x < p[0][0]) x += 1;
+    let i = 0;
+    while (i < n - 1 + (periodic ? 1 : 0) && x >= at(i + 1)[0]) i++;
+    const [x0, y0] = at(i), [x1, y1] = at(i + 1);
+    const hh = Math.max(1e-6, x1 - x0), u = (x - x0) / hh;
+    const m0 = slope(i) * hh, m1 = slope(i + 1) * hh;
+    const u2 = u * u, u3 = u2 * u;
+    table[k] = clamp01((2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * m1);
+  }
+  return table;
+}
+const hueTable = (pts) => smoothTable(pts, true);
+
+// ---------- HSL Secondary ----------
+export const HSL_DEFAULT = {
+  hue: 25, hueW: 30, hueSoft: 30, satLo: 10, satHi: 100, lumLo: 0, lumHi: 100, soft: 20, invert: false, show: false,
+  temp: 0, tint: 0, con: 0, sat: 0, bright: 0, hueShift: 0,
+};
+export const HSL_RANGES = {
+  hue: [0, 360, 1], hueW: [0, 180, 1], hueSoft: [0, 100, 1], satLo: [0, 100, 1], satHi: [0, 100, 1], lumLo: [0, 100, 1], lumHi: [0, 100, 1], soft: [0, 100, 1],
+  temp: [-100, 100, 1], tint: [-100, 100, 1], con: [-100, 100, 1], sat: [-100, 100, 1], bright: [-100, 100, 1], hueShift: [-180, 180, 1],
+};
+const band = (v, lo, hi, w) => (w <= 0 ? (v >= lo && v <= hi ? 1 : 0) : clamp01((v - lo + w) / w) * clamp01((hi + w - v) / w));
+// How much a colour is inside the picked range (0..1).
+export function hslKey(h0, c) {
+  const k = { ...HSL_DEFAULT, ...(h0 || {}) };
+  const [hh, ss] = rgbHsl(c), l = luma(...c);
+  let d = Math.abs(hh * 360 - k.hue); d = Math.min(d, 360 - d);
+  const hw = Math.max(0, k.hueW), hs = Math.max(0.5, (k.hueSoft / 100) * 90);
+  const kh = k.hueW >= 180 ? 1 : clamp01((hw + hs - d) / hs) * smoothEdge(ss);
+  const w = (k.soft / 100) * 0.3;
+  const m = kh * band(ss, k.satLo / 100, k.satHi / 100, w) * band(l, k.lumLo / 100, k.lumHi / 100, w);
+  return k.invert ? 1 - m : m;
+}
+function smoothEdge(s) { const t = clamp01((s - 0.02) / 0.08); return t * t * (3 - 2 * t); }
+export function hslActive(h0) {
+  if (!h0) return false;
+  const k = { ...HSL_DEFAULT, ...h0 };
+  return k.show || !!(k.temp || k.tint || k.con || k.sat || k.bright || k.hueShift);
+}
+
 // ---------- colour wheels: a point in the circle becomes a colour push ----------
 export function wheelRgb(w) {
   if (!w || (!w.x && !w.y)) return [0, 0, 0];
@@ -139,6 +215,21 @@ export function pixelFunction(g0, getLut = () => null) {
     const tm = curveTable(g.curve.m), tr = curveTable(g.curve.r), tg = curveTable(g.curve.g), tb = curveTable(g.curve.b);
     if (tm || tr || tg || tb) steps.push((c) => [lookup(tr, lookup(tm, c[0])), lookup(tg, lookup(tm, c[1])), lookup(tb, lookup(tm, c[2]))]);
   }
+  if (on(g, "curves") && g.hc) {
+    const ths = hueTable(g.hc.hs), thh = hueTable(g.hc.hh), thl = hueTable(g.hc.hl), tls = smoothTable(g.hc.ls, false), tss = curveTable(g.hc.ss);
+    if (ths || thh || thl || tls || tss) {
+      steps.push((c) => {
+        let [hh, s, l] = rgbHsl(c);
+        const hi = Math.round((((hh % 1) + 1) % 1) * 1023), y = luma(...c);
+        if (ths) s *= ths[hi] * 2;
+        if (tls) s *= tls[Math.round(clamp01(y) * 1023)] * 2;
+        if (tss) s = tss[Math.round(clamp01(s) * 1023)];
+        if (thl) l += (thl[hi] - 0.5) * 0.8 * Math.min(1, s * 1.5);
+        if (thh) hh += thh[hi] - 0.5;
+        return hslRgb([hh, clamp01(s), clamp01(l)]).map(clamp01);
+      });
+    }
+  }
   if (on(g, "wheels") && (g.wS || g.wM || g.wH)) {
     const pS = wheelRgb(g.wS), pM = wheelRgb(g.wM), pH = wheelRgb(g.wH);
     const lS = ((g.wS?.l || 0) / 100) * 0.25, lM = ((g.wM?.l || 0) / 100) * 0.25, lH = ((g.wH?.l || 0) / 100) * 0.25;
@@ -150,6 +241,22 @@ export function pixelFunction(g0, getLut = () => null) {
       });
     }
   }
+  if (on(g, "hsl") && hslActive(g.hsl)) {
+    const k = { ...HSL_DEFAULT, ...g.hsl };
+    const gain = [1 + 0.004 * k.temp, 1 - 0.004 * k.tint, 1 - 0.004 * k.temp];
+    const con = Math.max(0, 1 + k.con / 100), sat = Math.max(0, 1 + k.sat / 100), br = (k.bright / 100) * 0.3;
+    steps.push((c) => {
+      const m = hslKey(k, c);
+      if (k.show) return [m, m, m];
+      if (m <= 0) return c;
+      let o = c.map((v, i) => 0.5 + (v * gain[i] + br - 0.5) * con);
+      if (k.hueShift) { const q = rgbHsl(o.map(clamp01)); q[0] += k.hueShift / 360; o = hslRgb(q); }
+      o = satMix(o, sat);
+      return c.map((v, i) => clamp01(mix(v, o[i], m)));
+    });
+  }
+  // colour effects of the clip (effects.js), in their order
+  for (const e of g.fxc || []) { const f = colorFn(e); if (f) steps.push(f); }
   if (!steps.length) return null;
   return (c) => { for (const f of steps) c = f(c); return c; };
 }
@@ -168,9 +275,11 @@ export function isNeutral(g0) {
   return !pixelFunction(g, () => ({ size: 2, data: new Float32Array(24) })) && !s.sharpen && !s.vig;
 }
 
-// The grades that apply to a clip, clip first: [clip grade, project look] (neutral ones left out).
-export function gradeStack(look, clipGrade) {
-  return [clipGrade, look].filter((g) => g && !isNeutral(g));
+// The grades that apply to a clip, clip first: [clip grade, the clip's colour effects, project look]
+// (neutral ones left out). fx: the clip's colour effects (effects.js colorFx).
+export function gradeStack(look, clipGrade, fx = []) {
+  const fxc = fx.length ? { fxc: fx.map((e) => ({ type: e.type, p: e.p })) } : null;
+  return [clipGrade, fxc, look].filter((g) => g && !isNeutral(g));
 }
 
 export function stackLuts(stack) {
@@ -204,7 +313,8 @@ export function vignetteAt(vig, u, v, aspect) {
 export const LUT_SIZE = 33;
 // Bakes the colour steps of a stack into a 3D LUT (r, g, b per entry, red changing fastest).
 // Returns null when the colours do not change.
-export function bakeLut(stack, getLut = () => null, size = LUT_SIZE) {
+export function bakeLut(stack, getLut = () => null, size = 0) {
+  size = size || Math.max(LUT_SIZE, ...stack.map((g) => (g.fxc ? lutSizeFor(g.fxc) : LUT_SIZE)));
   const fns = stack.map((g) => pixelFunction(g, getLut)).filter(Boolean);
   if (!fns.length) return null;
   const data = new Float32Array(size * size * size * 3);

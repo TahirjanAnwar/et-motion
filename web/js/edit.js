@@ -17,10 +17,32 @@ export function transitionWindows(clips, fps) {
     T = Math.max(2, Math.min(T, (aF - 1) * 2, (bF - 1) * 2));
     if (T < 2) continue;
     const f0 = cut - Math.floor(T / 2), f1 = f0 + T;
-    out.push({ a, b, f0, f1, t0: f0 / fps, t1: f1 / fps, type: b.trans.type });
+    out.push({ a, b, f0, f1, t0: f0 / fps, t1: f1 / fps, type: b.trans.type, selId: "tr:" + b.id });
   }
   return out;
 }
+
+// One-sided transitions: a clip that starts with nothing right before it fades in from nothing
+// (clip.trans), a clip that ends with no transition into the next clip fades out to nothing
+// (clip.transOut). They lie inside the clip. On V1 "nothing" is black; on the upper tracks it is
+// what is below.
+export function edgeWindows(clips, fps) {
+  const out = [];
+  const list = clips.slice().sort((a, b) => a.start - b.start);
+  list.forEach((c, i) => {
+    const f0 = Math.round(c.start * fps), f1 = Math.round((c.start + c.dur) * fps), F = f1 - f0;
+    const prev = list[i - 1], next = list[i + 1];
+    const touchPrev = prev && Math.round((prev.start + prev.dur) * fps) === f0;
+    const touchNext = next && Math.round(next.start * fps) === f1;
+    let a = c.trans?.type && !touchPrev ? Math.round((c.trans.dur || 1) * fps) : 0;
+    let b = c.transOut?.type && !(touchNext && next.trans?.type) ? Math.round((c.transOut.dur || 1) * fps) : 0;
+    if (a + b > F) { const k = F / (a + b); a = Math.floor(a * k); b = Math.floor(b * k); }
+    if (a >= 2) out.push({ clip: c, side: "in", f0, f1: f0 + a, t0: f0 / fps, t1: (f0 + a) / fps, type: c.trans.type, selId: "tr:" + c.id });
+    if (b >= 2) out.push({ clip: c, side: "out", f0: f1 - b, f1, t0: (f1 - b) / fps, t1: f1 / fps, type: c.transOut.type, selId: "to:" + c.id });
+  });
+  return out;
+}
+export const transKey = (side) => (side === "out" ? "transOut" : "trans");
 
 // Linear gain of a track from the mixer: volume (dB), mute and solo.
 export function trackGain(project, track) {
@@ -40,6 +62,7 @@ export function cutAt(track, t) {
       const right = { ...structuredClone(c), id: newId(), start: t, dur: c.start + c.dur - t };
       if (right.in !== undefined) right.in = c.in + (t - c.start) * (c.speed || 1);
       delete right.trans;
+      delete c.transOut;
       c.dur = t - c.start;
       track.clips.push(right);
       track.clips.sort((x, y) => x.start - y.start);

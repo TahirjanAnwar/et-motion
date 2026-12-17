@@ -430,3 +430,24 @@ button.stopwatch:hover { color: #cfcfcf; }
 .menu button:disabled { opacity: .45; pointer-events: none; }
 /* time runs left to right everywhere (like the timeline), also in Uyghur and Arabic */
 .kf-btns, .kf-lane { direction: ltr; }
+
+/* ---- round 3: video effects, HSL Secondary, hue curves ---- */
+input[type=range].trk-hue { --track: linear-gradient(90deg, #e04848, #e0c048 17%, #48c070 33%, #48c0c0 50%, #4870e0 67%, #c048c0 83%, #e04848); }
+input[type=color].color-in { width: 34px; height: 20px; padding: 0 2px; border: 1px solid var(--line, #3a3a3a); border-radius: 3px; background: #1b1b1b; cursor: pointer; vertical-align: middle; }
+.prop .ctl .color-in + span { margin-inline-start: 6px; font-size: 11px; }
+.hue-chip { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .25); justify-self: end; }
+.hc-tabs { flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.hc-tabs button.on { background: var(--accent, #2d8ceb); color: #fff; border-color: transparent; }
+canvas.hc-canvas { height: auto; aspect-ratio: 2 / 1; }
+.add-fx-row { grid-template-columns: 14px 1fr; }
+.add-fx-row select.add-fx { width: 100%; }
+.fx-head .icon-btn { font-size: 10px; padding: 0 4px; opacity: .7; }
+.fx-head .icon-btn:hover { opacity: 1; }
+/* value graph of a keyed property */
+.kf-twirl { cursor: pointer; }
+.kf-twirl:hover { color: #fff; }
+.kf-twirl .twirl { display: inline-block; width: 10px; color: #8a8a8a; font-size: 9px; }
+.prop.kf-graph-row { display: grid; padding-top: 0; padding-bottom: 4px; }
+.prop.kf-graph-row .kf-graph { grid-column: 1 / -1; }
+#effect-controls.wide .prop.kf-graph-row .kf-graph { grid-column: 5 / 6; }
+.kf-graph { display: block; width: 100%; height: 96px; background: #161616; border: 1px solid #262626; border-radius: 2px; cursor: crosshair; touch-action: none; direction: ltr; }

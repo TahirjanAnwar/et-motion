@@ -4,11 +4,13 @@
 import { h, contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
-import { keysOf, tlTimeOf, srcTimeOf, EASES } from "./keyframes.js";
+import { keysOf, tlTimeOf, srcTimeOf, EASES, valueAt, segSlopes, smoothSlope } from "./keyframes.js";
 import { BLEND_GROUPS } from "./blend.js";
 import { isVideoKind, fitOf } from "./edit.js";
 import { LIGHTS, PALETTES, TITLE_STYLES, END_POS } from "./fx.js";
 import { TRANSITIONS, TRANSITION_GROUPS } from "./grade.js";
+import { FX, FX_GROUPS, FX_IDS, newFx, fxDefaults, fxParams } from "./effects.js";
+import { transKey } from "./edit.js";
 import { fmtTC } from "./timeline.js";
 
 const sign = (v) => (v > 0 ? "+" : "") + v;
@@ -21,6 +23,7 @@ export class EffectControls {
     this.editing = false;
     this.rows = [];
     this.kfSel = null;                       // the selected key: {id, prop, t}
+    this.graphs = new Set();                 // properties whose value graph is open
     this.props = new Props(store, this);
     store.on("select", () => { this.kfSel = null; this.render(); });
     store.on("change", () => { if (!this.editing) this.render(); });
@@ -138,14 +141,182 @@ export class EffectControls {
       if (!k) return;
       this.kfSel = { id, prop, t: k.t };
       draw();
-      const setE = (ease) => store.change(() => {
-        const f = store.findClip(id); const kk = f?.clip.keys?.[prop]?.find((x) => Math.abs(x.t - k.t) < 1e-6); if (kk) kk.e = ease;
-      }, { label: t("ease_" + ease) });
-      contextMenu(e.clientX, e.clientY, [
-        ...EASES.map((ea) => ({ label: t("ease_" + ea), checked: (k.e || "linear") === ea, onClick: () => setE(ea) })),
-        { sep: true },
-        { label: t("deleteKey"), onClick: () => this.deleteSelectedKey() },
-      ]);
+      this.keyMenu(e, id, prop, k);
+    });
+    requestAnimationFrame(draw);
+    return draw;
+  }
+
+  // The right-click menu of a key: its ease, or delete.
+  keyMenu(e, id, prop, k) {
+    const store = this.store;
+    const setE = (ease) => store.change(() => {
+      const f = store.findClip(id); const list = f?.clip.keys?.[prop]; if (!list) return;
+      const i = list.findIndex((x) => Math.abs(x.t - k.t) < 1e-6); if (i < 0) return;
+      const kk = list[i];
+      if (ease === "bezier" && kk.e !== "bezier") { const s0 = smoothSlope(list, i); kk.si = s0; kk.so = s0; }
+      if (ease !== "bezier") { delete kk.si; delete kk.so; }
+      kk.e = ease;
+    }, { label: t("ease_" + ease) });
+    contextMenu(e.clientX, e.clientY, [
+      ...EASES.map((ea) => ({ label: t("ease_" + ea), checked: (k.e || "linear") === ea, onClick: () => setE(ea) })),
+      { sep: true },
+      { label: t("deleteKey"), onClick: () => this.deleteSelectedKey() },
+    ]);
+  }
+
+  // The value graph of one property: the curve over the clip, keys you drag up/down (value) and
+  // left/right (time), and bezier handles that set how fast the value leaves and reaches a key.
+  // Alt + drag a handle moves only that side. Returns its draw function.
+  graph(canvas, id, prop, range) {
+    const store = this.store, PAD = 9;
+    const clip = () => store.findClip(id)?.clip;
+    let frozen = null;                                     // the value range, kept while dragging
+    const viewOf = (c) => {
+      if (frozen) return frozen;
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i <= 120; i++) { const v = valueAt(c, prop, c.start + (i / 120) * c.dur); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      for (const k of keysOf(c, prop) || []) { lo = Math.min(lo, k.v); hi = Math.max(hi, k.v); }
+      if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+      const m = (hi - lo) * 0.12;
+      return { lo: lo - m, hi: hi + m };
+    };
+    const geo = (c) => {
+      const w = canvas.clientWidth, hh = canvas.clientHeight, v = viewOf(c);
+      const X = (st) => ((tlTimeOf(c, st) - c.start) / c.dur) * w;
+      const Y = (val) => PAD + (1 - (val - v.lo) / (v.hi - v.lo)) * (hh - 2 * PAD);
+      const S = (x) => srcTimeOf(c, c.start + (x / w) * c.dur);
+      const V = (y) => v.lo + (1 - (y - PAD) / (hh - 2 * PAD)) * (v.hi - v.lo);
+      return { w, hh, v, X, Y, S, V };
+    };
+    // the bezier handles of key i: [{side, st, val}]
+    const handles = (keys, i) => {
+      const k = keys[i], out = [];
+      if (i > 0) { const p = keys[i - 1], dt = (k.t - p.t) / 3; out.push({ side: "in", st: k.t - dt, val: k.v - segSlopes(p, k)[1] * dt }); }
+      if (i < keys.length - 1) { const n = keys[i + 1], dt = (n.t - k.t) / 3; out.push({ side: "out", st: k.t + dt, val: k.v + segSlopes(k, n)[0] * dt }); }
+      return out;
+    };
+    const isSel = (k) => this.kfSel && this.kfSel.id === id && this.kfSel.prop === prop && Math.abs(this.kfSel.t - k.t) < 1e-6;
+    const showHandles = (k) => k.e === "bezier" || isSel(k);
+    const draw = () => {
+      const c = clip(); if (!c || !canvas.isConnected) return;
+      const dpr = Math.min(2, devicePixelRatio || 1), cw = canvas.clientWidth, ch = canvas.clientHeight;
+      if (!cw) return;
+      if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) { canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr); }
+      const g = canvas.getContext("2d"), G = geo(c);
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, G.w, G.hh);
+      g.fillStyle = "rgba(255,255,255,.05)";
+      for (let i = 1; i < 4; i++) g.fillRect(0, Math.round(PAD + (i / 4) * (G.hh - 2 * PAD)), G.w, 1);
+      g.fillStyle = "#8a8a8a"; g.font = "9px 'Segoe UI', sans-serif"; g.textBaseline = "top";
+      const r2 = (x) => String(Math.round(x * 100) / 100);
+      g.fillText(r2(G.v.hi), 3, 1); g.textBaseline = "bottom"; g.fillText(r2(G.v.lo), 3, G.hh - 1);
+      g.strokeStyle = "#5aa2f5"; g.lineWidth = 1.5; g.beginPath();
+      for (let x = 0; x <= G.w; x += 1) { const y = G.Y(valueAt(c, prop, c.start + (x / G.w) * c.dur)); x ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke();
+      const keys = keysOf(c, prop) || [];
+      keys.forEach((k, i) => {
+        const x = G.X(k.t), y = G.Y(k.v);
+        if (showHandles(k)) for (const hd of handles(keys, i)) {
+          const hx = G.X(hd.st), hy = G.Y(hd.val);
+          g.strokeStyle = "rgba(220,220,220,.6)"; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y); g.lineTo(hx, hy); g.stroke();
+          g.fillStyle = "#e6e6e6"; g.fillRect(hx - 3, hy - 3, 6, 6);
+        }
+        g.fillStyle = isSel(k) ? "#5aa2f5" : "#d6d6d6"; g.strokeStyle = "#111"; g.lineWidth = 1;
+        g.beginPath();
+        if (k.e === "hold") g.rect(x - 4, y - 4, 8, 8);
+        else if (k.e && k.e !== "linear") g.arc(x, y, 4.5, 0, Math.PI * 2);
+        else { g.moveTo(x, y - 5); g.lineTo(x + 5, y); g.lineTo(x, y + 5); g.lineTo(x - 5, y); g.closePath(); }
+        g.fill(); g.stroke();
+      });
+      const px = ((this.getTime() - c.start) / c.dur) * G.w;
+      if (px >= 0 && px <= G.w) { g.fillStyle = "#4f97f2"; g.fillRect(Math.round(px), 0, 1, G.hh); }
+    };
+    const hit = (c, x, y) => {
+      const G = geo(c), keys = keysOf(c, prop) || [];
+      for (let i = 0; i < keys.length; i++) {
+        if (!showHandles(keys[i])) continue;
+        for (const hd of handles(keys, i)) if (Math.hypot(G.X(hd.st) - x, G.Y(hd.val) - y) < 7) return { i, handle: hd.side };
+      }
+      let best = null;
+      keys.forEach((k, i) => { const d = Math.hypot(G.X(k.t) - x, G.Y(k.v) - y); if (d < 8 && (!best || d < best.d)) best = { i, d }; });
+      return best ? { i: best.i } : null;
+    };
+    const clampV = (v) => Math.max(range[0], Math.min(range[1], v));
+    canvas.addEventListener("pointerdown", (e) => {
+      const c = clip(); if (!c || e.button !== 0) return;
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      const r = canvas.getBoundingClientRect(), fps = store.fps;
+      const pos = (ev) => [ev.clientX - r.left, ev.clientY - r.top];
+      const [x0, y0] = pos(e);
+      const h0 = hit(c, x0, y0);
+      if (!h0) {
+        this.kfSel = null;
+        const seekX = (ev) => this.seek(Math.max(c.start, Math.min(c.start + c.dur, c.start + (pos(ev)[0] / r.width) * c.dur)));
+        seekX(e);
+        const mv = (ev) => seekX(ev);
+        const up = () => { canvas.removeEventListener("pointermove", mv); canvas.removeEventListener("pointerup", up); };
+        canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerup", up);
+        this.onTime();
+        return;
+      }
+      const keys0 = keysOf(c, prop);
+      this.kfSel = { id, prop, t: keys0[h0.i].t };
+      if (!h0.handle) this.seek(tlTimeOf(c, keys0[h0.i].t));
+      frozen = geo(c).v;
+      const snap = store.beginEdit();
+      let moved = false;
+      const mv = (ev) => {
+        const [x, y] = pos(ev);
+        if (!moved && Math.hypot(x - x0, y - y0) < 3) return;
+        moved = true; this.editing = true;
+        const G = geo(c);
+        store.change(() => {
+          const f = store.findClip(id); const list = f?.clip.keys?.[prop]; if (!list) return;
+          const i = list.findIndex((q) => Math.abs(q.t - this.kfSel.t) < 1e-6); if (i < 0) return;
+          const k = list[i];
+          if (h0.handle) {
+            // slope from the handle: value per source second
+            const st = G.S(x), dt = h0.handle === "out" ? Math.max(1e-3, st - k.t) : Math.max(1e-3, k.t - st);
+            const slope = h0.handle === "out" ? (G.V(y) - k.v) / dt : (k.v - G.V(y)) / dt;
+            if (k.e !== "bezier") {
+              const p = list[i - 1], n = list[i + 1];
+              k.si = p ? segSlopes(p, k)[1] : 0; k.so = n ? segSlopes(k, n)[0] : 0;
+              k.e = "bezier";
+            }
+            if (h0.handle === "out") k.so = slope; else k.si = slope;
+            if (!ev.altKey) { if (h0.handle === "out") k.si = slope; else k.so = slope; }
+          } else {
+            const tl = Math.round(Math.max(f.clip.start, Math.min(f.clip.start + f.clip.dur, f.clip.start + (x / r.width) * f.clip.dur)) * fps) / fps;
+            k.t = Math.round(srcTimeOf(f.clip, tl) * fps * 1000) / (fps * 1000);
+            k.v = Math.round(clampV(G.V(y)) * 100) / 100;
+            this.kfSel.t = k.t;
+            list.sort((a, b) => a.t - b.t);
+          }
+        }, { undo: false });
+        if (!h0.handle) this.seek(tlTimeOf(clip(), this.kfSel.t));
+        this.onTime();
+      };
+      const up = () => {
+        canvas.removeEventListener("pointermove", mv); canvas.removeEventListener("pointerup", up);
+        this.editing = false; frozen = null;
+        if (moved) store.endEdit(snap, h0.handle ? t("ease_bezier") : t("moveKey"));
+        this.render();
+      };
+      canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerup", up);
+      this.onTime();
+    });
+    canvas.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const c = clip(); if (!c) return;
+      const r = canvas.getBoundingClientRect();
+      const h0 = hit(c, e.clientX - r.left, e.clientY - r.top);
+      if (!h0) return;
+      const k = keysOf(c, prop)[h0.i];
+      this.kfSel = { id, prop, t: k.t };
+      draw();
+      this.keyMenu(e, id, prop, k);
     });
     requestAnimationFrame(draw);
     return draw;
@@ -165,7 +336,7 @@ export class EffectControls {
     el.append(h("div", { class: "prop-src" }, h("span", { class: "chip-sel", dir: "auto" }, t("source") + " · " + src), h("span", { class: "chip-sel", dir: "auto" }, p.name)));
     const box = h("div", { class: "props" });
     el.append(box);
-    if (trSel && !sel.length) { this.renderTransition(box, trSel.clip); el.scrollTop = scroll; return; }
+    if (trSel && !sel.length) { this.renderTransition(box, trSel.clip, trSel.side); el.scrollTop = scroll; return; }
     if (!sel.length) { this.renderSequence(box, p); el.scrollTop = scroll; return; }
     if (sel.length > 1) {
       const vids = sel.filter((s) => isVideoKind(s.track.kind));
@@ -178,7 +349,13 @@ export class EffectControls {
     const { clip: c, track } = sel[0];
     const media = p.media[c.media];
     const upd = (fn) => (pp, v) => { const f = this.store.findClip(c.id); if (f) fn(f.clip, v, pp); };
-    const ctx = { id: c.id, getTime: this.getTime, seek: this.seek, rows: this.rows, lane: (cv, prop) => this.lane(cv, c.id, prop) };
+    const ctx = {
+      id: c.id, getTime: this.getTime, seek: this.seek, rows: this.rows,
+      lane: (cv, prop) => this.lane(cv, c.id, prop),
+      graph: (cv, prop, range) => this.graph(cv, c.id, prop, range),
+      graphOpen: (prop) => this.graphs.has(prop),
+      toggleGraph: (prop) => { if (this.graphs.has(prop)) this.graphs.delete(prop); else this.graphs.add(prop); this.render(); },
+    };
     const dropKeys = (cl, props) => { if (!cl.keys) return; for (const k of props) delete cl.keys[k]; if (!Object.keys(cl.keys).length) delete cl.keys; };
     box.append(h("div", { class: "prop-cat" }, isVideoKind(track.kind) ? t("video") : track.kind === "overlay" ? t("graphics") : t("audio")),
       h("div", { class: "hint pad-x", dir: "ltr" }, `${fmtTC(c.start, p.settings.fps)} → ${fmtTC(c.start + c.dur, p.settings.fps)}  ·  ${c.dur.toFixed(2)} s`));
@@ -211,10 +388,13 @@ export class EffectControls {
       const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
       box.append(P.section("timeremap", t("timeRemap"), { onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
       box.append(P.section("lumetri-link", t("lumetri"), {
-        on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, vig: !v, all: !v } }; }) : null,
+        on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },
       }, P.buttons(h("button", { class: "small", onclick: () => this.onOpenLumetri?.() }, t("editInLumetri")))));
-      if (c.trans) box.append(P.section("trans-in", t("transition") + " · " + t("tr_" + c.trans.type), { fx: false }, ...this.transitionRows(c)));
+      for (const e of c.fx || []) if (FX[e.type]) box.append(this.effectSection(c, e));
+      box.append(this.addEffectRow(c));
+      if (c.trans) box.append(P.section("trans-in", t("transitionIn") + " · " + t("tr_" + c.trans.type), { fx: false }, ...this.transitionRows(c, "in")));
+      if (c.transOut) box.append(P.section("trans-out", t("transitionOut") + " · " + t("tr_" + c.transOut.type), { fx: false }, ...this.transitionRows(c, "out")));
       if (media?.audio) {
         box.append(h("div", { class: "prop-cat" }, t("audio")));
         box.append(P.section("volume", t("volumeSec"), { on: c.sound, onToggle: upd((cl, v) => { cl.sound = v; }) },
@@ -288,20 +468,71 @@ export class EffectControls {
     return h("div", { class: "prop kf-head" }, h("span"), h("span", { class: "name dim" }, t("keyframes")), h("span"), h("span"), cv);
   }
 
-  transitionRows(clip) {
-    const P = this.props;
-    const upd = (fn) => (pp, v) => { const f = this.store.findClip(clip.id); if (f && f.clip.trans) fn(f.clip.trans, v); };
+  // side "in": clip.trans (the cut before the clip, or a fade in from nothing); "out": clip.transOut.
+  transitionRows(clip, side = "in") {
+    const P = this.props, key = transKey(side), tr0 = clip[key];
+    const upd = (fn) => (pp, v) => { const f = this.store.findClip(clip.id); if (f && f.clip[key]) fn(f.clip[key], v); };
     const opts = Object.values(TRANSITION_GROUPS).flat().map((k) => [k, t("tr_" + k)]);
     return [
-      P.select(t("type"), clip.trans.type, opts, upd((tr, v) => { tr.type = v; })),
-      P.num(t("duration"), clip.trans.dur || 1, [0.08, 10, 0.04], upd((tr, v) => { tr.dur = v; }), { def: 1, fmt: (v) => v.toFixed(2) + " s" }),
-      P.buttons(h("button", { class: "small danger", onclick: () => this.store.change(() => { const f = this.store.findClip(clip.id); if (f) delete f.clip.trans; }, { label: t("removeTransition") }) }, t("removeTransition"))),
+      P.select(t("type"), tr0.type, opts, upd((tr, v) => { tr.type = v; })),
+      P.num(t("duration"), tr0.dur || 1, [0.08, 10, 0.04], upd((tr, v) => { tr.dur = v; }), { def: 1, fmt: (v) => v.toFixed(2) + " s" }),
+      P.buttons(h("button", { class: "small danger", onclick: () => this.store.change(() => { const f = this.store.findClip(clip.id); if (f) delete f.clip[key]; }, { label: t("removeTransition") }) }, t("removeTransition"))),
     ];
   }
 
-  renderTransition(box, clip) {
-    box.append(this.props.section("transition", t("transition") + " · " + t("tr_" + clip.trans?.type), { fx: false }, ...(clip.trans ? this.transitionRows(clip) : [])));
+  renderTransition(box, clip, side = "in") {
+    const tr0 = clip[transKey(side)];
+    box.append(this.props.section("transition", t("transition") + " · " + t("tr_" + tr0?.type), { fx: false }, ...(tr0 ? this.transitionRows(clip, side) : [])));
     void TRANSITIONS;
+  }
+
+  // ---------- video effects (effects.js) ----------
+  effectSection(c, e) {
+    const P = this.props, def = FX[e.type], p = fxParams(e);
+    const name = t("fx_" + e.type);
+    const set = (k) => (pp, v) => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) x.p = { ...(x.p || {}), [k]: v }; };
+    const rows = def.params.map((d) => {
+      const label = t("fp_" + d.k);
+      if (d.type === "num") return P.num(label, p[d.k], [d.min, d.max, d.step], set(d.k), { def: d.def });
+      if (d.type === "color") return P.color(label, p[d.k], set(d.k));
+      if (d.type === "bool") return P.toggle(label, p[d.k], set(d.k));
+      return P.select(label, p[d.k], d.opts.map((o) => [o, t("fo_" + o)]), set(d.k));
+    });
+    if (def.kind === "color" && !rows.length) rows.push(h("div", { class: "hint small pad-x" }, t("noSettings")));
+    const sec = P.section("fx-" + e.id, name, {
+      on: e.on !== false,
+      onToggle: () => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) x.on = x.on === false; },
+      onReset: () => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) x.p = fxDefaults(x.type); },
+    }, ...rows);
+    const move = (d) => this.store.change(() => {
+      const f = this.store.findClip(c.id); const list = f?.clip.fx; if (!list) return;
+      const i = list.findIndex((q) => q.id === e.id), j = i + d;
+      if (i < 0 || j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+    }, { label: t("moveEffect") });
+    const remove = () => this.store.change(() => {
+      const f = this.store.findClip(c.id); if (!f?.clip.fx) return;
+      f.clip.fx = f.clip.fx.filter((q) => q.id !== e.id);
+      if (!f.clip.fx.length) delete f.clip.fx;
+    }, { label: t("removeEffect") + " " + name });
+    const head = sec.firstChild, stop = (fn) => (ev) => { ev.stopPropagation(); fn(); };
+    const reset = head.querySelector(".reset");
+    for (const b of [
+      h("button", { class: "icon-btn", title: t("moveUp"), onclick: stop(() => move(-1)) }, "▲"),
+      h("button", { class: "icon-btn", title: t("moveDown"), onclick: stop(() => move(1)) }, "▼"),
+      h("button", { class: "icon-btn", title: t("removeEffect"), onclick: stop(remove) }, "✕"),
+    ]) head.insertBefore(b, reset);
+    return sec;
+  }
+
+  addEffectRow(c) {
+    const s = h("select", { class: "add-fx" }, h("option", { value: "" }, "＋ " + t("addEffect")),
+      ...FX_GROUPS.map((g) => h("optgroup", { label: t("fxg_" + g) }, ...FX_IDS.filter((k) => FX[k].group === g).map((k) => h("option", { value: k }, t("fx_" + k))))));
+    s.onchange = () => {
+      const type = s.value; if (!type) return;
+      this.store.change(() => { const f = this.store.findClip(c.id); if (f) f.clip.fx = [...(f.clip.fx || []), newFx(type)]; }, { label: t("addEffect") + " " + t("fx_" + type) });
+    };
+    return h("div", { class: "prop add-fx-row" }, h("span"), s);
   }
 
   renderSequence(box, p) {

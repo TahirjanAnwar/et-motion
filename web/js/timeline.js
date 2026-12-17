@@ -3,7 +3,7 @@
 // razor, slip, slide, hand and type. Markers, In/Out range, transitions and drops from the Project panel.
 import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
-import { transitionWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
+import { transitionWindows, edgeWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
 import { keyTimes } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
@@ -192,7 +192,7 @@ export class Timeline {
         if (c.start + c.dur < t0 || c.start > t1) continue;
         this.drawClip(g, r, c, this.store.selection.has(c.id));
       }
-      if (r.track.kind === "video") this.drawTransitions(g, r);
+      if (isVideoKind(r.track.kind)) this.drawTransitions(g, r);
       if (r.track.hide || r.track.mute) { g.fillStyle = "rgba(0,0,0,.35)"; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); }
       g.restore();
     }
@@ -360,15 +360,29 @@ export class Timeline {
     else { g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(x0 + w - 1, y, 1, h); }
   }
 
+  // Transitions on cuts (two clips) and at clip edges (from or to nothing, drawn with half the box).
+  transWindows(clips) {
+    const fps = this.store.fps;
+    return [...transitionWindows(clips, fps), ...edgeWindows(clips, fps)];
+  }
+
   drawTransitions(g, r) {
-    for (const wdw of transitionWindows(r.track.clips.map((c) => this.clipView(c)), this.store.fps)) {
+    for (const wdw of this.transWindows(r.track.clips.map((c) => this.clipView(c)))) {
       const xa = this.x(wdw.t0), xb = this.x(wdw.t1), y = r.y + 15, h = Math.max(10, r.h - 17);
       if (xb < HEAD || xa > this.W) continue;
       const grd = g.createLinearGradient(xa, y, xb, y + h);
       grd.addColorStop(0, "rgba(220,220,220,.85)"); grd.addColorStop(1, "rgba(120,120,120,.85)");
-      g.fillStyle = grd; g.fillRect(xa, y, xb - xa, h);
-      g.strokeStyle = this.store.selection.has("tr:" + wdw.b.id) ? "#fff" : "rgba(0,0,0,.6)"; g.lineWidth = 1; g.strokeRect(xa + 0.5, y + 0.5, xb - xa - 1, h - 1);
-      g.beginPath(); g.moveTo(xa, y + h); g.lineTo(xb, y); g.strokeStyle = "rgba(0,0,0,.35)"; g.stroke();
+      g.fillStyle = grd;
+      if (wdw.side) {
+        g.beginPath();
+        if (wdw.side === "in") { g.moveTo(xa, y); g.lineTo(xb, y); g.lineTo(xb, y + h); g.lineTo(xa, y + h * 0.5); }
+        else { g.moveTo(xa, y); g.lineTo(xb, y); g.lineTo(xb, y + h * 0.5); g.lineTo(xa, y + h); }
+        g.closePath(); g.fill();
+      } else g.fillRect(xa, y, xb - xa, h);
+      g.strokeStyle = this.store.selection.has(wdw.selId) ? "#fff" : "rgba(0,0,0,.6)"; g.lineWidth = 1; g.strokeRect(xa + 0.5, y + 0.5, xb - xa - 1, h - 1);
+      g.beginPath();
+      if (wdw.side === "out") { g.moveTo(xa, y); g.lineTo(xb, y + h); } else { g.moveTo(xa, y + h); g.lineTo(xb, y); }
+      g.strokeStyle = "rgba(0,0,0,.35)"; g.stroke();
       if (xb - xa > 40) { g.fillStyle = "#111"; g.font = "9px 'Segoe UI', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(t("tr_" + wdw.type), (xa + xb) / 2, y + h / 2, xb - xa - 4); }
     }
   }
@@ -422,8 +436,8 @@ export class Timeline {
     if (x < HEAD) return { head: true, x, y, row: r };
     if (!r) return { x, y, t: tm };
     const clips = r.track.clips;
-    if (r.track.kind === "video") {
-      for (const w of transitionWindows(clips, this.store.fps)) {
+    if (isVideoKind(r.track.kind)) {
+      for (const w of this.transWindows(clips)) {
         if (x >= this.x(w.t0) && x <= this.x(w.t1) && y > r.y + 14) return { x, y, row: r, t: tm, trans: w };
       }
     }
@@ -509,7 +523,7 @@ export class Timeline {
     }
     if (tool === "hand" || (touch && !h.clip)) { this.drag = { mode: "pan", x0: h.x, s0: this.scroll, moved: false }; return; }
     if (tool === "type") { this.onTypeAt?.(this.snapT(h.t)); return; }
-    if (h.trans) { this.store.select("tr:" + h.trans.b.id, e.shiftKey); this.onTransition?.(h.trans); return; }
+    if (h.trans) { this.store.select(h.trans.selId, e.shiftKey); this.onTransition?.(h.trans); return; }
     if (!h.clip) {
       if (!e.shiftKey) this.store.select([]);
       this.drag = { mode: "seek" };

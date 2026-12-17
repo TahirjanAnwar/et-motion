@@ -62,7 +62,7 @@ export class Store {
     this.project = JSON.parse(snapshot);
     this.project.media = { ...this.project.media, ...media };    // imported files stay
     this.project.rev = rev;
-    for (const id of [...this.selection]) if (!id.startsWith("tr:") && !this.findClip(id)) this.selection.delete(id);
+    for (const id of [...this.selection]) if (!id.startsWith("tr:") && !id.startsWith("to:") && !this.findClip(id)) this.selection.delete(id);
     this.dirty = true;
     this.emit("change", {});
     this.emit("history");
@@ -143,7 +143,12 @@ export class Store {
     return null;
   }
   selected() { return [...this.selection].map((id) => this.findClip(id)).filter(Boolean); }
-  selectedTransition() { const id = [...this.selection].find((x) => x.startsWith("tr:")); return id ? this.findClip(id.slice(3)) : null; }
+  // The selected transition: {clip, track, side} (side "in" = clip.trans, "out" = clip.transOut).
+  selectedTransition() {
+    const id = [...this.selection].find((x) => x.startsWith("tr:") || x.startsWith("to:"));
+    const f = id ? this.findClip(id.slice(3)) : null;
+    return f ? { ...f, side: id.startsWith("to:") ? "out" : "in" } : null;
+  }
   select(ids, add = false) {
     if (!add) this.selection.clear();
     for (const id of [].concat(ids)) if (id) { if (add && this.selection.has(id)) this.selection.delete(id); else this.selection.add(id); }

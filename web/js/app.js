@@ -15,7 +15,7 @@ import { EffectsBrowser } from "./effectsbrowser.js";
 import { ProjectPanel, InfoPanel, MarkersPanel, HistoryPanel } from "./projectpanel.js";
 import { SourceMonitor, ScrubBar, Scopes, AudioMixer } from "./monitors.js";
 import { MeterPanel } from "./meter.js";
-import { cutAt, removeRange, rippleDelete, isVideoKind } from "./edit.js";
+import { cutAt, removeRange, rippleDelete, isVideoKind, transKey, videoTracks } from "./edit.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
@@ -101,7 +101,7 @@ function addEdit(all = false) {
 function deleteSelected(ripple = false) {
   const sel = store.selected().filter((s) => !s.track.lock);
   const trSel = store.selectedTransition();
-  if (!sel.length && trSel) { store.change(() => { const f = store.findClip(trSel.clip.id); if (f) delete f.clip.trans; }, { label: t("removeTransition") }); store.select([]); return; }
+  if (!sel.length && trSel) { store.change(() => { const f = store.findClip(trSel.clip.id); if (f) delete f.clip[transKey(trSel.side)]; }, { label: t("removeTransition") }); store.select([]); return; }
   if (!sel.length) return;
   store.change((p) => { const ids = sel.map((s) => s.clip.id); if (ripple) rippleDelete(p, ids); else removeClips(p, ids); }, { label: ripple ? t("hRippleDelete") : t("hDelete") });
   store.select([]);
@@ -167,18 +167,37 @@ function addLight(preset = "burn_warm_08") {
   store.select(id);
 }
 
-// A transition on the selected cut, or at the cut nearest the playhead on V1.
+// A transition on the selected transition, or at the edit point nearest the playhead: of the selected
+// clips, else of all video tracks (V1 first). A clip edge with no clip next to it gets a fade from or
+// to nothing (black on V1, what is below on the upper tracks).
 function addTransition(type = "crossDissolve") {
-  const fps = store.fps, label = t("tr_" + type);
+  const fps = store.fps, label = t("tr_" + type), p = store.project;
   const trSel = store.selectedTransition();
-  if (trSel) { store.change(() => { const f = store.findClip(trSel.clip.id); if (f) f.clip.trans = { ...(f.clip.trans || { dur: 1 }), type }; }, { label }); return; }
-  const list = (v1()?.clips || []).slice().sort((a, b) => a.start - b.start);
-  const cuts = list.filter((b, i) => i > 0 && Math.round((list[i - 1].start + list[i - 1].dur) * fps) === Math.round(b.start * fps));
-  if (!cuts.length) { toast(t("noCutHere"), "info"); return; }
-  const selIds = new Set(store.selected().map((s) => s.clip.id));
-  const target = cuts.find((c) => selIds.has(c.id)) || cuts.reduce((best, c) => (Math.abs(c.start - viewer.t) < Math.abs(best.start - viewer.t) ? c : best));
-  store.change(() => { const f = store.findClip(target.id); if (f) f.clip.trans = { type, dur: f.clip.trans?.dur || 1 }; }, { label });
-  store.select("tr:" + target.id);
+  if (trSel) {
+    const k = transKey(trSel.side);
+    store.change(() => { const f = store.findClip(trSel.clip.id); if (f) f.clip[k] = { ...(f.clip[k] || { dur: 1 }), type }; }, { label });
+    return;
+  }
+  const sel = store.selected().filter((s) => isVideoKind(s.track.kind) && !s.track.lock);
+  const selIds = new Set(sel.map((s) => s.clip.id));
+  const tracks = sel.length ? [...new Set(sel.map((s) => s.track))] : videoTracks(p).filter((tr) => !tr.hide && !tr.lock);
+  const points = new Map();
+  for (const tr of tracks) {
+    const list = tr.clips.slice().sort((a, b) => a.start - b.start);
+    list.forEach((c, i) => {
+      if (sel.length && !selIds.has(c.id)) return;
+      const next = list[i + 1];
+      const touchNext = next && Math.round(next.start * fps) === Math.round((c.start + c.dur) * fps);
+      const add = (id, side, tm) => { if (!points.has(id + side)) points.set(id + side, { id, side, t: tm }); };
+      add(c.id, "in", c.start);
+      if (touchNext) add(next.id, "in", c.start + c.dur); else add(c.id, "out", c.start + c.dur);
+    });
+  }
+  if (!points.size) { toast(t("noCutHere"), "info"); return; }
+  const target = [...points.values()].reduce((best, q) => (Math.abs(q.t - viewer.t) < Math.abs(best.t - viewer.t) - 1e-6 ? q : best));
+  const k = transKey(target.side);
+  store.change(() => { const f = store.findClip(target.id); if (f) f.clip[k] = { type, dur: f.clip[k]?.dur || 1 }; }, { label });
+  store.select((target.side === "out" ? "to:" : "tr:") + target.id);
   layout.showTab("pane-ec", "ec");
 }
 

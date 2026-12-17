@@ -103,6 +103,13 @@ export class Props {
     return h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, h("label", { class: "switch" }, cb, h("span"))));
   }
 
+  color(name, value, onChange) {
+    const inp = h("input", { type: "color", value: value || "#000000", class: "color-in" });
+    inp.addEventListener("input", () => { this.begin(name); this.live((p) => onChange(p, inp.value)); });
+    inp.addEventListener("change", () => this.end());
+    return h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, inp, h("span", { class: "dim small", dir: "ltr" }, value)));
+  }
+
   select(name, value, options, onChange) {
     const opt = ([v, txt]) => h("option", { value: v, selected: String(v) === String(value) }, txt);
     // options: [value, text] pairs, or groups {group: true, label, items: [[value, text] ...]} (a line between groups)
@@ -149,17 +156,29 @@ export class Props {
       h("button", { class: "kf-btn", title: t("prevKey"), onclick: () => jump(-1) }, "◀"), add,
       h("button", { class: "kf-btn", title: t("nextKey"), onclick: () => jump(1) }, "▶"));
     const lane = h("canvas", { class: "kf-lane" });
-    const row = h("div", { class: "prop kf-row", title: hint || "" }, sw, h("span", { class: "name" }, name), h("span", { class: "ctl" }, val), nav, lane);
+    // with keys, the name opens the value graph
+    const open = keyed && ctx.graphOpen?.(prop);
+    const nameEl = keyed && ctx.graph
+      ? h("span", { class: "name kf-twirl", title: t("valueGraph"), onclick: () => ctx.toggleGraph(prop) }, h("span", { class: "twirl" }, open ? "▾" : "▸"), " " + name)
+      : h("span", { class: "name" }, name);
+    const row = h("div", { class: "prop kf-row", title: hint || "" }, sw, nameEl, h("span", { class: "ctl" }, val), nav, lane);
     const drawLane = ctx.lane(lane, prop);
+    let drawGraph = null, graphRow = null;
+    if (open) {
+      const gc = h("canvas", { class: "kf-graph" });
+      graphRow = h("div", { class: "prop kf-graph-row" }, gc);
+      drawGraph = ctx.graph(gc, prop, range);
+    }
     ctx.rows.push({
       update: () => {
         const c = clipNow(); if (!c) return;
         if (!this.panel.editing) val.set(r2(valueAt(c, prop, tAt())));
         add.classList.toggle("on", onKey());
         drawLane();
+        drawGraph?.();
       },
     });
     add.classList.toggle("on", onKey());
-    return row;
+    return graphRow ? h("div", { class: "kf-wrap" }, row, graphRow) : row;
   }
 }

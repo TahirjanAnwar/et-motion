@@ -3,7 +3,9 @@
 //   t: the clip's SOURCE time in seconds (clip.in + offset × speed), so keys stay on the picture when
 //      the clip is trimmed, split, moved or slowed down.
 //   e: how the value leaves and reaches this key: "linear", "ease" (in and out), "easeIn" (slows down
-//      into this key), "easeOut" (starts slowly from this key) or "hold" (jumps at the next key).
+//      into this key), "easeOut" (starts slowly from this key), "hold" (jumps at the next key) or
+//      "bezier" (its own slopes: si reaching it, so leaving it, in value per source second; the
+//      handles of the value graph).
 // Without keys a property keeps its plain value (clip.motion, clip.opacity, clip.vol).
 
 export const KEY_PROPS = {
@@ -14,7 +16,7 @@ export const KEY_PROPS = {
   opacity: { get: (c) => c.opacity ?? 100, set: (c, v) => { c.opacity = v; } },
   vol: { get: (c) => c.vol || 0, set: (c, v) => { c.vol = v; } },
 };
-export const EASES = ["linear", "ease", "easeIn", "easeOut", "hold"];
+export const EASES = ["linear", "ease", "easeIn", "easeOut", "hold", "bezier"];
 
 export const srcTimeOf = (clip, tl) => (clip.in || 0) + (tl - clip.start) * (clip.speed || 1);
 export const tlTimeOf = (clip, st) => clip.start + (st - (clip.in || 0)) / (clip.speed || 1);
@@ -25,9 +27,25 @@ export function hasKeys(clip, props = Object.keys(KEY_PROPS)) { return props.som
 const slowOut = (e) => e === "ease" || e === "easeOut";
 const slowIn = (e) => e === "ease" || e === "easeIn";
 
-// Hermite curve from 0 to 1: slope 0 at an eased end, 1 at a linear end.
-export function curve(u, m0, m1) {
-  return u * u * u * (m0 + m1 - 2) + u * u * (3 - 2 * m0 - m1) + u * m0;
+// The slopes (value per source second) leaving key a and reaching key b: 0 at an eased end, the
+// straight line's slope at a linear end, the key's own slope at a bezier key.
+export function segSlopes(a, b) {
+  const dt = b.t - a.t, lin = dt > 0 ? (b.v - a.v) / dt : 0;
+  const s0 = a.e === "bezier" ? a.so ?? 0 : slowOut(a.e) ? 0 : lin;
+  const s1 = b.e === "bezier" ? b.si ?? 0 : slowIn(b.e) ? 0 : lin;
+  return [s0, s1];
+}
+// The cubic of the segment a→b in u = 0..1: v = a.v + c1·u + c2·u² + c3·u³ (Hermite).
+export function segCoefs(a, b) {
+  const dt = b.t - a.t, dv = b.v - a.v, [s0, s1] = segSlopes(a, b);
+  return [dt * s0, 3 * dv - dt * (2 * s0 + s1), -2 * dv + dt * (s0 + s1)];
+}
+// The smooth slope through key i (for a key that becomes bezier).
+export function smoothSlope(keys, i) {
+  const a = keys[Math.max(0, i - 1)], b = keys[Math.min(keys.length - 1, i + 1)];
+  if (keys.length < 2 || b.t <= a.t) return 0;
+  if (i === 0 || i === keys.length - 1) return 0;
+  return (b.v - a.v) / (b.t - a.t);
 }
 
 // Value of a list of keys at source time st.
@@ -39,8 +57,8 @@ export function valueOfKeys(keys, st) {
   while (i < keys.length - 2 && st >= keys[i + 1].t) i++;
   const a = keys[i], b = keys[i + 1];
   if (a.e === "hold" || b.t <= a.t) return a.v;
-  const u = (st - a.t) / (b.t - a.t);
-  return a.v + (b.v - a.v) * curve(u, slowOut(a.e) ? 0 : 1, slowIn(b.e) ? 0 : 1);
+  const u = (st - a.t) / (b.t - a.t), [c1, c2, c3] = segCoefs(a, b);
+  return a.v + u * (c1 + u * (c2 + u * c3));
 }
 
 // Value of a property at timeline time tl.
@@ -114,16 +132,15 @@ export function keysExpr(keys, st) {
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i], b = keys[i + 1];
     let body;
-    if (a.e === "hold" || b.t <= a.t || a.v === b.v) body = num(a.v);
+    const [c1, c2, c3] = b.t > a.t ? segCoefs(a, b) : [0, 0, 0];
+    if (a.e === "hold" || b.t <= a.t || (Math.abs(c1) < 1e-9 && Math.abs(c2) < 1e-9 && Math.abs(c3) < 1e-9)) body = num(a.v);
     else {
-      const m0 = slowOut(a.e) ? 0 : 1, m1 = slowIn(b.e) ? 0 : 1;
       const u = `clip((${st}-${num(a.t)})/${num(b.t - a.t)},0,1)`;
-      const c3 = m0 + m1 - 2, c2 = 3 - 2 * m0 - m1;
       const terms = [];
-      if (c3) terms.push(`${num(c3)}*pow(${u},3)`);
-      if (c2) terms.push(`${num(c2)}*pow(${u},2)`);
-      if (m0) terms.push(u);
-      body = `(${num(a.v)}+${num(b.v - a.v)}*(${terms.join("+") || "0"}))`;
+      if (Math.abs(c3) > 1e-9) terms.push(`${num(c3)}*pow(${u},3)`);
+      if (Math.abs(c2) > 1e-9) terms.push(`${num(c2)}*pow(${u},2)`);
+      if (Math.abs(c1) > 1e-9) terms.push(`${num(c1)}*${u}`);
+      body = `(${num(a.v)}+${terms.join("+")})`;
     }
     pieces.push([b.t, body]);
   }

@@ -3,14 +3,15 @@
 import { h, browse } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
-import { GRADE_DEFAULT, GRADE_RANGES, TEASER_LOOK, LOOK_IDS, curveTable, wheelRgb } from "./grade.js";
+import { GRADE_DEFAULT, GRADE_RANGES, TEASER_LOOK, LOOK_IDS, curveTable, wheelRgb, smoothTable, HUE_CURVES, HSL_DEFAULT, HSL_RANGES } from "./grade.js";
+import { hexRgb, rgbHsl } from "./effects.js";
 
 const CH = [["m", "#e6e6e6"], ["r", "#e5534b"], ["g", "#3fb27f"], ["b", "#4f97f2"]];
 
 export class Lumetri {
   constructor(el, store) {
     this.el = el; this.store = store;
-    this.target = "auto"; this.editing = false; this.curveCh = "m";
+    this.target = "auto"; this.editing = false; this.curveCh = "m"; this.hcKind = "hs";
     this.props = new Props(store, this);
     store.on("select", () => this.render());
     store.on("change", () => { if (!this.editing) this.render(); });
@@ -100,9 +101,30 @@ export class Lumetri {
       num("fade", t("fadedFilm")), num("sharpen", t("sharpen")), num("vib", t("vibrance"), { fmt: sgn })));
 
     // Curves
-    el.append(sec("curves", t("curves"), ["curve"], this.curveEditor(g)));
+    el.append(sec("curves", t("curves"), ["curve", "hc"], this.curveEditor(g), h("div", { class: "lum-sub" }, t("hueSatCurves")), this.hueCurveEditor(g)));
     // Color Wheels
     el.append(sec("wheels", t("colorWheels"), ["wS", "wM", "wH"], this.wheels(g)));
+    // HSL Secondary: pick a colour range, change only that
+    const hs = { ...HSL_DEFAULT, ...(g.hsl || {}) };
+    const setH = (k) => (pp, v) => { this.setter("hsl")(pp, { ...HSL_DEFAULT, ...(this.grade(pp).hsl || {}), [k]: v }); };
+    const hnum = (k, name, opts = {}) => P.num(name, hs[k], HSL_RANGES[k], setH(k), { slider: true, def: HSL_DEFAULT[k], ...opts });
+    const pick = h("input", { type: "color", class: "color-in", title: t("pickHue"), value: "#c87a3c" });
+    pick.onchange = () => this.store.change((pp) => {
+      const [hh, ss] = rgbHsl(hexRgb(pick.value));
+      setH("hue")(pp, Math.round(hh * 360));
+      if (ss < 0.15) setH("satLo")(pp, 0);
+    }, { label: t("pickHue") });
+    el.append(sec("hsl", t("hslSecondary"), ["hsl"],
+      h("div", { class: "lum-sub" }, t("hslKey")),
+      h("div", { class: "lum-row" }, h("span", { class: "name" }, t("pickHue")), pick, h("span", { class: "hue-chip", style: { background: `hsl(${hs.hue} 80% 50%)` } })),
+      hnum("hue", t("hueCenter"), { track: "hue", fmt: (v) => v + "°" }), hnum("hueW", t("hueRange"), { fmt: (v) => "±" + v + "°" }), hnum("hueSoft", t("hueSoft")),
+      hnum("satLo", t("satFrom")), hnum("satHi", t("satTo")), hnum("lumLo", t("lumFrom")), hnum("lumHi", t("lumTo")), hnum("soft", t("softness")),
+      P.toggle(t("invertKey"), hs.invert, setH("invert")),
+      P.toggle(t("showMask"), hs.show, setH("show")),
+      h("div", { class: "lum-sub" }, t("correction")),
+      hnum("temp", t("temperature"), { track: "temp", fmt: sgn }), hnum("tint", t("tint"), { track: "tint", fmt: sgn }),
+      hnum("con", t("contrast"), { fmt: sgn }), hnum("bright", t("brightness"), { fmt: sgn }), hnum("sat", t("saturation"), { track: "sat", fmt: sgn }),
+      hnum("hueShift", t("hueShift"), { fmt: (v) => sgn(v) + "°" })));
     // Vignette
     el.append(sec("vig", t("vignette"), ["vAmt", "vMid", "vRound", "vFeather"],
       num("vAmt", t("amount"), { fmt: (v) => sgn(Number(v.toFixed(1))) }), num("vMid", t("midpoint")), num("vRound", t("roundness"), { fmt: sgn }), num("vFeather", t("feather"))));
@@ -173,6 +195,84 @@ export class Lumetri {
       draw(); write(false);
     });
     return box;
+  }
+
+  // ---------- hue / saturation curves ----------
+  // Hue vs Sat, Hue vs Hue, Hue vs Luma (the hue wraps around), Luma vs Sat (flat line = no change) and
+  // Sat vs Sat (the diagonal = no change). A click on a hue curve adds a point with two quiet points
+  // beside it, so only the hues near it change.
+  hueCurveEditor(g) {
+    const P = this.props, kind = this.hcKind;
+    const periodic = kind === "hs" || kind === "hh" || kind === "hl";
+    const ident = kind === "ss";
+    const tabs = h("div", { class: "row hc-tabs" }, ...HUE_CURVES.map((k) => h("button", { class: "small" + (k === kind ? " on" : ""), onclick: () => { this.hcKind = k; this.render(); } }, t("hc_" + k))));
+    const W = 240, H = 120;
+    const cv = h("canvas", { class: "curve-canvas hc-canvas", width: W, height: H });
+    const base = () => (ident ? [[0, 0], [1, 1]] : periodic ? [] : [[0, 0.5], [1, 0.5]]);
+    let cur = (g.hc?.[kind] || base()).map((q) => q.slice());
+    const table = () => (ident ? curveTable(cur) : smoothTable(cur, periodic));
+    const valAt = (x) => { const tb = table(); return tb ? tb[Math.round(Math.min(1, Math.max(0, x)) * 1023)] : ident ? x : 0.5; };
+    const draw = () => {
+      const c = cv.getContext("2d");
+      // background: what the x axis is (hues, or grey for luma / saturation)
+      const grd = c.createLinearGradient(0, 0, W, 0);
+      if (periodic) for (let i = 0; i <= 6; i++) grd.addColorStop(i / 6, `hsl(${i * 60} 70% 45%)`);
+      else if (kind === "ls") { grd.addColorStop(0, "#000"); grd.addColorStop(1, "#fff"); }
+      else { grd.addColorStop(0, "#777"); grd.addColorStop(1, "#d23"); }
+      c.fillStyle = grd; c.fillRect(0, 0, W, H);
+      c.fillStyle = "rgba(15,15,15,.55)"; c.fillRect(0, 0, W, H);
+      c.strokeStyle = "rgba(255,255,255,.18)"; c.lineWidth = 1;
+      c.beginPath(); if (ident) { c.moveTo(0, H); c.lineTo(W, 0); } else { c.moveTo(0, H / 2); c.lineTo(W, H / 2); } c.stroke();
+      c.strokeStyle = "#f0f0f0"; c.lineWidth = 1.6; c.beginPath();
+      for (let x = 0; x <= W; x++) { const y = H - valAt(x / W) * H; x ? c.lineTo(x, y) : c.moveTo(x, y); }
+      c.stroke();
+      for (const [x, y] of cur) { c.fillStyle = "#151515"; c.strokeStyle = "#f0f0f0"; c.lineWidth = 1.5; c.beginPath(); c.arc(x * W, H - y * H, 4, 0, Math.PI * 2); c.fill(); c.stroke(); }
+    };
+    draw();
+    const write = (live) => {
+      const sorted = cur.slice().sort((a, b) => a[0] - b[0]).map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]);
+      const fn = (pp) => {
+        const hc = { ...(this.grade(pp).hc || {}) };
+        if (sorted.every(([x, y]) => (ident ? Math.abs(x - y) < 1e-3 : Math.abs(y - 0.5) < 1e-3))) delete hc[kind]; else hc[kind] = sorted;
+        this.setter("hc")(pp, Object.keys(hc).length ? hc : null);
+      };
+      if (live) P.live(fn); else this.store.change(fn, { label: t("hc_" + kind) });
+    };
+    const pos = (e) => { const r = cv.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height))]; };
+    const near = (x, y) => cur.findIndex(([px, py]) => Math.hypot((px - x) * 2, py - y) < 0.08);
+    cv.addEventListener("pointerdown", (e) => {
+      cv.setPointerCapture(e.pointerId);
+      const [x, y] = pos(e);
+      let i = near(x, y);
+      if (i < 0) {
+        const v = valAt(x);
+        if (periodic) {
+          // two quiet points beside the new one keep the other hues as they are
+          for (const d of [-0.12, 0.12]) { const ax = (((x + d) % 1) + 1) % 1; if (!cur.some(([px]) => Math.abs(px - ax) < 0.03)) cur.push([ax, valAt(ax)]); }
+        }
+        cur.push([x, v]);
+        cur.sort((a, b) => a[0] - b[0]);
+        i = cur.findIndex((q) => q[0] === x);
+      }
+      P.begin(t("hc_" + kind));
+      const fixedX = !periodic && (cur[i][0] === 0 || cur[i][0] === 1);
+      const mv = (ev) => {
+        const [nx, ny] = pos(ev);
+        const lo = i > 0 ? cur[i - 1][0] + 0.01 : 0, hi = i < cur.length - 1 ? cur[i + 1][0] - 0.01 : 1;
+        cur[i] = [fixedX ? cur[i][0] : Math.min(hi, Math.max(lo, nx)), ny];
+        draw(); write(true);
+      };
+      const upf = () => { cv.removeEventListener("pointermove", mv); cv.removeEventListener("pointerup", upf); write(true); P.end(); };
+      cv.addEventListener("pointermove", mv); cv.addEventListener("pointerup", upf);
+    });
+    cv.addEventListener("dblclick", (e) => {
+      const [x, y] = pos(e);
+      const i = near(x, y);
+      const end = !periodic && i >= 0 && (cur[i][0] === 0 || cur[i][0] === 1);
+      if (i >= 0 && !end) cur.splice(i, 1); else if (i < 0) cur = base();
+      draw(); write(false);
+    });
+    return h("div", { class: "curve-box" }, tabs, cv, h("div", { class: "hint" }, t("hueCurveHelp")));
   }
 
   // ---------- colour wheels ----------
