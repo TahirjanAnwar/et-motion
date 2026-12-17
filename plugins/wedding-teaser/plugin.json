@@ -1,0 +1,15 @@
+{
+  "id": "wedding-teaser",
+  "version": "1.0.0",
+  "icon": "💍",
+  "name": { "en": "Wedding Teaser", "ug": "توي تىزېرى", "tr": "Düğün Fragmanı", "ar": "إعلان الزفاف", "nl": "Bruiloft-teaser" },
+  "description": {
+    "en": "Makes a 1.5 minute cinematic wedding teaser from your footage and a song, cut on the beat.",
+    "ug": "سىن ماتېرىياللىرىڭىز ۋە بىر ناخشىدىن رېتىمغا ماس كېسىلگەن 1.5 مىنۇتلۇق كىنو ئۇسلۇبىدىكى توي تىزېرى ياسايدۇ.",
+    "tr": "Görüntülerinizden ve bir şarkıdan, ritme göre kesilmiş 1,5 dakikalık sinematik bir düğün fragmanı yapar.",
+    "ar": "يصنع إعلان زفاف سينمائيًا مدته دقيقة ونصف من لقطاتك وأغنية، مقطّعًا على الإيقاع.",
+    "nl": "Maakt van je beelden en een nummer een filmische bruiloft-teaser van 1,5 minuut, geknipt op de beat."
+  },
+  "server": "server.js",
+  "ui": "ui.js"
+}

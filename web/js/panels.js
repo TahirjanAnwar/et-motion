@@ -1,0 +1,153 @@
+// Jobs bar, projects, export/preview rendering, phone and update dialogs.
+import { h, modal, toast, browse, confirmBox, promptBox } from "./dialogs.js";
+import { get, post, api, waitJob } from "./api.js";
+import { t } from "./i18n.js";
+import { newClipId, overwrite } from "./store.js";
+import { drawOverlays, loadFonts, overlayClips } from "./fx.js";
+import { fmtTime } from "./timeline.js";
+
+// ---------- jobs bar ----------
+export class JobsBar {
+  constructor(el) { this.el = el; this.items = new Map(); }
+  track(id, label) { this.items.set(id, { id, label, progress: 0, message: "" }); this.render(); }
+  update(job) {
+    const it = this.items.get(job.id);
+    if (!it) return;
+    Object.assign(it, { progress: job.progress, message: job.message, status: job.status });
+    if (job.status !== "running") setTimeout(() => { this.items.delete(job.id); this.render(); }, job.status === "error" ? 6000 : 1200);
+    if (job.status === "error") toast(job.error || t("failed"), "error", 8000);
+    this.render();
+  }
+  render() {
+    this.el.replaceChildren(...[...this.items.values()].map((it) => h("div", { class: "job" + (it.status === "error" ? " err" : "") },
+      h("span", { class: "job-label" }, it.label), h("span", { class: "job-msg dim", dir: "ltr" }, it.message || ""),
+      h("div", { class: "bar" }, h("div", { style: { width: Math.round((it.progress || 0) * 100) + "%" } })),
+      it.status === "running" || !it.status ? h("button", { class: "icon-btn", title: t("cancel"), onclick: () => post(`/api/jobs/${it.id}/cancel`) }, "✕") : null)));
+    this.el.style.display = this.items.size ? "" : "none";
+  }
+}
+
+// ---------- rendering (export and exact preview) ----------
+// Draws the overlay frames the server is missing and uploads them. Returns the overlay key.
+export async function uploadOverlays(store, res, onProgress, isCancelled) {
+  await store.save();
+  const p = store.project;
+  const prep = await post(`/api/projects/${p.id}/render/prepare`, { res });
+  if (prep.missing.length) {
+    await loadFonts();
+    const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(prep.W, prep.H) : Object.assign(document.createElement("canvas"), { width: prep.W, height: prep.H });
+    const ctx = canvas.getContext("2d");
+    const ov = overlayClips(p);
+    const toBlob = () => (canvas.convertToBlob ? canvas.convertToBlob({ type: "image/png" }) : new Promise((r) => canvas.toBlob(r, "image/png")));
+    const queue = [];
+    let done = 0;
+    for (const f of prep.missing) {
+      if (isCancelled?.()) throw Object.assign(new Error("Cancelled"), { cancelled: true });
+      ctx.clearRect(0, 0, prep.W, prep.H);
+      drawOverlays(ctx, prep.W, prep.H, ov, f / prep.fps);
+      const blob = await toBlob();
+      const up = fetch(`/api/projects/${p.id}/render/ov/${prep.key}/${f}`, { method: "PUT", body: blob }).then((r) => { if (!r.ok) throw new Error("Upload failed"); done++; onProgress?.(done / prep.missing.length); });
+      queue.push(up);
+      if (queue.length >= 4) await queue.shift();
+    }
+    await Promise.all(queue);
+  }
+  return prep.key;
+}
+
+export async function startRender(store, jobsBar, { res, kind }) {
+  const label = kind === "preview" ? t("makingPreview") : t("exporting");
+  const tmpId = "ov-" + Date.now();
+  jobsBar.track(tmpId, label);
+  let key;
+  try {
+    key = await uploadOverlays(store, res, (q) => jobsBar.update({ id: tmpId, progress: q, message: t("drawingEffects"), status: "running" }));
+  } finally { jobsBar.update({ id: tmpId, progress: 1, status: "done" }); }
+  const r = await post(`/api/projects/${store.project.id}/render/start`, { res, kind, ovKey: key });
+  jobsBar.track(r.job, label);
+  return waitJob(r.job);
+}
+
+export function exportDialog(store, jobsBar, info) {
+  const p = store.project;
+  const m = modal(t("export"));
+  let res = p.settings.height >= 2160 ? 2160 : p.settings.height;
+  const opts = [[2160, "4K (2160p)"], [1080, "Full HD (1080p)"], [720, "720p"]].filter(([r]) => r <= Math.max(p.settings.height, p.settings.width));
+  const status = h("div", { class: "export-status" });
+  const sel = h("div", { class: "row wrap" }, ...opts.map(([r, label]) => {
+    const b = h("button", { class: "choice" + (r === res ? " on" : ""), onclick: () => { res = r; sel.querySelectorAll(".choice").forEach((x) => x.classList.toggle("on", x === b)); } }, label);
+    return b;
+  }));
+  const go = h("button", { class: "primary" }, t("startExport"));
+  go.onclick = async () => {
+    go.disabled = true;
+    status.replaceChildren(h("div", { class: "dim" }, t("exportRunning")));
+    try {
+      const r = await startRender(store, jobsBar, { res, kind: "export" });
+      status.replaceChildren(h("div", { class: "ok" }, t("exportDone", { s: r.seconds, w: r.width, h: r.height })),
+        h("div", { class: "dim small", dir: "ltr" }, r.file),
+        h("div", { class: "row" },
+          r.url ? h("a", { class: "button", href: r.url, download: "" }, t("download")) : null,
+          info.local ? h("button", { onclick: () => post(`/api/projects/${p.id}/reveal`) }, t("openFolder")) : null));
+    } catch (e) {
+      status.replaceChildren(h("div", { class: "error" }, e.cancelled ? t("cancelled") : e.message));
+    } finally { go.disabled = false; }
+  };
+  m.body.append(h("p", { class: "dim" }, t("exportHelp")), sel, h("div", { class: "row end" }, go), status);
+}
+
+// ---------- projects ----------
+export async function projectsDialog(openProject, { mustPick = false } = {}) {
+  const m = modal(t("projects"), { wide: true });
+  const list = h("div", { class: "proj-list" });
+  const refresh = async () => {
+    const items = await get("/api/projects");
+    list.replaceChildren(...items.map((it) => h("div", { class: "proj-item" },
+      h("button", { class: "proj-open", onclick: () => { m.close(it.id); } }, h("b", { dir: "auto" }, it.name), h("span", { class: "dim small" }, new Date(it.modified).toLocaleString())),
+      h("button", { class: "icon-btn", title: t("delete"), onclick: async () => { if (await confirmBox(t("deleteProjectQ", { name: it.name }), t("delete"))) { await api(`/api/projects/${it.id}`, { method: "DELETE" }); refresh(); } } }, "🗑"))));
+    if (!items.length) list.append(h("p", { class: "dim" }, t("noProjects")));
+  };
+  const newBtn = h("button", { class: "primary", onclick: async () => {
+    const name = await promptBox(t("newProject"), t("untitled"), t("create"));
+    if (!name) return;
+    const proj = await post("/api/projects", { name });
+    m.close(proj.id);
+  } }, "＋ " + t("newProject"));
+  m.body.append(h("div", { class: "row" }, newBtn), list);
+  await refresh();
+  const id = await m.done;
+  if (id) await openProject(id);
+  else if (mustPick) return projectsDialog(openProject, { mustPick });
+}
+
+// ---------- phone ----------
+export async function phoneDialog() {
+  const m = modal(t("usePhone"));
+  const body = h("div");
+  m.body.append(h("p", { class: "dim" }, t("phoneHelp")), body);
+  const draw = async () => {
+    const info = await get("/api/phone");
+    const sw = h("input", { type: "checkbox", checked: info.enabled });
+    sw.onchange = async () => { await post("/api/phone", { enabled: sw.checked }); setTimeout(draw, 900); };
+    body.replaceChildren(h("label", { class: "check" }, sw, h("span", {}, t("phoneOn"))));
+    if (info.enabled && info.svg) {
+      body.append(h("div", { class: "qr", html: info.svg }), h("div", { class: "dim small", dir: "ltr" }, info.url),
+        h("p", { class: "small" }, t("phoneWifi")),
+        h("button", { class: "small", onclick: async () => { if (await confirmBox(t("newLinkQ"))) { await post("/api/phone", { enabled: true, newKey: true }); setTimeout(draw, 900); } } }, t("newLink")));
+    } else if (info.enabled && !info.ip) body.append(h("p", { class: "error" }, t("noWifi")));
+  };
+  draw();
+}
+
+// ---------- update ----------
+export async function checkUpdate(button) {
+  try {
+    const r = await get("/api/update");
+    if (!r.available) { toast(t("upToDate"), "ok"); return; }
+    if (!(await confirmBox(t("updateQ", { n: r.behind }), t("update")))) return;
+    await post("/api/update");
+    toast(t("restarting"), "info", 8000);
+    setTimeout(() => location.reload(), 6000);
+  } catch (e) { toast(e.message, "error"); }
+  void button;
+}

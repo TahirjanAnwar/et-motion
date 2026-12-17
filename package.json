@@ -1,0 +1,21 @@
+{
+  "name": "et-motion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ET-MOTION: a simple video editor with plugins (first plugin: Wedding Teaser)",
+  "main": "server/main.js",
+  "scripts": {
+    "start": "node server/main.js",
+    "check": "node tools/check_all.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fontsource/cormorant-garamond": "5.3.1",
+    "@fontsource/great-vibes": "5.3.1",
+    "@fontsource/oswald": "5.3.1",
+    "qrcode-generator": "2.0.4"
+  }
+}

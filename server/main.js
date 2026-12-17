@@ -1,0 +1,494 @@
+// ET-MOTION server: serves the page, the media files and the API, runs the jobs, and opens the app window.
+// Usage: node server/main.js [--port 7870] [--no-window] [--data DIR]
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { spawn, execFileSync } from "node:child_process";
+import { APP_DIR, VERSION, findTools, hasNvenc, readJson, mediaKindOf, lanAddresses, run } from "./util.js";
+import { Settings, LANGS } from "./settings.js";
+import { Jobs, Events } from "./jobs.js";
+import { Projects } from "./project.js";
+import { probe, scan, loadScan, levelAt, listMediaFiles, cacheDir } from "./media.js";
+import { analyzeMusic, fitMusic } from "./music.js";
+import { renderProject, overlayPlan, missingOverlayFrames, overlayDir, pruneCache } from "./render.js";
+import { loadPlugins, publicInfo, PLUGINS_DIR } from "./plugins.js";
+import * as util from "./util.js";
+
+// ---------- options ----------
+const argv = process.argv.slice(2);
+const opt = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
+const PORT = Number(opt("--port", process.env.ET_MOTION_PORT || 7870));
+const NO_WINDOW = argv.includes("--no-window");
+const settings = new Settings(opt("--data", undefined));
+const events = new Events();
+const jobs = new Jobs(events);
+const projects = new Projects(settings, events);
+const ctx = { settings, events, jobs, projects, dataDir: settings.dataDir };
+
+// ---------- helpers ----------
+const MIME = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml",
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon",
+  ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".mp4": "video/mp4", ".m4v": "video/mp4",
+  ".mov": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska", ".mts": "video/mp2t", ".m2ts": "video/mp2t",
+  ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
+  ".ogg": "audio/ogg", ".opus": "audio/ogg", ".cube": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+};
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+
+function sendJson(res, data, status = 200) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { "Content-Type": MIME[".json"], "Cache-Control": "no-store" });
+  res.end(body);
+}
+
+function readBody(req, limit = 30 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (d) => {
+      size += d.length;
+      if (size > limit) { reject(new HttpError(413, "Too large")); req.destroy(); return; }
+      chunks.push(d);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const b = await readBody(req);
+  if (!b.length) return {};
+  try { return JSON.parse(b.toString("utf8")); } catch { throw new HttpError(400, "Bad JSON"); }
+}
+
+// Sends a file, with Range support (video seeking).
+function sendFile(req, res, file, { cache = "no-cache" } = {}) {
+  let st;
+  try { st = fs.statSync(file); } catch { throw new HttpError(404, "Not found"); }
+  if (!st.isFile()) throw new HttpError(404, "Not found");
+  const type = MIME[path.extname(file).toLowerCase()] || "application/octet-stream";
+  const range = req.headers.range;
+  const headers = { "Content-Type": type, "Accept-Ranges": "bytes", "Cache-Control": cache, "Last-Modified": st.mtime.toUTCString() };
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    let start = m?.[1] ? Number(m[1]) : 0;
+    let end = m?.[2] ? Number(m[2]) : st.size - 1;
+    if (!m?.[1] && m?.[2]) { start = Math.max(0, st.size - Number(m[2])); end = st.size - 1; }
+    if (start >= st.size || end < start) { res.writeHead(416, { "Content-Range": `bytes */${st.size}` }); return res.end(); }
+    end = Math.min(end, st.size - 1);
+    res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${st.size}`, "Content-Length": end - start + 1 });
+    if (req.method === "HEAD") return res.end();
+    fs.createReadStream(file, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, { ...headers, "Content-Length": st.size });
+    if (req.method === "HEAD") return res.end();
+    fs.createReadStream(file).pipe(res);
+  }
+}
+
+const isLocal = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+
+function cookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function pcOnly(req) { if (!isLocal(req)) throw new HttpError(403, "Only on the computer"); }
+
+// ---------- importing media into a project ----------
+async function importFiles(projectId, files, job, { from = 0, to = 1 } = {}) {
+  const p = projects.load(projectId);
+  const known = new Map(Object.values(p.media).map((m) => [m.path.toLowerCase(), m]));
+  const added = [];
+  const results = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = path.resolve(files[i]);
+    job.progress(from + ((to - from) * i) / files.length, path.basename(f));
+    let m = known.get(f.toLowerCase());
+    if (!m) {
+      try { m = await probe(f); } catch (e) { console.warn("skip", f, e.message); continue; }
+      added.push(m);
+      known.set(f.toLowerCase(), m);
+    }
+    await scan(settings.dataDir, m, {
+      signal: job.signal,
+      onProgress: (q) => job.progress(from + ((to - from) * (i + q)) / files.length),
+    });
+    results.push(m);
+  }
+  if (added.length) {
+    await projects.update(projectId, (proj) => { for (const m of added) proj.media[m.id] = m; });
+  }
+  return results;
+}
+
+// ---------- plugins ----------
+const pluginRoutes = new Map();
+function makePluginApi(entry) {
+  return {
+    id: entry.id, dir: entry.dir, appVersion: VERSION, dataDir: settings.dataDir,
+    jobs, projects, settings, events,
+    media: { probe, scan, loadScan, levelAt, listMediaFiles, cacheDir },
+    music: { analyzeMusic, fitMusic },
+    util,
+    importFiles,
+    projectDir: (id) => projects.dir(id),
+    route(method, sub, handler) {
+      pluginRoutes.set(`${method.toUpperCase()} /api/plugins/${entry.id}/${sub.replace(/^\//, "")}`, handler);
+    },
+  };
+}
+const plugins = await loadPlugins(makePluginApi);
+
+// ---------- routes ----------
+const routes = [];
+const route = (method, pattern, handler) => {
+  const keys = [];
+  const re = new RegExp("^" + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return "([^/]+)"; }) + "$");
+  routes.push({ method, re, keys, handler });
+};
+
+route("GET", "/api/info", (req) => ({
+  app: "ET-MOTION", version: VERSION, local: isLocal(req), langs: LANGS, settings: settings.public(),
+  plugins: plugins.map(publicInfo), tools: { ffmpeg: !!findTools().ffmpeg, nvenc: hasNvenc() },
+}));
+
+route("POST", "/api/settings", async (req) => {
+  const b = await readJsonBody(req);
+  if (b.projectsDir !== undefined) pcOnly(req);
+  return settings.update(b);
+});
+
+// Folder browser (the page cannot see paths, so the server lists folders and files).
+route("GET", "/api/fs", (req, q) => {
+  const p = q.get("path") || "";
+  const want = (q.get("kinds") || "video,audio,image").split(",");
+  if (!p) {
+    if (process.platform === "win32") {
+      const drives = [];
+      for (const l of "CDEFGHIJKLMNOPQRSTUVWXYZ") { const d = `${l}:\\`; try { fs.accessSync(d); drives.push({ name: `${l}:`, path: d, dir: true }); } catch { /* none */ } }
+      return { path: "", parent: null, entries: drives, recent: settings.values.recentFolders };
+    }
+    return { path: "/", parent: null, entries: [{ name: "/", path: "/", dir: true }], recent: settings.values.recentFolders };
+  }
+  const dir = path.resolve(p);
+  let list;
+  try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { throw new HttpError(404, "Cannot open folder"); }
+  const entries = [];
+  for (const e of list) {
+    if (e.name.startsWith(".") || e.name.startsWith("$")) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) entries.push({ name: e.name, path: full, dir: true });
+    else {
+      const k = mediaKindOf(full) || (e.name.toLowerCase().endsWith(".cube") ? "lut" : null);
+      if (k && (want.includes(k))) entries.push({ name: e.name, path: full, dir: false, kind: k });
+    }
+  }
+  entries.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, undefined, { numeric: true })));
+  const parent = path.dirname(dir) === dir ? "" : path.dirname(dir);
+  return { path: dir, parent, entries, recent: settings.values.recentFolders };
+});
+
+route("GET", "/api/projects", () => projects.list());
+route("POST", "/api/projects", async (req) => {
+  const b = await readJsonBody(req);
+  const p = projects.create(String(b.name || "").slice(0, 80) || "Untitled");
+  settings.update({ lastProject: p.id });
+  return p;
+});
+route("GET", "/api/projects/:id", (req, q, { id }) => projects.load(id));
+route("PUT", "/api/projects/:id", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  if (!b.project) throw new HttpError(400, "No project");
+  try { return projects.save(id, b.project, { rev: b.rev, source: b.source }); }
+  catch (e) { if (e.status === 409) return { conflict: true, current: e.current }; throw e; }
+});
+route("DELETE", "/api/projects/:id", (req, q, { id }) => { pcOnly(req); projects.remove(id); return { ok: true }; });
+
+route("POST", "/api/projects/:id/import", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const paths = [];
+  for (const p of b.paths || []) {
+    try {
+      if (fs.statSync(p).isDirectory()) paths.push(...listMediaFiles(p, ["video", "audio", "image"]));
+      else paths.push(p);
+    } catch { /* skip */ }
+  }
+  if (b.folder) settings.update({ folder: b.folder });
+  if (!paths.length) throw new HttpError(400, "No usable files");
+  const job = jobs.start("import", `Import ${paths.length}`, (j) => importFiles(id, paths, j).then((ms) => ({ media: ms.map((m) => m.id) })), { project: id });
+  return { job: job.id };
+});
+
+route("GET", "/api/scan/:key", (req, q, { key }) => {
+  if (!/^[0-9a-f]{16}$/.test(key)) throw new HttpError(400, "Bad key");
+  const s = loadScan(settings.dataDir, key);
+  if (!s) throw new HttpError(404, "Not scanned");
+  return s;
+});
+
+route("GET", "/api/thumb/:key/:n", (req, q, { key, n }, res) => {
+  if (!/^[0-9a-f]{16}$/.test(key) || !/^\d+$/.test(n)) throw new HttpError(400, "Bad");
+  sendFile(req, res, path.join(cacheDir(settings.dataDir, key), "thumbs", `${String(n).padStart(5, "0")}.jpg`), { cache: "max-age=86400" });
+});
+
+route("GET", "/api/media/:pid/:mid", (req, q, { pid, mid }, res) => {
+  const p = projects.load(pid);
+  const m = p.media[mid];
+  if (!m) throw new HttpError(404, "No such media");
+  sendFile(req, res, m.path, { cache: "max-age=3600" });
+});
+
+route("GET", "/api/lut", (req, q, params, res) => {
+  const p = q.get("path") || "";
+  if (!p.toLowerCase().endsWith(".cube")) throw new HttpError(400, "Not a LUT");
+  sendFile(req, res, p);
+});
+
+// Rendering: 1) prepare (which overlay frames are missing) 2) upload them 3) start.
+route("POST", "/api/projects/:id/render/prepare", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const p = projects.load(id);
+  const plan = overlayPlan(p, b.res);
+  return { key: plan.key, W: plan.W, H: plan.H, fps: plan.fps, rev: p.rev, missing: missingOverlayFrames(projects.dir(id), plan), total: plan.frames.length };
+});
+
+route("PUT", "/api/projects/:id/render/ov/:key/:frame", async (req, q, { id, key, frame }) => {
+  if (!/^[0-9a-f]{16}$/.test(key) || !/^\d+$/.test(frame)) throw new HttpError(400, "Bad");
+  const buf = await readBody(req, 80 * 1024 * 1024);
+  if (buf.subarray(1, 4).toString() !== "PNG") throw new HttpError(400, "Not a PNG");
+  const dir = overlayDir(projects.dir(id), key);
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, `${String(frame).padStart(6, "0")}.png`);
+  fs.writeFileSync(f + ".tmp", buf);
+  fs.renameSync(f + ".tmp", f);
+  return { ok: true };
+});
+
+route("POST", "/api/projects/:id/render/start", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const kind = b.kind === "preview" ? "preview" : "export";
+  if (jobs.busy("render", id)) throw new HttpError(409, "A render is already running");
+  const p = projects.load(id);
+  const dir = projects.dir(id);
+  const safe = (p.name || "ET-MOTION").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim() || "ET-MOTION";
+  const res = Number(b.res) || (kind === "preview" ? 720 : p.settings.height);
+  const out = kind === "preview" ? path.join(dir, "exports", "preview.mp4")
+    : (b.out && isLocal(req) ? b.out : path.join(dir, "exports", `${safe}_${res >= 2160 ? "4K" : res + "p"}.mp4`));
+  const job = jobs.start("render", kind === "preview" ? "Preview" : `Export ${res}p`, async (j) => {
+    const r = await renderProject(ctx, p, dir, { res, ovKey: b.ovKey, out, kind }, j);
+    pruneCache(dir);
+    const rel = path.relative(path.join(dir, "exports"), r.file);
+    if (!rel.startsWith("..") && !path.isAbsolute(rel)) r.url = `/api/projects/${id}/exports/${encodeURIComponent(rel)}?v=${Date.now()}`;
+    return { ...r, kind };
+  }, { project: id });
+  return { job: job.id, out };
+});
+
+route("GET", "/api/projects/:id/exports/:file", (req, q, { id, file }, res) => {
+  const name = decodeURIComponent(file);
+  if (name.includes("/") || name.includes("\\") || name.includes("..")) throw new HttpError(400, "Bad name");
+  sendFile(req, res, path.join(projects.dir(id), "exports", name));
+});
+
+// Saves a small file made in the page (a still frame PNG, a markers CSV) into the project's exports folder.
+route("POST", "/api/projects/:id/save-file", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const name = String(b.name || "").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
+  if (!name || name.startsWith(".") || !/\.(png|csv|txt)$/i.test(name)) throw new HttpError(400, "Bad name");
+  const dir = path.join(projects.dir(id), "exports");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  const data = b.base64 ? Buffer.from(String(b.data || "").replace(/^data:[^,]*,/, ""), "base64") : Buffer.from(String(b.data || ""), "utf8");
+  fs.writeFileSync(file, data);
+  return { file, url: `/api/projects/${id}/exports/${encodeURIComponent(name)}` };
+});
+
+route("POST", "/api/projects/:id/reveal", (req, q, { id }) => {
+  pcOnly(req);
+  const dir = path.join(projects.dir(id), "exports");
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") spawn("explorer.exe", [dir], { detached: true, stdio: "ignore" }).unref();
+  return { ok: true };
+});
+
+route("GET", "/api/jobs", () => jobs.all());
+route("POST", "/api/jobs/:id/cancel", (req, q, { id }) => ({ ok: jobs.cancel(id) }));
+
+route("GET", "/api/events", (req, q, params, res) => { events.add(res, { local: isLocal(req) }); });
+
+// Phone: a secret link (QR code) lets one phone on the same Wi-Fi use the app.
+route("GET", "/api/phone", async (req) => {
+  pcOnly(req);
+  const { default: qrcode } = await import("qrcode-generator");
+  const ip = lanAddresses()[0];
+  const url = ip ? `http://${ip}:${PORT}/p/${settings.values.phone.key}` : "";
+  let svg = "";
+  if (url) { const qr = qrcode(0, "M"); qr.addData(url); qr.make(); svg = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); }
+  return { enabled: settings.values.phone.enabled, url, svg, ip: ip || null };
+});
+route("POST", "/api/phone", async (req) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  settings.values.phone.enabled = !!b.enabled;
+  if (b.newKey) settings.values.phone.key = (await import("node:crypto")).randomBytes(12).toString("base64url");
+  settings.save();
+  setTimeout(() => listen(), 300);
+  return { enabled: settings.values.phone.enabled };
+});
+
+// Updates: the app folder is a git copy; pushing to main ships an update.
+route("GET", "/api/update", async (req) => {
+  pcOnly(req);
+  if (!fs.existsSync(path.join(APP_DIR, ".git"))) return { available: false, reason: "not a git copy" };
+  try {
+    await run("git", ["fetch", "--quiet"], { cwd: APP_DIR });
+    const head = (await run("git", ["rev-parse", "HEAD"], { cwd: APP_DIR })).stdout.trim();
+    const up = (await run("git", ["rev-parse", "@{u}"], { cwd: APP_DIR })).stdout.trim();
+    const behind = Number((await run("git", ["rev-list", "--count", "HEAD..@{u}"], { cwd: APP_DIR })).stdout.trim());
+    return { available: head !== up && behind > 0, behind };
+  } catch (e) { return { available: false, reason: e.message }; }
+});
+route("POST", "/api/update", async (req) => {
+  pcOnly(req);
+  const before = fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8");
+  await run("git", ["pull", "--ff-only", "--quiet"], { cwd: APP_DIR });
+  if (fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8") !== before) {
+    await run(process.platform === "win32" ? "npm.cmd" : "npm", ["install", "--no-audit", "--no-fund"], { cwd: APP_DIR });
+  }
+  setTimeout(() => process.exit(3), 600);   // the launcher starts the new version
+  return { restarting: true };
+});
+
+// ---------- static files ----------
+const FONT_DIRS = {
+  "great-vibes": "node_modules/@fontsource/great-vibes/files",
+  "oswald": "node_modules/@fontsource/oswald/files",
+  "cormorant-garamond": "node_modules/@fontsource/cormorant-garamond/files",
+};
+
+function staticFile(req, res, urlPath) {
+  if (urlPath.startsWith("/p/")) urlPath = "/";
+  let root = path.join(APP_DIR, "web"), rel = urlPath === "/" ? "index.html" : urlPath.slice(1);
+  if (urlPath.startsWith("/fonts/")) {
+    const [, , fam, name] = urlPath.split("/");
+    if (FONT_DIRS[fam] && name) { root = path.join(APP_DIR, FONT_DIRS[fam]); rel = name; }
+  } else if (urlPath.startsWith("/plugins/")) {
+    root = PLUGINS_DIR; rel = urlPath.slice("/plugins/".length);
+    if (/(^|\/)server\.js$/.test(rel)) throw new HttpError(404, "Not found");
+  }
+  const file = path.resolve(root, rel);
+  if (!file.startsWith(root + path.sep)) throw new HttpError(404, "Not found");
+  sendFile(req, res, file);
+}
+
+// ---------- server ----------
+async function handle(req, res) {
+  const url = new URL(req.url, "http://x");
+  const p = decodeURIComponent(url.pathname);
+  // phone guard
+  if (!isLocal(req)) {
+    const key = settings.values.phone.key;
+    if (!settings.values.phone.enabled) { res.writeHead(403); return res.end("Phone use is off."); }
+    if (p === `/p/${key}`) {
+      // the page is served at the secret link itself, so "Add to Home Screen" on an iPhone keeps
+      // the link (home-screen apps have their own cookies and need the key again)
+      res.setHeader("Set-Cookie", `etm_key=${encodeURIComponent(key)}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly`);
+      return sendFile(req, res, path.join(APP_DIR, "web", "index.html"));
+    }
+    if (cookies(req).etm_key !== key) {
+      res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end("<h2 style='font-family:sans-serif'>ET-MOTION: scan the QR code on the computer again.</h2>");
+    }
+  }
+  if (p.startsWith("/api/")) {
+    const pk = `${req.method} ${p}`;
+    if (pluginRoutes.has(pk)) {
+      const body = req.method === "GET" ? null : await readJsonBody(req);
+      return sendJson(res, (await pluginRoutes.get(pk)({ req, body, query: url.searchParams, local: isLocal(req) })) ?? { ok: true });
+    }
+    for (const r of routes) {
+      if (r.method !== req.method && !(r.method === "GET" && req.method === "HEAD")) continue;
+      const m = r.re.exec(p);
+      if (!m) continue;
+      const params = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]]));
+      const out = await r.handler(req, url.searchParams, params, res);
+      if (out !== undefined && !res.headersSent) sendJson(res, out);
+      return;
+    }
+    throw new HttpError(404, "No such API");
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
+  staticFile(req, res, p);
+}
+
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((e) => {
+    if (res.headersSent) { try { res.end(); } catch { /* closed */ } return; }
+    const status = e.status || 500;
+    if (status >= 500) console.error(e);
+    sendJson(res, { error: e.message || String(e) }, status);
+  });
+});
+server.keepAliveTimeout = 5000;
+
+let currentHost = null;
+function listen() {
+  const host = settings.values.phone.enabled ? "0.0.0.0" : "127.0.0.1";
+  if (host === currentHost) return;
+  const start = () => server.listen(PORT, host, () => { currentHost = host; console.log(`ET-MOTION ${VERSION} on http://${host}:${PORT}`); });
+  if (server.listening) { server.close(); server.closeAllConnections?.(); setTimeout(start, 200); }
+  else start();
+}
+
+server.on("error", (e) => {
+  if (e.code === "EADDRINUSE") {
+    console.log(`Port ${PORT} is busy: ET-MOTION is probably already open.`);
+    if (!NO_WINDOW) openWindow();
+    setTimeout(() => process.exit(0), 1500);
+  } else { console.error(e); process.exit(1); }
+});
+
+function findBrowser() {
+  const env = process.env;
+  const cands = [
+    path.join(env["ProgramFiles"] || "C:\\Program Files", "Google/Chrome/Application/chrome.exe"),
+    path.join(env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Google/Chrome/Application/chrome.exe"),
+    path.join(env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
+    path.join(env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
+    path.join(env["ProgramFiles"] || "C:\\Program Files", "Microsoft/Edge/Application/msedge.exe"),
+  ];
+  return cands.find((c) => fs.existsSync(c)) || null;
+}
+
+// Chrome first: it plays HEVC (most camera files) on the graphics card without extra codecs.
+function openWindow() {
+  const browser = findBrowser();
+  const url = `http://127.0.0.1:${PORT}/`;
+  if (!browser) { console.log("Open " + url + " in a browser."); return; }
+  const profile = path.join(settings.dataDir, "window");
+  spawn(browser, [`--app=${url}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
+    "--window-size=1600,960", "--autoplay-policy=no-user-gesture-required"], { detached: true, stdio: "ignore" }).unref();
+}
+
+// Closes the server when the window has been closed for a while (and no job is running).
+let lastSeen = Date.now(), everSeen = false;
+events.onChange = () => { if (events.localCount() > 0) { everSeen = true; lastSeen = Date.now(); } };
+if (!NO_WINDOW) {
+  setInterval(() => {
+    if (events.localCount() > 0) { lastSeen = Date.now(); return; }
+    const running = jobs.all().some((j) => j.status === "running");
+    const wait = everSeen ? 20000 : 120000;
+    if (!running && Date.now() - lastSeen > wait) { console.log("Window closed: bye."); process.exit(0); }
+  }, 5000);
+}
+
+listen();
+if (!NO_WINDOW && !process.env.ET_MOTION_REUSE_WINDOW) setTimeout(openWindow, 300);

@@ -1,0 +1,93 @@
+// The Effects panel: presets, Lumetri looks, video effects, video transitions, light leaks and titles.
+// Click an item to apply it: to the selected clips, at the cut nearest the playhead (transitions),
+// or at the playhead (light leaks and titles).
+import { h, toast } from "./dialogs.js";
+import { t } from "./i18n.js";
+import { icon } from "./icons.js";
+import { LOOK_IDS, LOOKS, TEASER_LOOK, GRADE_DEFAULT, TRANSITION_GROUPS } from "./grade.js";
+import { LIGHTS, PALETTES, TITLE_STYLES } from "./fx.js";
+
+export class EffectsBrowser {
+  constructor(el, store, actions) {
+    this.el = el; this.store = store; this.a = actions;   // {getTime, addTransition, addLight, addTitle}
+    this.query = "";
+    this.open = new Set(JSON.parse(localStorage.getItem("etm-fx-open") || '["transitions","dissolve"]'));
+    this.render();
+  }
+
+  // Applies fn(clip) to each selected V1 clip, or to the project look when none is selected.
+  toClips(label, fnClip, fnLook) {
+    const sel = this.store.selected().filter((s) => s.track.kind === "video");
+    if (!sel.length && !fnLook) { toast(t("selectClipFirst"), "info"); return; }
+    this.store.change((p) => {
+      if (sel.length) for (const s of sel) { const f = this.store.findClip(s.clip.id); if (f) fnClip(f.clip); }
+      else fnLook(p);
+    }, { label });
+  }
+
+  items() {
+    const swatch = (fn) => { const c = [0.15, 0.45, 0.8].map((v) => fn([v * 1.05, v, v * 0.92]).map((x) => Math.round(Math.max(0, Math.min(1, x)) * 255))); return `linear-gradient(90deg, rgb(${c[0]}), rgb(${c[1]}), rgb(${c[2]}))`; };
+    const look = (id) => ({ name: t("look_" + id), sw: swatch(LOOKS[id]), run: () => this.toClips(t("look_" + id), (c) => { c.grade = { ...(c.grade || {}), look: id, lookAmt: c.grade?.lookAmt ?? 100 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), look: id }; }) });
+    return [
+      { id: "presets", name: t("fxPresets"), items: [
+        { name: t("lookWarm") + " · " + t("allClipsLook"), sw: "linear-gradient(90deg,#3a2a1e,#c99a6a,#f4dcc0)", run: () => this.store.change((p) => { p.settings.look = { ...(p.settings.look || {}), ...TEASER_LOOK, lut: p.settings.look?.lut || "" }; }, { label: t("lookWarm") }) },
+        { name: t("lookNone") + " · " + t("allClipsLook"), sw: "linear-gradient(90deg,#222,#888,#ddd)", run: () => this.store.change((p) => { p.settings.look = { ...GRADE_DEFAULT }; }, { label: t("lookNone") }) },
+      ] },
+      { id: "looks", name: t("fxLooks"), items: LOOK_IDS.map(look) },
+      { id: "video", name: t("fxVideo"), groups: [
+        { id: "v-color", name: t("fxColor"), items: [
+          { name: t("lumetri"), run: () => this.a.openLumetri() },
+          { name: t("look_blackWhite"), run: () => look("blackWhite").run() },
+        ] },
+        { id: "v-blur", name: t("fxBlurSharpen"), items: [
+          { name: t("sharpen"), run: () => this.toClips(t("sharpen"), (c) => { c.grade = { ...(c.grade || {}), sharpen: 40 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), sharpen: 40 }; }) },
+        ] },
+        { id: "v-stylize", name: t("fxStylize"), items: [
+          { name: t("vignette"), run: () => this.toClips(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
+          { name: t("fadedFilm"), run: () => this.toClips(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
+        ] },
+        { id: "v-transform", name: t("fxTransform"), items: [
+          { name: t("pushIn"), run: () => this.toClips(t("pushIn"), (c) => { c.push = true; }) },
+          { name: t("flipH"), run: () => this.toClips(t("flipH"), (c) => { const m = c.motion || {}; c.motion = { ...m, scale: m.scale ?? 100, rot: ((m.rot || 0) + 180) % 360 }; }) },
+        ] },
+        { id: "v-time", name: t("fxTime"), items: [
+          { name: t("slowMo50"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.5; }) },
+          { name: t("slowMo25"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.25; }) },
+          { name: t("realSpeed"), run: () => this.toClips(t("speed"), (c) => { c.speed = 1; }) },
+        ] },
+      ] },
+      { id: "transitions", name: t("fxTransitions"), groups: Object.entries(TRANSITION_GROUPS).map(([g, ids]) => ({
+        id: g, name: t("tg_" + g), items: ids.map((id) => ({ name: t("tr_" + id), tr: id, run: () => this.a.addTransition(id) })),
+      })) },
+      { id: "lights", name: t("fxLights"), items: Object.keys(LIGHTS).map((k) => ({ name: k.replace(/_/g, " "), sw: `linear-gradient(90deg, ${PALETTES[LIGHTS[k].pal].join(",")})`, run: () => this.a.addLight(k) })) },
+      { id: "titles", name: t("fxTitles"), items: Object.keys(TITLE_STYLES).map((k) => ({ name: t("ts_" + k), run: () => this.a.addTitle(k) })) },
+    ];
+  }
+
+  render() {
+    const el = this.el;
+    el.replaceChildren();
+    const search = h("input", { type: "search", value: this.query, placeholder: t("search") });
+    search.oninput = () => { this.query = search.value; this.render(); const s = el.querySelector("input[type=search]"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); };
+    el.append(h("div", { class: "fxb-search" }, search));
+    const q = this.query.toLowerCase();
+    const save = () => localStorage.setItem("etm-fx-open", JSON.stringify([...this.open]));
+    const folder = (f, depth) => {
+      const items = (f.items || []).filter((it) => !q || it.name.toLowerCase().includes(q));
+      const groups = (f.groups || []).map((g) => [g, folder(g, depth + 1)]).filter(([, n]) => n);
+      if (q && !items.length && !groups.length) return null;
+      const isOpen = q ? true : this.open.has(f.id);
+      const head = h("div", { class: "fxb-folder" + (isOpen ? " open" : ""), style: { paddingInlineStart: 10 + depth * 16 + "px" } },
+        h("span", { class: "chev", html: icon("chevron", 12) }), h("span", { html: icon("folder", 14), class: "fold-ico" }), h("span", {}, f.name));
+      head.onclick = () => { this.open.has(f.id) ? this.open.delete(f.id) : this.open.add(f.id); save(); this.render(); };
+      const body = h("div", { class: "fxb-items" });
+      for (const [, node] of groups) body.append(node);
+      for (const it of items) {
+        body.append(h("div", { class: "fxb-item", style: { paddingInlineStart: 34 + depth * 16 + "px" }, title: t("clickToApply"), onclick: () => it.run() },
+          it.sw ? h("span", { class: "sw", style: { background: it.sw } }) : h("span", { class: "sw fxi", html: icon(it.tr ? "film" : "spark", 12) }), h("span", {}, it.name)));
+      }
+      return h("div", {}, head, body);
+    };
+    for (const f of this.items()) { const n = folder(f, 0); if (n) el.append(n); }
+  }
+}

@@ -1,0 +1,345 @@
+// The Program monitor: plays the timeline live (video elements + WebGL grade + overlay canvas + sound),
+// or plays the rendered preview file ("exact preview") when it is up to date.
+import { PictureGL } from "./gl.js";
+import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, motionOf } from "./grade.js";
+import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
+import { duckGainJs, soundRanges } from "./sound.js";
+import { attach, resume } from "./meter.js";
+import { transitionWindows, trackGain } from "./edit.js";
+
+const POOL = 5;
+const PUSH_ZOOM = 0.07;
+const dbToGain = (db) => Math.pow(10, (db || 0) / 20);
+
+export class Viewer {
+  constructor(el, store) {
+    this.el = el; this.store = store;
+    this.t = 0; this.playing = false; this.zoomLevel = 0;   // 0 = fit
+    this.wrap = document.createElement("div"); this.wrap.className = "viewer-frame";
+    this.glCanvas = document.createElement("canvas"); this.glCanvas.className = "viewer-gl";
+    this.ovCanvas = document.createElement("canvas"); this.ovCanvas.className = "viewer-ov";
+    this.exact = document.createElement("video"); this.exact.className = "viewer-exact"; this.exact.playsInline = true; this.exact.preload = "auto";
+    attach(this.exact);
+    this.wrap.append(this.glCanvas, this.exact, this.ovCanvas);
+    el.appendChild(this.wrap);
+    this.gl = new PictureGL(this.glCanvas);
+    this.pool = [];
+    for (let i = 0; i < POOL; i++) {
+      const v = document.createElement("video");
+      v.muted = true; v.playsInline = true; v.preload = "auto"; v.className = "pool-video";
+      // A big HEVC frame can reach the GPU a little after "seeked"/"loadeddata": draw again when the
+      // frame is really shown, and once more a moment later.
+      const again = () => { this.requestDraw(); setTimeout(() => this.requestDraw(), 120); setTimeout(() => this.requestDraw(), 400); };
+      v.addEventListener("seeked", again);
+      v.addEventListener("loadeddata", again);
+      if (v.requestVideoFrameCallback) { const cb = () => { this.requestDraw(); v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
+      el.appendChild(v);
+      attach(v);
+      this.pool.push({ v, clip: null, src: "" });
+    }
+    this.images = new Map();
+    this.audios = new Map();
+    this.userLuts = new Map();
+    this.exactInfo = null; this.useExact = false;
+    this.listeners = new Set(); this.drawListeners = new Set();
+    loadFonts().then(() => this.requestDraw());
+    new ResizeObserver(() => this.resize()).observe(el);
+    store.on("change", () => { this.exactStale(); this.requestDraw(); });
+    store.on("load", () => { this.stopAll(); this.t = 0; this.exactInfo = null; this.useExact = false; this.requestDraw(); });
+  }
+
+  onTime(fn) { this.listeners.add(fn); }
+  onDraw(fn) { this.drawListeners.add(fn); }
+  tell() { for (const fn of this.listeners) fn(this.t, this.playing); }
+
+  setZoom(z) { this.zoomLevel = z; this.el.classList.toggle("zoomed", !!z); this.resize(); }
+
+  resize() {
+    const p = this.store.project;
+    const aspect = p ? p.settings.width / p.settings.height : 16 / 9;
+    const r = this.el.getBoundingClientRect();
+    let w, h;
+    if (this.zoomLevel && p) { w = (p.settings.width * this.zoomLevel) / (window.devicePixelRatio || 1); h = w / aspect; }
+    else { w = r.width; h = w / aspect; if (h > r.height) { h = r.height; w = h * aspect; } }
+    this.wrap.style.width = Math.floor(w) + "px"; this.wrap.style.height = Math.floor(h) + "px";
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.max(16, Math.min(1920, Math.round(w * dpr))), ph = Math.round(pw / aspect);
+    this.gl.resize(pw, ph);
+    this.ovCanvas.width = Math.min(1280, pw); this.ovCanvas.height = Math.round(this.ovCanvas.width / aspect);
+    this.requestDraw();
+  }
+
+  // ---------- transport ----------
+  get duration() { return this.store.end(); }
+
+  seek(t) {
+    this.t = Math.max(0, Math.min(t, Math.max(0, this.duration)));
+    if (this.playing) { this.startWall = performance.now(); this.startT = this.t; this.syncSound(true); }
+    if (this.useExact) this.exact.currentTime = this.t;
+    this.requestDraw();
+    this.tell();
+  }
+
+  toggle() { this.playing ? this.pause() : this.play(); }
+
+  // rate: 1 normal; J/K/L shuttle uses 2, 4 or -1, -2 ... (sound only at 1)
+  play(rate = 1) {
+    resume();
+    if (this.playing && rate === this.rate) return;
+    if (rate > 0 && this.t >= this.duration - 0.05) this.t = 0;
+    this.rate = rate;
+    this.playing = true;
+    this.startWall = performance.now(); this.startT = this.t;
+    if (this.useExact && rate === 1) { this.exact.currentTime = this.t; this.exact.muted = false; this.exact.play().catch(() => {}); }
+    else this.syncSound(true);
+    if (!this.looping) { this.looping = true; this.loop(); }
+    this.tell();
+  }
+
+  pause() {
+    if (!this.playing) return;
+    this.playing = false; this.rate = 1;
+    for (const s of this.pool) s.v.pause();
+    for (const a of this.audios.values()) a.el.pause();
+    this.exact.pause();
+    this.t = this.store.snapFrame(this.t);
+    this.requestDraw();
+    this.tell();
+  }
+
+  stopAll() {
+    this.playing = false;
+    for (const s of this.pool) { s.v.pause(); s.clip = null; }
+    for (const a of this.audios.values()) { a.el.pause(); a.el.removeAttribute("src"); a.el.load(); }
+    this.audios.clear();
+    this.exact.pause();
+  }
+
+  step(frames) { this.pause(); this.seek(this.store.snapFrame(this.t) + frames / this.store.fps); }
+
+  loop() {
+    if (!this.playing) { this.looping = false; return; }
+    const rate = this.rate || 1;
+    if (this.useExact && rate === 1) {
+      this.t = this.exact.currentTime;
+      if (this.exact.ended || this.t >= this.duration) { this.playing = false; this.looping = false; this.tell(); return; }
+    } else {
+      this.t = this.startT + ((performance.now() - this.startWall) / 1000) * rate;
+      if (this.t >= this.duration) { this.t = this.duration; this.pause(); this.looping = false; return; }
+      if (this.t <= 0) { this.t = 0; this.pause(); this.looping = false; return; }
+    }
+    this.draw();
+    this.tell();
+    requestAnimationFrame(() => this.loop());
+  }
+
+  requestDraw() {
+    if (this.playing || this.drawPending) return;
+    this.drawPending = true;
+    requestAnimationFrame(() => { this.drawPending = false; this.draw(); });
+  }
+
+  // ---------- exact (rendered) preview ----------
+  setExact(info) {
+    this.exactInfo = info;
+    this.useExact = !!info;
+    this.exact.style.display = info ? "block" : "none";
+    if (info) { this.exact.src = info.url; this.exact.currentTime = this.t; this.stopAllSound(); }
+    this.requestDraw();
+    this.tell();
+  }
+  exactStale() {
+    if (this.exactInfo && this.store.project && this.exactInfo.rev !== this.store.project.rev && this.useExact) this.setExact(null);
+  }
+  stopAllSound() { for (const a of this.audios.values()) a.el.pause(); for (const s of this.pool) s.v.pause(); }
+
+  // ---------- live drawing ----------
+  clipAt(kind, t) {
+    const tr = this.store.track(kind);
+    if (!tr) return null;
+    for (const c of tr.clips) if (t >= c.start - 1e-6 && t < c.start + c.dur - 1e-6) return c;
+    return null;
+  }
+
+  mediaUrl(m) { return `/api/media/${this.store.project.id}/${m.id}`; }
+
+  srcTime(c, t) {
+    const m = this.store.project.media[c.media];
+    const v = c.in + (t - c.start) * (c.speed || 1);
+    return Math.max(0, Math.min(v, (m?.duration || Infinity) - 0.04));
+  }
+
+  slotFor(c, assign = true) {
+    let s = this.pool.find((x) => x.clip === c.id);
+    if (s || !assign) return s;
+    const m = this.store.project.media[c.media];
+    const url = this.mediaUrl(m);
+    const keep = new Set([...(this.upcomingIds || []), ...(this.activeIds || [])]);
+    const free = this.pool.filter((x) => !x.clip || !keep.has(x.clip));
+    s = free.find((x) => x.src === url) || free[0];
+    if (!s) return null;
+    s.clip = c.id;
+    if (s.src !== url) { s.src = url; s.v.src = url; }
+    s.v.pause();
+    try { s.v.currentTime = this.srcTime(c, Math.max(this.t, c.start)); } catch { /* not ready */ }
+    return s;
+  }
+
+  // The clips to show now: one, or two during a transition (with its progress).
+  activeLayers() {
+    const tr = this.store.track("video");
+    if (!tr || tr.hide) return { layers: [] };
+    const fps = this.store.fps;
+    for (const w of transitionWindows(tr.clips, fps)) {
+      if (this.t >= w.t0 - 1e-6 && this.t < w.t1 - 1e-6) return { layers: [w.a, w.b], trans: { id: w.type, t: (this.t - w.t0) / (w.t1 - w.t0) } };
+    }
+    const c = this.clipAt("video", this.t);
+    return { layers: c ? [c] : [] };
+  }
+
+  syncSlot(slot, c, withSound) {
+    const p = this.store.project, m = p.media[c.media];
+    const v = slot.v, want = this.srcTime(c, this.t), speed = (c.speed || 1) * (this.rate || 1);
+    const vt = p.tracks.find((x) => x.kind === "video");
+    const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && (c.speed || 1) === 1 && m.audio;
+    const g = sound ? dbToGain(c.vol) * trackGain(p, vt) : 0;
+    v.muted = !sound || g <= 0;
+    if (sound) v.volume = Math.max(0, Math.min(1, g));
+    if (this.playing && speed > 0 && speed <= 16) {
+      if (v.playbackRate !== speed) v.playbackRate = speed;
+      if (Math.abs(v.currentTime - want) > 0.15 * Math.max(1, speed) && !v.seeking) v.currentTime = want;
+      if (v.paused) v.play().catch(() => {});
+    } else {
+      if (!v.paused) v.pause();
+      if (Math.abs(v.currentTime - want) > 0.5 / this.store.fps && !v.seeking) v.currentTime = want;
+    }
+  }
+
+  updateVideo() {
+    const p = this.store.project;
+    const { layers, trans } = this.activeLayers();
+    this.activeIds = layers.map((c) => c.id);
+    const v1 = this.store.track("video")?.clips || [];
+    this.upcomingIds = v1.filter((c) => c.start > this.t && c.start < this.t + 3 && p.media[c.media]?.kind === "video" && !this.activeIds.includes(c.id)).slice(0, POOL - 2).map((c) => c.id);
+    const cur = this.clipAt("video", this.t);
+    const used = new Set();
+    const out = layers.map((c) => {
+      const m = p.media[c.media];
+      let slot = null;
+      if (m?.kind === "video") { slot = this.slotFor(c); if (slot) { this.syncSlot(slot, c, c === cur); used.add(slot); } }
+      return { clip: c, media: m, slot };
+    });
+    for (const s of this.pool) if (!used.has(s) && !s.v.paused) s.v.pause();
+    for (const id of this.upcomingIds) { const f = this.store.findClip(id); if (f) this.slotFor(f.clip); }
+    return { layers: out, trans };
+  }
+
+  image(m) {
+    const url = this.mediaUrl(m);
+    let im = this.images.get(url);
+    if (!im) { im = new Image(); im.src = url; im.onload = () => this.requestDraw(); this.images.set(url, im); }
+    return im.complete && im.naturalWidth ? im : null;
+  }
+
+  // User .cube files used by grades (loaded once).
+  getLut(path) {
+    const v = this.userLuts.get(path);
+    if (v && v !== "loading" && v !== "bad") return v;
+    if (!v) {
+      this.userLuts.set(path, "loading");
+      fetch(`/api/lut?path=${encodeURIComponent(path)}`).then((r) => r.text()).then((text) => {
+        this.userLuts.set(path, parseCube(text));
+        this.gl.luts.clear();
+        this.requestDraw();
+      }).catch((e) => { console.warn("LUT", e); this.userLuts.set(path, "bad"); });
+    }
+    return null;
+  }
+
+  layerFor(l, look) {
+    const { clip: c, media: m, slot } = l;
+    let source = null, sw = 0, sh = 0;
+    if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
+    else if (m?.kind === "image") { const im = this.image(m); if (im) { source = im; sw = im.naturalWidth; sh = im.naturalHeight; } }
+    if (!source) return null;
+    const stack = gradeStack(look, c.grade);
+    const luts = stackLuts(stack);
+    const ready = luts.every((x) => this.getLut(x));
+    const key = stack.length ? JSON.stringify(stack) + (ready ? "" : "~") : "";
+    const lut = key ? this.gl.lut(key, () => bakeLut(stack, (x) => this.getLut(x))) : null;
+    const sp = spatial(stack);
+    const zoom = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (this.t - c.start) / c.dur)) : 1;
+    return { source, sw, sh, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionOf(c), opacity: c.opacity ?? 100, frameH: this.store.project.settings.height };
+  }
+
+  syncSound(force = false) {
+    const p = this.store.project;
+    if (!p || (this.useExact && (this.rate || 1) === 1)) return;
+    const ranges = soundRanges(p);
+    const want = new Set();
+    const normal = (this.rate || 1) === 1;
+    for (const tr of p.tracks.filter((t) => t.kind === "music" || t.kind === "audio")) {
+      const tg = trackGain(p, tr);
+      for (const c of tr.clips) {
+        const m = p.media[c.media];
+        if (!m || c.mute || !normal || tg <= 0) continue;
+        const active = this.t >= c.start && this.t < c.start + c.dur;
+        if (!active) continue;
+        want.add(c.id);
+        let a = this.audios.get(c.id);
+        if (!a) { const el = new Audio(); el.preload = "auto"; el.src = this.mediaUrl(m); attach(el); a = { el, clip: c.id }; this.audios.set(c.id, a); }
+        const exp = c.in + (this.t - c.start);
+        let g = dbToGain(c.vol) * tg;
+        const lt = this.t - c.start;
+        if (c.fadeIn && lt < c.fadeIn) g *= lt / c.fadeIn;
+        if (c.fadeOut && c.dur - lt < c.fadeOut) g *= Math.max(0, (c.dur - lt) / c.fadeOut);
+        if (tr.kind === "music") g *= duckGainJs(ranges, this.t, p.settings.duckDb ?? -10, p.settings.ramp ?? 0.8);
+        a.el.volume = Math.max(0, Math.min(1, g));
+        if (this.playing) {
+          if (force || Math.abs(a.el.currentTime - exp) > 0.2) { try { a.el.currentTime = exp; } catch { /* loading */ } }
+          if (a.el.paused) a.el.play().catch(() => {});
+        }
+      }
+    }
+    for (const [id, a] of this.audios) if (!want.has(id) && !a.el.paused) a.el.pause();
+  }
+
+  draw() {
+    const p = this.store.project;
+    if (!p) { this.gl.clear(); return; }
+    if (this.useExact && (this.rate || 1) === 1) {
+      const o = this.ovCanvas.getContext("2d"); o.clearRect(0, 0, this.ovCanvas.width, this.ovCanvas.height);
+      if (!this.playing && Math.abs(this.exact.currentTime - this.t) > 0.02) this.exact.currentTime = this.t;
+      for (const fn of this.drawListeners) fn();
+      return;
+    }
+    const { layers, trans } = this.updateVideo();
+    if (this.playing) this.syncSound(false);
+    const look = p.settings.look;
+    const gl = layers.map((l) => this.layerFor(l, look));
+    let drawn = false;
+    if (gl.length && gl.every(Boolean)) {
+      const tt = trans ? { type: TRANSITIONS[trans.id]?.[1] ?? 0, t: trans.t } : null;
+      drawn = this.gl.draw(gl, tt);
+      this.lastKey = this.activeIds.join();
+    } else if (layers.length && this.lastKey === this.activeIds.join()) drawn = true;   // keep the last picture while loading
+    if (!drawn) { if (!layers.length) this.gl.clear(); else if (this.lastKey && !layers.some((l) => this.lastKey.includes(l.clip.id))) this.gl.clear(); }
+    const o = this.ovCanvas.getContext("2d");
+    const W = this.ovCanvas.width, H = this.ovCanvas.height;
+    o.clearRect(0, 0, W, H);
+    drawOverlays(o, W, H, overlayClips(p), this.t);
+    drawBars(o, W, H, p.settings.bars);
+    for (const fn of this.drawListeners) fn();
+  }
+
+  // The current frame as a PNG data URL (picture + titles/lights + bars).
+  snapshot() {
+    const c = document.createElement("canvas");
+    const src = this.useExact ? this.exact : this.glCanvas;
+    c.width = this.glCanvas.width; c.height = this.glCanvas.height;
+    const g = c.getContext("2d");
+    g.drawImage(src, 0, 0, c.width, c.height);
+    if (!this.useExact) g.drawImage(this.ovCanvas, 0, 0, c.width, c.height);
+    return c.toDataURL("image/png");
+  }
+}

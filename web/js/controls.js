@@ -1,0 +1,120 @@
+// Property rows like a pro editor's panels: collapsible sections with an on/off switch, names on the
+// left, blue values you can drag (or click to type), sliders, switches and selects.
+// Every change goes through the store: live while dragging, one undo step when let go.
+import { h } from "./dialogs.js";
+import { icon } from "./icons.js";
+import { t } from "./i18n.js";
+
+const OPEN_KEY = "etm-open-sections";
+const openState = new Map(Object.entries(JSON.parse(localStorage.getItem(OPEN_KEY) || "{}")));
+const saveOpen = () => localStorage.setItem(OPEN_KEY, JSON.stringify(Object.fromEntries(openState)));
+
+export class Props {
+  constructor(store, panel) {
+    this.store = store; this.panel = panel;   // panel.editing is set while a value is dragged
+  }
+
+  begin(label) {
+    if (!this.snap) { this.snap = this.store.beginEdit(); this.snapLabel = label; this.panel.editing = true; }
+  }
+  end() {
+    if (this.snap) { this.store.endEdit(this.snap, this.snapLabel); this.snap = null; }
+    this.panel.editing = false;
+  }
+  live(fn) { this.store.change(fn, { undo: false }); }
+
+  // A section with a chevron, an optional on/off switch and a reset button.
+  section(key, title, { on, onToggle, onReset, fx = true, defaultOpen = true } = {}, ...body) {
+    const open = openState.has(key) ? openState.get(key) : defaultOpen;
+    const head = h("div", { class: "fx-head" + (open ? " open" : "") },
+      h("span", { class: "chev", html: icon("chevron", 12) }),
+      fx ? h("span", { class: "fx" }, "fx") : null,
+      h("span", { class: "fx-title" }, title));
+    if (onToggle) {
+      const cb = h("input", { type: "checkbox", checked: on !== false });
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.onchange = () => this.store.change((p) => onToggle(p, cb.checked), { label: title });
+      head.append(h("label", { class: "switch", title: t("onOff"), onclick: (e) => e.stopPropagation() }, cb, h("span")));
+    }
+    if (onReset) head.append(h("button", { class: "icon-btn reset", title: t("reset"), onclick: (e) => { e.stopPropagation(); this.store.change(onReset, { label: t("reset") + " " + title }); } }, "↺"));
+    head.onclick = () => { const o = !head.classList.contains("open"); head.classList.toggle("open", o); openState.set(key, o); saveOpen(); };
+    return h("div", { class: "fx-sec" }, head, h("div", { class: "fx-body" }, ...body));
+  }
+
+  // A blue number you drag left/right (Shift = faster, Ctrl = finer) or click to type.
+  value(v, [min, max, step], onValue, { fmt, label, def } = {}) {
+    const show = (x) => (fmt ? fmt(x) : String(Math.round(x / step) * step === x ? x : Number(x.toFixed(4))));
+    const el = h("span", { class: "val", title: t("dragOrClick") }, show(v));
+    let cur = v;
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      const x0 = e.clientX, v0 = cur;
+      let moved = false;
+      const mv = (ev) => {
+        const dx = ev.clientX - x0;
+        if (!moved && Math.abs(dx) < 3) return;
+        moved = true;
+        this.begin(label);
+        const k = ev.shiftKey ? 10 : ev.ctrlKey ? 0.1 : 1;
+        const nv = Math.min(max, Math.max(min, Math.round((v0 + dx * step * k) / step) * step));
+        if (nv !== cur) { cur = nv; el.textContent = show(nv); this.live((p) => onValue(p, nv)); }
+      };
+      const upf = () => {
+        el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", upf);
+        if (moved) { this.end(); return; }
+        const inp = h("input", { type: "number", class: "val-edit", value: String(cur), step: String(step), min: String(min), max: String(max) });
+        el.replaceWith(inp); inp.focus(); inp.select();
+        const commit = (ok) => {
+          if (ok) { const nv = Math.min(max, Math.max(min, Number(inp.value))); if (Number.isFinite(nv)) { cur = nv; this.store.change((p) => onValue(p, nv), { label }); } }
+          el.textContent = show(cur); inp.replaceWith(el);
+        };
+        inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") commit(true); if (ev.key === "Escape") commit(false); ev.stopPropagation(); });
+        inp.addEventListener("blur", () => { if (inp.isConnected) commit(true); });
+      };
+      el.addEventListener("pointermove", mv); el.addEventListener("pointerup", upf);
+    });
+    if (def !== undefined) el.addEventListener("dblclick", () => this.store.change((p) => onValue(p, def), { label }));
+    el.set = (x) => { cur = x; el.textContent = show(x); };
+    return el;
+  }
+
+  // Name, value (blue) and optionally a slider.
+  num(name, v, range, onValue, { fmt, def, slider = false, track = "", hint } = {}) {
+    const val = this.value(v, range, onValue, { fmt, label: name, def });
+    let sl = null;
+    if (slider) {
+      sl = h("input", { type: "range", min: range[0], max: range[1], step: range[2], value: v, class: track ? "trk-" + track : "" });
+      sl.addEventListener("pointerdown", () => this.begin(name));
+      sl.addEventListener("keydown", () => this.begin(name));
+      sl.addEventListener("input", () => { this.begin(name); const x = Number(sl.value); val.set(x); this.live((p) => onValue(p, x)); });
+      sl.addEventListener("change", () => this.end());
+      if (def !== undefined) sl.addEventListener("dblclick", () => this.store.change((p) => onValue(p, def), { label: name }));
+    }
+    if (slider) return h("div", { class: "lum-row", title: hint || "" }, h("span", { class: "name" }, name), sl, val);
+    return h("div", { class: "prop", title: hint || "" }, h("span", { class: "stopwatch" }, "⏱"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, val));
+  }
+
+  toggle(name, on, onChange) {
+    const cb = h("input", { type: "checkbox", checked: !!on });
+    cb.onchange = () => this.store.change((p) => onChange(p, cb.checked), { label: name });
+    return h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, h("label", { class: "switch" }, cb, h("span"))));
+  }
+
+  select(name, value, options, onChange) {
+    const s = h("select", {}, ...options.map(([v, txt]) => h("option", { value: v, selected: String(v) === String(value) }, txt)));
+    s.onchange = () => this.store.change((p) => onChange(p, s.value), { label: name });
+    return h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, s));
+  }
+
+  text(name, value, onChange) {
+    const i = h("input", { type: "text", value: value ?? "", dir: "auto" });
+    i.addEventListener("focus", () => this.begin(name));
+    i.addEventListener("input", () => this.live((p) => onChange(p, i.value)));
+    i.addEventListener("blur", () => this.end());
+    return h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, i));
+  }
+
+  buttons(...btns) { return h("div", { class: "prop-btns" }, ...btns); }
+}

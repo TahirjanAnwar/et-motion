@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161616">
+<title>ET-MOTION</title>
+<link rel="icon" href="/img/icon.png">
+<link rel="apple-touch-icon" href="/img/icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="ET-MOTION">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div id="app">
+  <!-- top bar: pages left, project title in the middle, workspace and tools right -->
+  <header id="top">
+    <div class="top-left">
+      <img class="logo" src="/img/icon.png" alt="ET-MOTION" title="ET-MOTION">
+      <button id="btn-home" class="icon-btn" data-i18n-title="projects"><i data-icon="home"></i></button>
+      <nav id="pages">
+        <button id="page-import" class="page" data-i18n="import">Import</button>
+        <button id="page-edit" class="page on" data-i18n="edit">Edit</button>
+        <button id="btn-export" class="page" data-i18n="export">Export</button>
+      </nav>
+      <div id="plugin-buttons" class="row"></div>
+    </div>
+    <button id="btn-project" class="doc-title" data-i18n-title="projects"><span id="proj-name">…</span><span id="save-state"></span></button>
+    <div class="top-right">
+      <select id="workspace" class="ws-select" data-i18n-title="workspace"></select>
+      <button id="btn-undo" class="icon-btn" data-i18n-title="undo"><i data-icon="undo"></i></button>
+      <button id="btn-redo" class="icon-btn" data-i18n-title="redo"><i data-icon="redo"></i></button>
+      <button id="btn-phone" class="icon-btn pc-only" data-i18n-title="usePhone"><i data-icon="phone"></i></button>
+      <label class="lang-wrap" data-i18n-title="language"><i data-icon="globe"></i><select id="lang"></select></label>
+      <button id="btn-full" class="icon-btn" data-i18n-title="fullScreen"><i data-icon="fit"></i></button>
+      <button id="btn-menu" class="icon-btn" data-i18n-title="menu"><i data-icon="dots"></i></button>
+    </div>
+  </header>
+
+  <main id="work">
+    <div id="upper">
+      <!-- Effect Controls / Source / Lumetri Scopes -->
+      <section id="pane-ec" class="pane" data-pane="ec">
+        <nav class="pane-tabs">
+          <button data-tab="scopes" data-i18n="scopes">Lumetri Scopes</button>
+          <button data-tab="source" data-i18n="source">Source</button>
+          <button data-tab="ec" class="on" data-i18n="effectControls">Effect Controls</button>
+          <button data-tab="mixer" data-i18n="audioMixer">Audio Track Mixer</button>
+        </nav>
+        <div class="pane-body">
+          <div class="tab-page" data-page="scopes"><div id="scopes"></div></div>
+          <div class="tab-page" data-page="source"><div id="source"></div></div>
+          <div class="tab-page on" data-page="ec"><div id="effect-controls"></div></div>
+          <div class="tab-page" data-page="mixer"><div id="mixer"></div></div>
+        </div>
+      </section>
+      <div class="split v" data-split="ec"></div>
+      <!-- Program monitor -->
+      <section id="pane-prog" class="pane" data-pane="prog">
+        <nav class="pane-tabs"><button class="on" data-tab="program"><span data-i18n="program">Program</span></button><span id="prog-seq" class="pane-note"></span></nav>
+        <div class="pane-body col">
+          <div id="viewer"></div>
+          <div id="prog-bar" class="mon-bar">
+            <span id="t-time" class="tc blue" dir="ltr">00:00:00:00</span>
+            <select id="prog-zoom" class="mini-select" data-i18n-title="zoomLevel"></select>
+            <div class="spacer"></div>
+            <label class="mini-check" data-i18n-title="exactHelp"><input type="checkbox" id="t-exact"><span data-i18n="exactPreview">Exact preview</span></label>
+            <span id="t-dur" class="tc" dir="ltr">00:00:00:00</span>
+          </div>
+          <div id="prog-scrub" class="scrub"></div>
+          <div id="transport" class="transport">
+            <button id="t-marker" class="icon-btn" data-i18n-title="addMarker">◆</button>
+            <button id="t-in" class="icon-btn txt" data-i18n-title="markIn">{</button>
+            <button id="t-out" class="icon-btn txt" data-i18n-title="markOut">}</button>
+            <button id="t-prev" class="icon-btn" data-i18n-title="prevCut"><i data-icon="prevCut"></i></button>
+            <button id="t-back" class="icon-btn" data-i18n-title="frameBack"><i data-icon="stepBack"></i></button>
+            <button id="t-play" class="icon-btn play" data-i18n-title="play"><i data-icon="play"></i></button>
+            <button id="t-fwd" class="icon-btn" data-i18n-title="frameFwd"><i data-icon="stepFwd"></i></button>
+            <button id="t-next" class="icon-btn" data-i18n-title="nextCut"><i data-icon="nextCut"></i></button>
+            <button id="t-still" class="icon-btn" data-i18n-title="exportFrame"><i data-icon="image"></i></button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="split h" data-split="lower"></div>
+    <div id="lower">
+      <!-- Project / Info / Markers / History (+ plugin tabs) -->
+      <section id="pane-proj" class="pane" data-pane="proj">
+        <nav id="left-tabs" class="pane-tabs">
+          <button data-tab="media" class="on" data-i18n="project">Project</button>
+          <button data-tab="info" data-i18n="info">Info</button>
+          <button data-tab="markers" data-i18n="markers">Markers</button>
+          <button data-tab="history" data-i18n="history">History</button>
+        </nav>
+        <div id="left" class="pane-body">
+          <section id="panel-media" class="panel on"></section>
+          <section id="panel-info" class="panel"></section>
+          <section id="panel-markers" class="panel"></section>
+          <section id="panel-history" class="panel"></section>
+        </div>
+      </section>
+      <div class="split v" data-split="proj"></div>
+      <!-- tools -->
+      <nav id="tools" class="pane tools">
+        <button data-tool="select" class="on" data-i18n-title="toolSelect"><i data-icon="select"></i></button>
+        <button data-tool="ripple" data-i18n-title="toolRipple"><i data-icon="ripple"></i></button>
+        <button data-tool="roll" data-i18n-title="toolRoll"><i data-icon="roll"></i></button>
+        <button data-tool="rate" data-i18n-title="toolRate"><i data-icon="rate"></i></button>
+        <button data-tool="razor" data-i18n-title="toolRazor"><i data-icon="razor"></i></button>
+        <button data-tool="slip" data-i18n-title="toolSlip"><i data-icon="slip"></i></button>
+        <button data-tool="slide" data-i18n-title="toolSlide"><i data-icon="slide"></i></button>
+        <button data-tool="hand" data-i18n-title="toolHand"><i data-icon="hand"></i></button>
+        <button data-tool="type" data-i18n-title="toolType"><i data-icon="text"></i></button>
+      </nav>
+      <!-- Timeline -->
+      <section id="pane-tl" class="pane" data-pane="tl">
+        <nav class="pane-tabs">
+          <button class="on" data-tab="timeline"><span data-i18n="timeline">Timeline</span></button>
+          <span id="tl-time" class="tc blue" dir="ltr">00:00:00:00</span>
+          <button id="tl-snap" class="tog on" data-i18n-title="snap"><i data-icon="magnet"></i></button>
+          <button id="tool-split" class="tog" data-i18n-title="splitHelp"><i data-icon="razor"></i></button>
+          <button id="tool-title" class="tog" data-i18n-title="addTitle"><i data-icon="text"></i></button>
+          <button id="tool-light" class="tog" data-i18n-title="addLight"><i data-icon="spark"></i></button>
+          <button id="tool-delete" class="tog" data-i18n-title="deleteHelp"><i data-icon="trash"></i></button>
+          <div class="spacer"></div>
+          <button id="zoom-out" class="tog" data-i18n-title="zoomOut"><i data-icon="zoomOut"></i></button>
+          <button id="zoom-fit" class="tog" data-i18n-title="fit"><i data-icon="fit"></i></button>
+          <button id="zoom-in" class="tog" data-i18n-title="zoomIn"><i data-icon="zoomIn"></i></button>
+        </nav>
+        <div id="timeline" class="pane-body"></div>
+      </section>
+      <!-- audio meters -->
+      <section id="pane-meter" class="pane meter-pane"><canvas id="meter"></canvas></section>
+    </div>
+  </main>
+  <!-- right column: Lumetri Color / Effects -->
+  <div class="split v right-split" data-split="right"></div>
+  <aside id="pane-right" class="pane" data-pane="right">
+    <nav class="pane-tabs">
+      <button data-tab="color" class="on" data-i18n="lumetri">Lumetri Color</button>
+      <button data-tab="effects" data-i18n="effects">Effects</button>
+    </nav>
+    <div class="pane-body">
+      <div class="tab-page on" data-page="color"><div id="lumetri"></div></div>
+      <div class="tab-page" data-page="effects"><div id="effects"></div></div>
+    </div>
+  </aside>
+  <footer id="status"><span id="status-hint"></span><div class="spacer"></div><div id="jobs"></div></footer>
+</div>
+<div id="menu" class="menu" hidden>
+  <button data-act="projects" data-i18n="projects">Projects</button>
+  <button data-act="seq" data-i18n="sequenceSettings">Sequence settings</button>
+  <button data-act="resetws" data-i18n="resetWorkspace">Reset this workspace</button>
+  <button data-act="update" class="pc-only" data-i18n="checkUpdates">Check for updates</button>
+  <button data-act="keys" data-i18n="shortcuts">Keyboard shortcuts</button>
+  <button data-act="about" data-i18n="about">About</button>
+</div>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

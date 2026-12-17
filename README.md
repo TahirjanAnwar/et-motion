@@ -1,0 +1,94 @@
+# ET-MOTION
+
+A video editor for Windows that runs in its own window, made for wedding films.
+It edits 4K HEVC 10-bit footage (Panasonic S1 II, GH5s, GH5, phones) without proxies, colour
+grades, mixes the music under the camera sound, adds light leaks and titles, and exports
+on the graphics card (NVENC). New tools come as **plugins**. The first plugin is
+**Wedding Teaser**: it makes a 1.5 minute teaser from your folders and a song, cut on the beat.
+
+Languages: English, ئۇيغۇرچە, Türkçe, العربية, Nederlands.
+
+## Install (once)
+
+1. Double-click `setup.cmd`. It installs Node.js and FFmpeg (with winget) if they are missing,
+   installs the app's packages and puts an **ET-MOTION** shortcut on the desktop.
+2. Start ET-MOTION from the desktop shortcut.
+
+Your projects are saved in the `data` folder next to the app (not in the repository).
+
+## The window
+
+It looks and works like a pro editor:
+
+- **Top bar**: Import / Edit / Export pages, plugin pages (💍 Wedding Teaser), the project name,
+  the **workspace** (Editing, Assembly, Color, Effects, Audio; `Alt+Shift+1…5`), undo / redo,
+  📱 use from my phone, language, full screen and the ⋮ menu.
+- **Program monitor**: timecode (click it to type one), zoom, scrub bar with In/Out and markers,
+  play controls, Exact preview and **Export frame** (PNG into the project's `exports` folder).
+- **Source** monitor: double-click a file in the Project panel, mark In/Out (`I`, `O`),
+  then **Insert** (`,`) or **Overwrite** (`.`) at the playhead.
+- **Effect Controls**: Motion (position, scale, rotation, push-in), Opacity, Time Remapping
+  (speed), Volume, the title or light leak, the selected transition. With nothing selected:
+  the sequence settings. Blue numbers can be dragged or clicked to type; double-click resets.
+- **Color** (right): Basic Correction (input LUT, white balance, tone), Creative (8 looks +
+  intensity, custom .cube, faded film, sharpen, vibrance), RGB **Curves**, **Color Wheels**
+  (shadows, midtones, highlights) and **Vignette**, each with an on/off switch. It grades the
+  selected clip, or all clips (the look on top of every clip).
+- **Effects** (right): presets, looks, video effects, 22 **video transitions** (click one: it goes
+  on the cut nearest the playhead; `Ctrl+D` adds a Cross Dissolve), light leaks and titles.
+- **Color Scopes**: waveform, RGB parade, vectorscope and histogram, live.
+- **Audio Track Mixer**: volume, mute and solo per track; loudness meter (LUFS) next to the timeline.
+- **Project / Info / Markers / History** panels: bins by folder, list or icon view, search,
+  drag files onto the timeline; markers with colours and CSV export; click a history step to go back.
+- **Tools**: Selection `V`, Ripple `B`, Roll `N`, Rate stretch `R`, Razor `C`, Slip `Y`, Slide `U`,
+  Hand `H`, Type `T`. Track headers: lock, eye, mute (M), solo (S).
+- **Keys**: `Space`, `J K L`, `← →`, `↑ ↓` (cuts), `I O X`, `M`, `;` lift, `'` extract,
+  `Ctrl+K` add edit, `Q W` ripple trim, `Delete` / `Shift+Delete`, `S` snapping, `+ − \`,
+  `` ` `` maximize the panel, `F` match frame. All in ⋮ → Keyboard shortcuts.
+- **Export**: 4K (HEVC 10-bit), 1080p or 720p MP4, loudness set to −14 LUFS for YouTube.
+- **📱 Use from my phone**: shows a QR code. Scan it with the phone on the same Wi-Fi to watch
+  and edit from the phone. The heavy work stays on the PC.
+- **⋮ → Check for updates**: pulls the newest version from GitHub and restarts.
+
+## Wedding Teaser plugin
+
+Open the **💍 Wedding Teaser** tab, add the footage folders (one per camera), choose the song,
+type the names, date and studio line, and press **Make the teaser**. It:
+
+1. scans all clips and drops dark, flat, blown-out and blurry moments;
+2. puts the moments in time-of-day order and splits the day into parts at the long pauses;
+3. shortens the song to the length you want with one jump on the beat;
+4. builds the teaser: flash intro (8 quick shots with burns), opening shot with the studio
+   monogram, the story on the beat (1, 2 or 3 beats by how loud the music is), the party at
+   real speed with fast cuts, white flashes on big music hits, and the end card with the
+   names over a rose light leak; 50p/60p shots play in slow motion; 9% cinema bars and the
+   warm wedding look.
+
+Everything stays editable. Select any shot of the teaser: Effect Controls shows **Other moments**
+from the same part of the day; click one to swap it. `Ctrl+Z` undoes the whole teaser.
+
+## Plugins
+
+Each folder in `plugins/` is one plugin:
+
+```
+plugins/<id>/
+  plugin.json        { "id", "version", "icon", "name": {en, ug, tr, ar, nl}, "description": {...}, "server", "ui" }
+  server.js          export function register(api)   // routes and background jobs
+  ui.js              export default function (ui)    // panels, buttons, inspector sections
+  locales/<lang>.json
+```
+
+`api` (server) gives `route(method, path, handler)`, `jobs`, `projects`, `importFiles`,
+`media` (probe, scan, loadScan, levelAt, listMediaFiles), `music` (analyzeMusic, fitMusic) and `util`.
+`ui` (page) gives `addPanel` (a Project panel tab and a top-bar page), `addToolbarButton`, `addInspectorSection` (a section in Effect Controls), `store` (the open project,
+with undo), `viewer`, `timeline`, `api`, `waitJob`, `browse`, `modal`, `toast` and `t` (the plugin's texts).
+A new plugin only needs a new folder; ET-MOTION finds it at start.
+
+## For development
+
+```
+node server/main.js --no-window --port 7871 --data <a test folder>
+```
+
+`--data` (or `ET_MOTION_HOME`) keeps test projects away from the real `data` folder.
