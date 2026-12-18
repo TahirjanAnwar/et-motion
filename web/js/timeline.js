@@ -1014,7 +1014,9 @@ export class Timeline {
     if (!this.drag) {
       this.setHeadHover(this.headBtnAt(h));
       let cur = TOOL_CURSOR[this.tool] || "default";
-      if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : h?.clip || h?.mark ? "grab" : h?.ruler ? "col-resize" : "default";
+      // the normal arrow over clips, markers and the ruler; only a clip's or transition's edge (trim)
+      // shows the ↔ arrows
+      if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : "default";
       if (["ripple", "roll", "rate"].includes(this.tool) && !h?.edge) cur = "default";
       this.canvas.style.cursor = cur;
       if (this.tool === "razor" && h?.clip) { this.razorX = this.x(this.snapT(h.t)); this.invalidate(); } else if (this.razorX !== undefined) { this.razorX = undefined; this.invalidate(); }
