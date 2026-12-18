@@ -162,6 +162,8 @@ jobs:
           ls -la out
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber -R "$REPO"
+            # a draft built again moves to the new commit (a published tag stays where it is)
+            if [ "$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)" = "true" ]; then gh release edit "$TAG" --target "$GITHUB_SHA" -R "$REPO"; fi
           else
             gh release create "$TAG" out/* --draft --target "$GITHUB_SHA" -R "$REPO" --title "ET-MOTION ${TAG#v}" \
               --notes "Windows: run ET-MOTION-Setup-…-win-x64.exe (no admin needed). Mac: open the dmg for your Mac (arm64 = Apple chip, x64 = Intel) and drag ET-MOTION to Applications; the first time right-click it -> Open. macOS 13.5 or newer. Google Chrome gives the best window (it plays HEVC); without it the app opens in the default browser. FFmpeg 8.0.1 (GPL) is inside."

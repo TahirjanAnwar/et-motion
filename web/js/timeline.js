@@ -80,7 +80,7 @@ export class Timeline {
     this.canvas.addEventListener("pointermove", (e) => this.move(e));
     this.canvas.addEventListener("pointerup", (e) => this.up(e));
     this.canvas.addEventListener("pointercancel", () => { this.drag = null; this.preview = null; this.invalidate(); });
-    this.canvas.addEventListener("pointerleave", () => this.setHeadHover(null));
+    this.canvas.addEventListener("pointerleave", () => { this.setHeadHover(null); this.setHoverX(null); });
     this.canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); this.trackMenu(e); });
     this.canvas.addEventListener("dblclick", (e) => {
@@ -330,6 +330,8 @@ export class Timeline {
       g.fillStyle = "#9a9a9a"; g.fillRect(x, base - 9, 1, 9);
       g.fillStyle = this.classic ? CL.ruler : COL.ruler; g.fillText(fmtTC(s, fps), x + 4, base - 16);
     }
+    // where the mouse is over the timeline: a thin line in the ruler (the playhead stays put)
+    if (this.hoverX != null && this.hoverX >= HEAD) { g.fillStyle = "rgba(215,215,215,.75)"; g.fillRect(Math.round(this.hoverX), base - 30, 1, 30); }
     // In/Out on the ruler
     const io = p.io;
     if (io && io.out > io.in) { g.fillStyle = "rgba(88,149,236,.35)"; g.fillRect(this.x(io.in), base - 30, (io.out - io.in) * this.pps, 30); }
@@ -831,6 +833,12 @@ export class Timeline {
     return null;
   }
 
+  // The mouse's place along the timeline (the line in the ruler), or null.
+  setHoverX(x) {
+    if (x === this.hoverX || (x == null && this.hoverX == null)) return;
+    this.hoverX = x; this.invalidate();
+  }
+
   setHeadHover(b) {
     const key = b ? b.id + ":" + b.key : "";
     if (key === (this.headHoverKey || "")) return;
@@ -982,6 +990,7 @@ export class Timeline {
 
   move(e) {
     const h = this.hit(e);
+    this.setHoverX(h && !h.scrollbar && !h.mix && h.x >= HEAD ? h.x : null);
     if (!this.drag) {
       this.setHeadHover(this.headBtnAt(h));
       let cur = TOOL_CURSOR[this.tool] || "default";
