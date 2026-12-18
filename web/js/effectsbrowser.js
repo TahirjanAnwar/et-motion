@@ -2,6 +2,8 @@
 // Click an item to apply it: to the selected clips, at the cut nearest the playhead (transitions),
 // or at the playhead (light leaks and titles). Effects, looks and the smart tools can also be dragged
 // onto Effect Controls or onto a clip on the timeline (fxdrag.js).
+import { TEMPLATES_3D } from "./obj3d.js";
+import { SHAPES } from "./mesh3d.js";
 import { h, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
@@ -76,6 +78,12 @@ export class EffectsBrowser {
       })) },
       { id: "lights", name: t("fxLights"), items: Object.keys(LIGHTS).map((k) => ({ name: k.replace(/_/g, " "), sw: `linear-gradient(90deg, ${PALETTES[LIGHTS[k].pal].join(",")})`, run: () => this.a.addLight(k) })) },
       { id: "titles", name: t("fxTitles"), items: Object.keys(TITLE_STYLES).map((k) => ({ name: t("ts_" + k), run: () => this.a.addTitle(k) })) },
+      { id: "obj3d", name: t("fx3d"), items: [
+        { name: t("text3d"), run: () => this.a.add3d?.({ kind: "text" }) },
+        ...TEMPLATES_3D.map((tp) => ({ name: t("tpl_" + tp.id), run: () => this.a.add3d?.(tp.o3, tp.dur) })),
+        ...SHAPES.map((sh) => ({ name: t("sh_" + sh), run: () => this.a.add3d?.({ kind: "shape", shape: sh }) })),
+        { name: t("add3dModel") + "…", run: () => this.a.import3d?.() },
+      ] },
     ];
   }
 

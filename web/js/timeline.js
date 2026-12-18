@@ -1,6 +1,7 @@
 // The timeline, drawn on a canvas. Tracks (top to bottom): titles, light leaks, the upper video tracks,
 // V1 video, A1 sound (and more audio tracks), the music. Clips can be dragged between video tracks. Track headers have lock, show/mute and solo. Tools: select, ripple, roll, rate stretch,
 // razor, slip, slide, hand and type. Markers, In/Out range, transitions and drops from the Project panel.
+import { label3d } from "./obj3d.js";
 import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
 import { transitionWindows, edgeWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
@@ -16,7 +17,7 @@ const ORDER = ["caption", "overlay", "layer", "video", "audio", "music"];
 const HEAD = 204, RULER = 64, EDGE = 7, MIX = 30, SB = 18, DIV = 4;
 const COL = {
   bg: "#1d1d1d", row: "#1d1d1d", head: "#1d1d1d", line: "#343434", text: "#e6e6e6", name: "#cacaca", dim: "#8a8a8a",
-  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", caption: "#5b3f99", sel: "#ffffff",
+  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", obj3d: "#1f6b62", caption: "#5b3f99", sel: "#ffffff",
   wave: "#79c0f9", accent: "#2f6bdf", playhead: "#5895ec", beat: "rgba(255,255,255,.05)", bar: "rgba(255,255,255,.1)", patch: "#265bc1", ruler: "#d3d3d3",
 };
 const FONT = "Inter, 'Segoe UI', system-ui, sans-serif";
@@ -398,7 +399,7 @@ export class Timeline {
     const kind = r.track.kind;
     const media = p.media[c.media];
     let color = COL[kind] || COL.video;
-    if (kind === "overlay") color = c.type === "title" ? COL.title : COL.light;
+    if (kind === "overlay") color = c.type === "title" ? COL.title : c.type === "3d" ? COL.obj3d : COL.light;
     g.fillStyle = color;
     g.fillRect(x0, y, w, h);
     g.save();
@@ -429,7 +430,7 @@ export class Timeline {
       if (c.push) tags.push("⤢");
       if (c.sound) tags.push("♪");
       let label = media?.name || "";
-      if (kind === "overlay") label = c.type === "title" ? (c.text1 || t("title")) : (c.preset || t("light")).replace(/_/g, " ");
+      if (kind === "overlay") label = c.type === "title" ? (c.text1 || t("title")) : c.type === "3d" ? "3D · " + label3d(c, p, t) : (c.preset || t("light")).replace(/_/g, " ");
       if (c.afx?.length) tags.push("fx");
       let x = x0 + 5;
       g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
@@ -860,6 +861,7 @@ export class Timeline {
     const p = this.store.project;
     const m = p?.media[id];
     if (!m || !h.row) { this.invalidate(); return; }
+    if (m.kind === "model") { this.onModelDrop?.(m, this.snapT(h.t ?? 0)); return; }
     let tr = h.row.track;
     if (m.kind === "audio" && tr.kind !== "audio" && tr.kind !== "music") tr = p.tracks.find((x) => x.kind === "audio");
     if (m.kind !== "audio" && !isVideoKind(tr.kind)) tr = p.tracks.find((x) => x.kind === "video");

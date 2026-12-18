@@ -31,6 +31,11 @@ function parseTime(s) {
 export async function probe(file) {
   const kind = mediaKindOf(file);
   if (!kind) throw new Error("Not a video, sound or picture file: " + path.basename(file));
+  if (kind === "model") {
+    // 3D models are read by the page; the server only keeps where the file is
+    const st = fs.statSync(file);
+    return { id: newId("m"), key: mediaKey(file), path: path.resolve(file), name: path.basename(file), kind, size: st.size, duration: 0, audio: false, shotAt: Math.round(st.mtimeMs) };
+  }
   const { stdout } = await run(ffprobePath(), ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
   const j = JSON.parse(stdout);
   const streams = j.streams || [];
@@ -83,6 +88,7 @@ export async function scan(dataDir, media, { signal, onProgress } = {}) {
   const dir = cacheDir(dataDir, media.key);
   const done = loadScan(dataDir, media.key);
   if (done) return done;
+  if (media.kind === "model") return { version: SCAN_VERSION, key: media.key, name: media.name, duration: 0, thumbs: [], rms: [], rmsStep: 0.1 };
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, "thumbs"), { recursive: true });
   const result = { version: SCAN_VERSION, key: media.key, name: media.name, duration: media.duration, thumbs: [], rms: [], rmsStep: 0.1 };

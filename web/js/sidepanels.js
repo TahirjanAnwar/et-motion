@@ -5,6 +5,7 @@
 //   the timeline) and Edit (the selected title).
 // - Essential Sound: tag the selected sound clips as Dialogue, Music, SFX or Ambience; each tag has
 //   its simple controls (loudness, clarity, ducking ...), done by audio clip effects.
+import { TEMPLATES_3D, draw3dThumb } from "./obj3d.js";
 import { h, contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
@@ -157,8 +158,8 @@ const TEMPLATES = [
 ];
 
 export class GraphicsPanel {
-  constructor(el, store, { getTime, addTitle }) {
-    this.el = el; this.store = store; this.getTime = getTime; this.addTitle = addTitle;
+  constructor(el, store, { getTime, addTitle, add3d }) {
+    this.el = el; this.store = store; this.getTime = getTime; this.addTitle = addTitle; this.add3d = add3d;
     this.tab = "browse"; this.editing = false;
     this.P = new Props(store, this);
     el.classList.add("side-panel", "eg-panel");
@@ -186,6 +187,17 @@ export class GraphicsPanel {
         this.thumbs.push([cv, tp]);
       }
       this.el.append(grid);
+      // 3D titles and shapes
+      const grid3 = h("div", { class: "eg-grid" });
+      for (const tp of TEMPLATES_3D) {
+        const cv = h("canvas", { class: "eg-thumb" });
+        const item = h("div", { class: "eg-item", draggable: "true", title: t("egAddHint") }, cv, h("span", {}, t("tpl_" + tp.id)));
+        item.onclick = () => this.add3d?.(tp.o3, this.getTime(), tp.dur);
+        item.ondragstart = (e) => { e.dataTransfer.setData("etm/title", JSON.stringify(tp)); e.dataTransfer.effectAllowed = "copy"; };
+        grid3.append(item);
+        this.thumbs.push([cv, tp]);
+      }
+      this.el.append(h("div", { class: "eg-head" }, t("fx3d")), grid3);
       requestAnimationFrame(() => this.drawThumbs());
     } else {
       const s = this.title();
@@ -196,15 +208,18 @@ export class GraphicsPanel {
   }
 
   drawThumbs() {
+    let waiting = false;
     for (const [cv, tp] of this.thumbs || []) {
       if (!cv.isConnected || !cv.clientWidth) continue;
       const w = cv.clientWidth, hh = Math.round(w * 9 / 16), d = Math.min(2, devicePixelRatio || 1);
       cv.width = Math.round(w * d); cv.height = Math.round(hh * d); cv.style.height = hh + "px";
+      if (tp.o3) { if (!draw3dThumb(cv, { ...tp.o3, animIn: "none", animOut: "none" }, { turn: -18 })) waiting = true; continue; }
       const g = cv.getContext("2d");
       g.fillStyle = "#0b0b0b"; g.fillRect(0, 0, cv.width, cv.height);
       const clip = { type: "title", style: tp.style, dur: TITLE_STYLES[tp.style].dur, start: 0, ...tp.clip, text1: tp.clip.text1 };
       drawTitle(g, cv.width, cv.height, clip, Math.min(2, clip.dur / 2));
     }
+    if (waiting && (this.thumbTries = (this.thumbTries || 0) + 1) < 40) setTimeout(() => this.drawThumbs(), 250);
   }
 
   add(tp, at = this.getTime()) { this.addTitle(tp.style, at, tp.clip); }

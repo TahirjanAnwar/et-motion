@@ -509,6 +509,7 @@ canvas.hc-canvas { height: auto; aspect-ratio: 2 / 1; }
 .eg-item { display: flex; flex-direction: column; gap: 5px; cursor: pointer; color: #d1d1d1; font-size: 11.5px; }
 .eg-thumb { width: 100%; border-radius: 3px; border: 1px solid #2c2c2c; display: block; background: #0b0b0b; }
 .eg-item:hover .eg-thumb { border-color: var(--focus); }
+.eg-head { padding: 10px 12px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--dim); }
 /* Essential Sound */
 .es-title { padding: 14px 14px 8px; color: #d1d1d1; }
 .es-types { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 12px; }
@@ -612,6 +613,7 @@ button.link:hover { text-decoration: underline; }
 .trk-ov .trk-move { pointer-events: all; cursor: move; }
 .trk-ov .trk-size { pointer-events: all; cursor: nwse-resize; }
 .trk-ov text { font-family: Inter, sans-serif; font-weight: 600; }
+.o3-ov .trk-move { cursor: grab; }
 /* Replace Sky: the built-in skies as small pictures */
 .sky-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; padding: 6px 12px 6px 20px; }
 .sky-tile { position: relative; aspect-ratio: 16 / 9; padding: 0; border: 1px solid #3a3a3a; border-radius: 4px; background: #222 center / cover no-repeat; cursor: pointer; overflow: hidden; }

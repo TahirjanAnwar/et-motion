@@ -185,6 +185,16 @@ fonts, blue values):
   and Depth Anything V2 Small (99 MB, Apache-2.0). They are kept in
   `data/models` and run on the graphics card (DirectML / WebGPU), or on the processor.
   Results are kept in the cache, so the preview and the export use the same pictures.
+- **3D** (Edit menu, Effects → 3D, Essential Graphics → 3D, or right-click a picture → Make a 3D
+  logo): **3D text** in any font (Uyghur and Arabic too), **3D shapes** (box, ball, cylinder, cone,
+  ring, pyramid, heart, star, wedding rings), **pictures made deep** (a PNG logo) and **3D model
+  files** (.glb, .gltf, .obj with .mtl, .stl; Draco-compressed files must be saved again without
+  compression). Drag a model file to the timeline or double-click it. Effect Controls: depth and
+  rounded edge, position X / Y / Z, turn, scale, spin, opacity (all with keyframes), look (gold,
+  rose gold, silver, chrome, copper, pearl, matte, black, red or your own colour, metal, roughness),
+  light (angle, height, strength, colour, room light), camera (lens, look down), a shadow on an
+  invisible floor, and in / out animations. On the monitor, drag the centre to move it and the ring
+  to turn it. It is drawn by the app's own WebGL engine, the same way in the preview and the export.
 - **Bug Reporter** (Help → Report a bug, or the red bug button that shows when an error happens):
   write what happened; computer, project and error details are added. **Save** keeps it in the
   app's `bug-reports` folder; **Send** opens it as a GitHub issue (with the `gh` tool, else the

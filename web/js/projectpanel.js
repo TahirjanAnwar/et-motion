@@ -1,5 +1,6 @@
 // The lower-left panels: Project (bins with thumbnails, list or icon view, search, drag to the
 // timeline), Info, Markers and History.
+import { modelThumb } from "./obj3d.js";
 import { h, toast, browse, contextMenu, confirmBox } from "./dialogs.js";
 import { clipboard } from "./editcmds.js";
 import { post, waitJob } from "./api.js";
@@ -10,11 +11,11 @@ import { fmtTC } from "./timeline.js";
 import { MARK_COLORS, marksCsv } from "./edit.js";
 
 const folderOf = (p) => { const parts = String(p || "").split(/[\\/]/); return parts.length > 1 ? parts[parts.length - 2] : ""; };
-const kindIcon = (m) => (m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : "film");
+const kindIcon = (m) => (m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : m.kind === "model" ? "cube" : "film");
 
 export class ProjectPanel {
-  constructor(el, store, { getTime, jobs, onOpenSource, newItems }) {
-    this.el = el; this.store = store; this.getTime = getTime; this.jobs = jobs; this.onOpenSource = onOpenSource; this.newItems = newItems || [];
+  constructor(el, store, { getTime, jobs, onOpenSource, newItems, add3d }) {
+    this.el = el; this.store = store; this.getTime = getTime; this.jobs = jobs; this.onOpenSource = onOpenSource; this.newItems = newItems || []; this.add3d = add3d;
     this.view = localStorage.getItem("etm-bin-view") || "list";
     this.zoom = Number(localStorage.getItem("etm-bin-zoom")) || 50;
     this.query = ""; this.closed = new Set(); this.sel = null;
@@ -34,7 +35,7 @@ export class ProjectPanel {
   }
 
   async importDialog() {
-    const r = await browse({ title: t("importMedia"), mode: "any" });
+    const r = await browse({ title: t("importMedia"), mode: "any", kinds: "video,audio,image,model" });
     if (!r?.files?.length) return;
     const p = this.store.project;
     await this.store.save();
@@ -47,6 +48,7 @@ export class ProjectPanel {
   }
 
   add(m, kind) {
+    if (m.kind === "model") { this.add3d?.({ kind: "model", media: m.id }); return; }
     const fps = this.store.fps;
     this.store.change((p) => {
       const trackKind = kind || (m.kind === "audio" ? "audio" : "video");
@@ -138,7 +140,8 @@ export class ProjectPanel {
     const ids = this.selectedIds(), one = ids.length === 1 ? this.store.project.media[ids[0]] : null, mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
     contextMenu(x, y, [
       { label: t("addAtPlayhead"), disabled: !one, onClick: () => this.add(one) },
-      { label: t("openInSource"), disabled: !one, onClick: () => this.onOpenSource?.(one) },
+      { label: t("openInSource"), disabled: !one || one.kind === "model", onClick: () => this.onOpenSource?.(one) },
+      ...(one?.kind === "image" ? [{ label: t("make3dLogo"), onClick: () => this.add3d?.({ kind: "picture", media: one.id, depth: 8, mat: "custom", metal: 0, rough: 40, color: "#ffffff" }) }] : []),
       { label: t("openInFolder"), disabled: !one, onClick: () => this.reveal(one) },
       { sep: true },
       { label: t("cut"), hint: mod + "X", disabled: !ids.length, onClick: () => this.cmd.cut() },
@@ -208,14 +211,14 @@ export class ProjectPanel {
     el.dataset.media = m.id;
     el.addEventListener("dragstart", (e) => { e.dataTransfer.setData("etm/media", m.id); e.dataTransfer.effectAllowed = "copy"; });
     el.addEventListener("click", (e) => this.pick(m.id, e));
-    el.addEventListener("dblclick", () => this.onOpenSource?.(m));
+    el.addEventListener("dblclick", () => (m.kind === "model" ? this.add(m) : this.onOpenSource?.(m)));
     el.title = m.path;
     return el;
   }
 
   row(m, fps) {
-    const thumb = m.kind === "audio" ? h("span", { html: icon("audio", 14) }) : h("img", { class: "thumb", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
-    const dur = m.kind === "image" ? "—" : fmtTC(m.duration || 0, Math.round(m.fps || fps));
+    const thumb = m.kind === "audio" ? h("span", { html: icon("audio", 14) }) : m.kind === "model" ? modelPic(m, "thumb") : h("img", { class: "thumb", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
+    const dur = m.kind === "image" || m.kind === "model" ? "—" : fmtTC(m.duration || 0, Math.round(m.fps || fps));
     return this.common(h("tr", { class: "item" + (this.sels.has(m.id) ? " sel" : "") },
       h("td", {}, h("div", { class: "nm" }, h("span", { class: "lead" }), thumb, h("span", { dir: "ltr" }, m.name))),
       h("td", { class: "mono" }, m.fps ? (Math.round(m.fps * 100) / 100).toFixed(2) : "—"),
@@ -224,10 +227,10 @@ export class ProjectPanel {
   }
 
   tile(m) {
-    const pic = m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
+    const pic = m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : m.kind === "model" ? modelPic(m, "tile-pic") : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
     return this.common(h("div", { class: "tile" + (this.sels.has(m.id) ? " sel" : "") }, pic,
       h("div", { class: "tile-name", dir: "ltr" }, m.name),
-      h("div", { class: "tile-dur", dir: "ltr" }, m.kind === "image" ? "" : fmtTC(m.duration || 0, Math.round(m.fps || 25)))), m);
+      h("div", { class: "tile-dur", dir: "ltr" }, m.kind === "image" ? "" : m.kind === "model" ? "3D" : fmtTC(m.duration || 0, Math.round(m.fps || 25)))), m);
   }
 }
 
@@ -333,4 +336,11 @@ export class HistoryPanel {
     el.append(list);
     list.lastElementChild?.scrollIntoView?.({ block: "nearest" });
   }
+}
+
+// A 3D model's picture (drawn in the page once the model is loaded); a cube until then.
+function modelPic(m, cls) {
+  const img = h("img", { class: cls + " model-pic", alt: "", src: "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 18"><rect width="32" height="18" fill="#1b1b1b"/><path d="M16 4l5 2.5v5L16 14l-5-2.5v-5z M11 6.5l5 2.5 5-2.5 M16 9v5" fill="none" stroke="#8a8a8a" stroke-width=".8"/></svg>') });
+  modelThumb(m).then((url) => { if (url) img.src = url; });
+  return img;
 }

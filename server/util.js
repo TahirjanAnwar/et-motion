@@ -151,12 +151,14 @@ export function hash(value) {
 export const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".mkv", ".mxf", ".avi", ".webm", ".3gp"]);
 export const AUDIO_EXT = new Set([".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".aif", ".aiff", ".wma"]);
 export const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"]);
+export const MODEL_EXT = new Set([".glb", ".gltf", ".obj", ".stl"]);
 
 export function mediaKindOf(file) {
   const ext = path.extname(file).toLowerCase();
   if (VIDEO_EXT.has(ext)) return "video";
   if (AUDIO_EXT.has(ext)) return "audio";
   if (IMAGE_EXT.has(ext)) return "image";
+  if (MODEL_EXT.has(ext)) return "model";
   return null;
 }
 

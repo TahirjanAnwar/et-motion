@@ -30,6 +30,8 @@ import { syncDialog, syncCandidates } from "./syncui.js";
 import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
 import { matteSelected, matteClip, eraseStart, eraseClip, EraseOverlay, skySelected, skyClip, skySource, lightSelected, depthClip, LightOverlay } from "./smartui.js";
 import { Tracker } from "./tracker.js";
+import { use3dProject, on3dReady, O3_DEFAULT, MATERIALS, shapeDefaults } from "./obj3d.js";
+import { Obj3dOverlay } from "./obj3dui.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
@@ -223,6 +225,34 @@ function addTitle(style = "text", at = viewer.t, preset = null) {
   store.change((p) => overwrite(overlayTrack(p, "title"), base), { label: t("addTitle") });
   store.select(id);
   layout.show("ec");
+}
+
+// A 3D clip at the playhead (3D text unless o3 says otherwise).
+function add3d(o3 = {}, at = viewer.t, dur = 5) {
+  const id = newClipId();
+  const o = { ...O3_DEFAULT, ...o3 };
+  if (o.kind === "text" && !o.text) o.text = t("yourTitle");
+  if (o.kind === "model" && o3.mat === undefined) Object.assign(o, { mat: "matte", ...MATERIALS.matte });
+  if (o.kind === "shape" && o3.mat === undefined) Object.assign(o, shapeDefaults(o.shape), o3);
+  store.change((p) => overwrite(overlayTrack(p, "title"), { id, type: "3d", start: store.snapFrame(at), dur, o3: o }), { label: t("add3d") });
+  store.select(id);
+  layout.show("ec");
+}
+
+// Picks 3D model files, adds them to the project, and puts the first one on the timeline (or in clip clipId).
+async function import3dModel(clipId = null) {
+  const r = await browse({ title: t("importModel"), mode: "files", kinds: "model" });
+  if (!r?.files?.length) return;
+  try {
+    await store.save();
+    const { job } = await post(`/api/projects/${store.project.id}/import`, { paths: r.files });
+    jobsBar.track(job, t("importing"));
+    const res = await waitJob(job);
+    const id = res?.media?.[0];
+    if (!id) return;
+    if (clipId && store.findClip(clipId)) store.change(() => { const f = store.findClip(clipId); if (f) f.clip.o3 = { ...(f.clip.o3 || {}), kind: "model", media: id }; }, { label: t("model3d") });
+    else add3d({ kind: "model", media: id });
+  } catch (e) { if (!e.cancelled) toast(e.message, "error"); }
 }
 
 function addLight(preset = "burn_warm_08") {
@@ -458,6 +488,8 @@ const appApi = {
   canPaste: () => !!clipboard.kind,
   selectAll: () => store.select(store.project.tracks.filter((x) => !x.lock).flatMap((x) => x.clips.map((c) => c.id))),
   addTitle: (s) => addTitle(s),
+  add3d: (o3) => add3d(o3),
+  import3d: () => import3dModel(),
   addLight: () => addLight(),
   addCaption: () => captions.add(),
   shortcuts: () => shortcutsDialog(),
@@ -526,6 +558,8 @@ async function main() {
 
   layout = new Layout();
   viewer = new Viewer($("#viewer"), store);
+  use3dProject(() => store.project);
+  on3dReady(() => viewer.requestDraw());
   if (localStorage.getItem("etm-safe")) viewer.el.classList.add("safe");
   timeline = new Timeline($("#timeline"), store, { onSeek: (tm) => viewer.seek(tm), getTime: () => viewer.t });
   jobsBar = new JobsBar($("#jobs"));
@@ -543,13 +577,14 @@ async function main() {
   new EraseOverlay(store, { viewer, layout });
   new LightOverlay(store, { viewer, layout });
   lumetri = new Lumetri($("#lumetri"), store);
-  effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), openLumetri: () => layout.show("color"),
+  effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), add3d: (o3, dur) => add3d(o3, viewer.t, dur), import3d: () => import3dModel(), openLumetri: () => layout.show("color"),
     stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion(),
     removeBg: () => appApi.removeBg(), removeObj: () => appApi.removeObj(), replaceSky: () => appApi.replaceSky(), relight: () => appApi.relight() });
   source = new SourceMonitor($("#source"), store, { getTime: () => viewer.t, seekProgram: (tm) => viewer.seek(tm) });
   source.onOpen = () => layout.show("source");
   bin = new ProjectPanel($("#panel-media"), store, { getTime: () => viewer.t, jobs: jobsBar, onOpenSource: (m) => source.open(m),
-    newItems: [[t("title"), () => addTitle()], [t("light"), () => addLight()], [t("caption"), () => captions.add()]] });
+    newItems: [[t("title"), () => addTitle()], [t("text3d"), () => add3d({ kind: "text" })], [t("shape3d"), () => add3d({ kind: "shape", shape: "heart" })], [t("light"), () => addLight()], [t("caption"), () => captions.add()]],
+    add3d: (o3) => add3d(o3) });
   infoPanel = new InfoPanel($("#panel-info"), store, { getBinSel: () => bin.sel });
   bin.onSelect = () => infoPanel.render();
   // each panel's selection and what the edit keys do with it
@@ -568,12 +603,13 @@ async function main() {
   mixer = new AudioMixer($("#mixer"), store);
   scopes = new Scopes($("#scopes"), { source: () => (viewer.useExact ? viewer.exact : viewer.glCanvas), visible: () => layout.isShown("scopes") && !document.hidden });
   props = new PropertiesPanel($("#properties"), store, { getTime: () => viewer.t });
-  graphics = new GraphicsPanel($("#graphics"), store, { getTime: () => viewer.t, addTitle: (s, at, preset) => addTitle(s, at, preset) });
+  graphics = new GraphicsPanel($("#graphics"), store, { getTime: () => viewer.t, addTitle: (s, at, preset) => addTitle(s, at, preset), add3d: (o3, at, dur) => add3d(o3, at, dur) });
   captions = new CaptionsPanel($("#text-panel"), store, { getTime: () => viewer.t, seek: (tm) => { viewer.pause(); viewer.seek(tm); }, saveFile });
   sound = new SoundPanel($("#sound"), store, { getTime: () => viewer.t });
   new MeterPanel($("#meter"), () => viewer.playing || (source.v && !source.v.paused));
   progScrub = new ScrubBar($("#prog-scrub"), { duration: () => Math.max(1, store.end()), time: () => viewer.t, seek: (tm) => { viewer.pause(); viewer.seek(tm); }, io: () => store.project?.io, marks: () => store.project?.marks, fps: () => store.fps });
   new BarsOverlay(store, { viewer, layout });
+  new Obj3dOverlay(store, { viewer, layout });
   // the Color page
   colorPage = new ColorPage({ store, viewer, layout, cmds });
   // the Sound and VFX pages
@@ -625,7 +661,8 @@ async function main() {
   timeline.onMarkOpen = () => showLeft("markers");
   timeline.onTransition = () => layout.show("ec");
   timeline.onTypeAt = (tm) => addTitle("text", tm);
-  timeline.onTitleDrop = (tp, at) => addTitle(tp.style, at, tp.clip);
+  timeline.onTitleDrop = (tp, at) => (tp.o3 ? add3d(tp.o3, at, tp.dur) : addTitle(tp.style, at, tp.clip));
+  timeline.onModelDrop = (m, at) => add3d({ kind: "model", media: m.id }, at);
   store.on("select", () => {
     if (!store.selected().length && !store.selectedTransition()) return;
     if (layout.ws !== "audio" && layout.ws !== "color" && layout.groupOf("ec")?.active === "mixer") layout.show("ec");

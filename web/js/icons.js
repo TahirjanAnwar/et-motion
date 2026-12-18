@@ -24,6 +24,7 @@ const P = {
   hamb: '<path d="M5 8h14M5 12h14M5 16h14"/>',
   film: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/>',
   audio: '<path d="M4 12h2l2-5 3 11 3-14 2 8h4"/>',
+  cube: '<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 6-5 4 3 3-2 4 3"/>',
   folder: '<path d="M3 7h6l2 2h10v10H3z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',

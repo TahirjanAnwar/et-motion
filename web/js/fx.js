@@ -292,6 +292,9 @@ export function drawTitle(ctx, W, H, clip, t) {
   else drawText(ctx, W, H, clip, t);
 }
 
+// Drawers for more overlay clip types, added by page modules (3D clips: obj3d.js). The server never draws.
+export const OVERLAY_DRAW = {};
+
 // Everything on the overlay track at time t (seconds on the timeline).
 export function drawOverlays(ctx, W, H, clips, t) {
   for (const c of clips) {
@@ -300,6 +303,7 @@ export function drawOverlays(ctx, W, H, clips, t) {
     if (c.type === "light") drawLight(ctx, W, H, c, Math.min(1, lt / c.dur));
     else if (c.type === "title") drawTitle(ctx, W, H, c, lt);
     else if (c.type === "caption") drawCaption(ctx, W, H, c);
+    else if (OVERLAY_DRAW[c.type]) OVERLAY_DRAW[c.type](ctx, W, H, c, lt);
   }
 }
 

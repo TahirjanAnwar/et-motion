@@ -82,7 +82,7 @@ export function browse({ title, mode = "any", kinds = "video,audio,image", start
       h("button", { class: "icon-btn", title: t("up"), disabled: data.parent === null, onclick: () => open(data.parent) }, "⬆"),
       h("span", { class: "fs-cur", dir: "ltr" }, data.path || t("thisComputer")));
     list.replaceChildren(...data.entries.map((e) => {
-      const row = h("div", { class: "fs-item" + (e.dir ? " dir" : ""), dir: "ltr" }, h("span", { class: "ico" }, e.dir ? "📁" : e.kind === "audio" ? "🎵" : e.kind === "image" ? "🖼" : e.kind === "lut" ? "🎨" : "🎬"), h("span", {}, e.name));
+      const row = h("div", { class: "fs-item" + (e.dir ? " dir" : ""), dir: "ltr" }, h("span", { class: "ico" }, e.dir ? "📁" : e.kind === "audio" ? "🎵" : e.kind === "image" ? "🖼" : e.kind === "lut" ? "🎨" : e.kind === "model" ? "🧊" : "🎬"), h("span", {}, e.name));
       row.onclick = () => {
         if (e.dir) return open(e.path);
         if (mode === "folder") return;

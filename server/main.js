@@ -229,7 +229,7 @@ route("POST", "/api/projects/:id/import", async (req, q, { id }) => {
   const paths = [];
   for (const p of b.paths || []) {
     try {
-      if (fs.statSync(p).isDirectory()) paths.push(...listMediaFiles(p, ["video", "audio", "image"]));
+      if (fs.statSync(p).isDirectory()) paths.push(...listMediaFiles(p, ["video", "audio", "image", "model"]));
       else paths.push(p);
     } catch { /* skip */ }
   }
@@ -256,6 +256,17 @@ route("GET", "/api/media/:pid/:mid", (req, q, { pid, mid }, res) => {
   const m = p.media[mid];
   if (!m) throw new HttpError(404, "No such media");
   sendFile(req, res, m.path, { cache: "max-age=3600" });
+});
+
+// Files next to a 3D model (.bin parts, textures, .mtl), only inside the model's own folder.
+route("GET", "/api/media/:pid/:mid/rel", (req, q, { pid, mid }, res) => {
+  const p = projects.load(pid);
+  const m = p.media[mid];
+  if (!m || m.kind !== "model") throw new HttpError(404, "No such model");
+  const dir = path.dirname(m.path);
+  const f = path.resolve(dir, String(q.get("path") || "").replace(/^[/\\]+/, ""));
+  if (!f.toLowerCase().startsWith(dir.toLowerCase() + path.sep) || !fs.existsSync(f) || !fs.statSync(f).isFile()) throw new HttpError(404, "Not found");
+  sendFile(req, res, f, { cache: "max-age=3600" });
 });
 
 route("GET", "/api/lut", (req, q, params, res) => {

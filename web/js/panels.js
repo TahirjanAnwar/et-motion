@@ -1,4 +1,6 @@
 // Jobs bar, projects, export/preview rendering, phone and update dialogs.
+import { canvasPng } from "./png.js";
+import { prepare3d } from "./obj3d.js";
 import { h, modal, toast, browse, confirmBox, promptBox } from "./dialogs.js";
 import { get, post, api, waitJob } from "./api.js";
 import { t } from "./i18n.js";
@@ -37,18 +39,20 @@ export async function uploadOverlays(store, res, onProgress, isCancelled, range 
   const prep = await post(`/api/projects/${p.id}/render/prepare`, { res, range });
   if (prep.missing.length) {
     await loadFonts();
+    await prepare3d(p);
     const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(prep.W, prep.H) : Object.assign(document.createElement("canvas"), { width: prep.W, height: prep.H });
     const ctx = canvas.getContext("2d");
     const ov = overlayClips(p);
-    const toBlob = () => (canvas.convertToBlob ? canvas.convertToBlob({ type: "image/png" }) : new Promise((r) => canvas.toBlob(r, "image/png")));
     const queue = [];
     let done = 0;
     for (const f of prep.missing) {
       if (isCancelled?.()) throw Object.assign(new Error("Cancelled"), { cancelled: true });
       ctx.clearRect(0, 0, prep.W, prep.H);
       drawOverlays(ctx, prep.W, prep.H, ov, f / prep.fps);
-      const blob = await toBlob();
-      const up = fetch(`/api/projects/${p.id}/render/ov/${prep.key}/${f}`, { method: "PUT", body: blob }).then((r) => { if (!r.ok) throw new Error("Upload failed"); done++; onProgress?.(done / prep.missing.length); });
+      // the picture is taken now; packing and sending it go on while the next frame is drawn
+      const up = canvasPng(canvas, ctx)
+        .then((blob) => fetch(`/api/projects/${p.id}/render/ov/${prep.key}/${f}`, { method: "PUT", body: blob }))
+        .then((r) => { if (!r.ok) throw new Error("Upload failed"); done++; onProgress?.(done / prep.missing.length); });
       queue.push(up);
       if (queue.length >= 4) await queue.shift();
     }
@@ -83,7 +87,7 @@ async function uploadVfx(p, W, H) {
   const ctx = canvas.getContext("2d");
   for (const k of missing) {
     if (!drawVfxImage(ctx, want.get(k), W, H, (id) => pics.get(id))) continue;
-    const blob = canvas.convertToBlob ? await canvas.convertToBlob({ type: "image/png" }) : await new Promise((r) => canvas.toBlob(r, "image/png"));
+    const blob = await canvasPng(canvas, ctx);
     const r = await fetch(`/api/projects/${p.id}/render/vfx/${k}`, { method: "PUT", body: blob });
     if (!r.ok) throw new Error("Upload failed");
   }
