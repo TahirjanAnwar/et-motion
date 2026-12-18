@@ -769,7 +769,9 @@ export class Timeline {
     if (y >= this.bottom) return { mix: true, x, y };
     if (y < RULER) {
       const p = this.store.project;
-      const mark = x >= HEAD ? (p?.marks || []).find((m) => Math.abs(this.x(m.t) - x) < 6 && y > 10) : null;
+      // a marker's flag sits at the top of the ruler (a marker with a length: its bar too)
+      const onMark = (m) => y <= 18 && (Math.abs(this.x(m.t) - x) < 7 || (m.dur > 0 && x >= this.x(m.t) && x <= this.x(m.t + m.dur)));
+      const mark = x >= HEAD ? (p?.marks || []).find(onMark) || null : null;
       return { ruler: true, x, y, t: tm, mark };
     }
     const r = this.rowAt(y);
@@ -994,7 +996,7 @@ export class Timeline {
     if (!this.drag) {
       this.setHeadHover(this.headBtnAt(h));
       let cur = TOOL_CURSOR[this.tool] || "default";
-      if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : h?.clip ? "grab" : h?.ruler ? "col-resize" : "default";
+      if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : h?.clip || h?.mark ? "grab" : h?.ruler ? "col-resize" : "default";
       if (["ripple", "roll", "rate"].includes(this.tool) && !h?.edge) cur = "default";
       this.canvas.style.cursor = cur;
       if (this.tool === "razor" && h?.clip) { this.razorX = this.x(this.snapT(h.t)); this.invalidate(); } else if (this.razorX !== undefined) { this.razorX = undefined; this.invalidate(); }
