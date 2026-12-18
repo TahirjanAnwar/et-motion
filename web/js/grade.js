@@ -23,20 +23,58 @@ export const GRADE_DEFAULT = {
 };
 
 // ---------- Color page: primaries, nodes, qualifiers and windows ----------
-// Primaries of a node: four wheels (a point {x, y} in the circle and a master l, -100..100) and the
-// sliders below them.
-export const PRI_DEFAULT = { lift: null, gamma: null, gain: null, offset: null, con: 0, piv: 43.5, sat: 100, hue: 0, temp: 0, tint: 0 };
-export const PRI_RANGES = { con: [-100, 100, 1], piv: [0, 100, 0.5], sat: [0, 200, 1], hue: [-180, 180, 1], temp: [-100, 100, 1], tint: [-100, 100, 1] };
+// Primaries of a node: four wheels (a point {x, y} in the circle, a master l -100..100 that moves the
+// red, green and blue together, and yl -100..100 that moves only the luminance: the Y bar) and the
+// sliders. Bars show the same numbers per channel. Log wheels (logS, logM, logH) push the shadows,
+// midtones and highlights split at lowR / highR. Lum Mix scales the Y-only parts (100 = all of them).
+export const PRI_DEFAULT = {
+  lift: null, gamma: null, gain: null, offset: null, con: 0, piv: 43.5, sat: 100, hue: 0, temp: 0, tint: 0,
+  boost: 0, sh: 0, hl: 0, lmix: 100, logS: null, logM: null, logH: null, lowR: 33, highR: 55,
+};
+export const PRI_RANGES = {
+  con: [-100, 100, 1], piv: [0, 100, 0.5], sat: [0, 200, 1], hue: [-180, 180, 1], temp: [-100, 100, 1], tint: [-100, 100, 1],
+  boost: [-100, 100, 1], sh: [-100, 100, 1], hl: [-100, 100, 1], lmix: [0, 100, 1], lowR: [0, 100, 1], highR: [0, 100, 1],
+};
 export const PRI_WHEELS = ["lift", "gamma", "gain", "offset"];
+export const LOG_WHEELS = ["logS", "logM", "logH", "offset"];
 const wl = (w) => (w?.l || 0) / 100;
+const wy = (w) => (w?.yl || 0) / 100;
+// How each wheel turns into numbers per channel: base + colour * kC + master * kM (gamma is the power's
+// base: the power used is 1 / value). The Bars show these values.
+export const BAR_K = { lift: [0, 0.25, 0.4], gamma: [1, 0.5, 0.6], gain: [1, 0.5, 1], offset: [0, 0.2, 0.25] };
+export function wheelValues(kind, w) {
+  const [b, kc, km] = BAR_K[kind], c = wheelRgb(w), m = wl(w);
+  return c.map((v) => b + v * kc + m * km);
+}
+// The other way: three channel values back into a wheel {x, y, l} (keeps yl). The colour part is
+// clamped to the wheel's edge.
+export function wheelFromValues(kind, vals, w0) {
+  const [b, kc, km] = BAR_K[kind];
+  const d = vals.map((v) => v - b), mean = (d[0] + d[1] + d[2]) / 3;
+  const v = d.map((x) => (x - mean) / kc);
+  let x = 1.5 * v[0] / 1, y = (1.5 * (v[1] - v[2])) / Math.sqrt(3);
+  const amt = Math.hypot(x, y); if (amt > 1) { x /= amt; y /= amt; }
+  const r3 = (q) => Math.round(q * 1000) / 1000;
+  return { ...(w0 || {}), x: r3(x), y: r3(y), l: Math.round(Math.max(-100, Math.min(100, (mean / km) * 100)) * 10) / 10 };
+}
+const ss = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 function priFunction(p0) {
   const p = { ...PRI_DEFAULT, ...(p0 || {}) };
-  const L = wheelRgb(p.lift), Gm = wheelRgb(p.gamma), G = wheelRgb(p.gain), O = wheelRgb(p.offset);
-  const lift = L.map((v) => v * 0.25 + wl(p.lift) * 0.4), gain = G.map((v) => 1 + v * 0.5 + wl(p.gain));
-  const gam = Gm.map((v) => 1 / Math.max(0.1, 1 + v * 0.5 + wl(p.gamma) * 0.6)), off = O.map((v) => v * 0.2 + wl(p.offset) * 0.25);
+  const lift = wheelValues("lift", p.lift), gain = wheelValues("gain", p.gain);
+  const gam = wheelValues("gamma", p.gamma).map((v) => 1 / Math.max(0.1, v)), off = wheelValues("offset", p.offset);
   const k = Math.max(0, 1 + p.con / 100), piv = p.piv / 100, sat = Math.max(0, p.sat / 100);
   const tg = [1 + 0.003 * p.temp, 1 - 0.003 * p.tint, 1 - 0.003 * p.temp];
-  const busy = lift.some(Boolean) || gain.some((v) => v !== 1) || gam.some((v) => v !== 1) || off.some(Boolean) || k !== 1 || sat !== 1 || p.hue || tg.some((v) => v !== 1);
+  // the Y-only parts (Bars' Y), scaled by Lum Mix
+  const lm = Math.max(0, Math.min(100, p.lmix)) / 100;
+  const yL = wy(p.lift) * 0.4, yG = 1 + wy(p.gain), yGm = 1 / Math.max(0.1, 1 + wy(p.gamma) * 0.6), yO = wy(p.offset) * 0.25;
+  const yBusy = lm > 0 && (yL || yG !== 1 || yGm !== 1 || yO);
+  const shA = (p.sh / 100) * 0.25, hlA = (p.hl / 100) * 0.25, boost = p.boost / 100;
+  // log wheels: pushes in the shadows, midtones and highlights
+  const lw = [p.logS, p.logM, p.logH].map((w) => wheelRgb(w).map((v) => v * 0.2 + wl(w) * 0.2));
+  const logBusy = lw.some((a) => a.some(Boolean));
+  let lo = Math.max(0, Math.min(1, p.lowR / 100)), hi = Math.max(0, Math.min(1, p.highR / 100)); if (hi < lo + 0.02) hi = Math.min(1, lo + 0.02);
+  const busy = lift.some(Boolean) || gain.some((v) => v !== 1) || gam.some((v) => v !== 1) || off.some(Boolean) || k !== 1 || sat !== 1 || p.hue || tg.some((v) => v !== 1)
+    || yBusy || shA || hlA || boost || logBusy;
   if (!busy) return null;
   return (c) => {
     let o = c.map((x, i) => {
@@ -45,33 +83,125 @@ function priFunction(p0) {
       v = piv + (v * tg[i] - piv) * k;
       return v;
     });
+    if (yBusy) {
+      const Y = luma(...c);
+      let yt = yG * (Y + yL * (1 - Y));
+      yt = Math.pow(Math.max(0, yt), yGm) + yO;
+      const dY = (yt - Y) * lm;
+      o = o.map((v) => v + dY);
+    }
+    if (shA || hlA) o = o.map((v0) => { const v = clamp01(v0), wH = clamp01((v - 0.5) * 2), wL = clamp01((0.5 - v) * 2); return v0 + hlA * wH * wH + shA * wL * wL; });
+    if (logBusy) {
+      const Y = clamp01(luma(...o)), d = 0.12;
+      const wS = 1 - ss(lo - d, lo + d, Y), wH = ss(hi - d, hi + d, Y), wM = Math.max(0, 1 - wS - wH);
+      o = o.map((v, i) => v + lw[0][i] * wS + lw[1][i] * wM + lw[2][i] * wH);
+    }
     if (p.hue) { const q = rgbHsl(o.map(clamp01)); q[0] += p.hue / 360; o = hslRgb(q); }
     if (sat !== 1) o = satMix(o, sat);
+    if (boost) { const cc = o.map(clamp01), s0 = Math.max(...cc) - Math.min(...cc); o = satMix(o, Math.max(0, 1 + boost * (1 - s0) * (boost > 0 ? 1.2 : 1))); }
     return o.map(clamp01);
   };
 }
 
-// A node of the Color page: {id, on, label, g (a grade: pri, curve, hc ...), q (qualifier, like the
-// HSL secondary's range: only the colours inside are changed), win (window)}.
-export const QUAL_DEFAULT = { hue: 25, hueW: 30, hueSoft: 30, satLo: 10, satHi: 100, lumLo: 0, lumHi: 100, soft: 20, invert: false, show: false };
-export const WIN_DEFAULT = { shape: "ellipse", cx: 0.5, cy: 0.5, w: 0.5, h: 0.5, rot: 0, soft: 15, inv: false };
-function nodeFunction(n, getLut) {
-  const f = pixelFunction(n.g || {}, getLut);
-  const q = n.q ? { ...QUAL_DEFAULT, ...n.q } : null;
-  if (!q) return f;
+// RGB Mixer: each output channel is a mix of the three inputs (the rows), or one grey from the
+// mono row; keep = the luminance stays as it was.
+export const MIXER_DEFAULT = { r: [1, 0, 0], g: [0, 1, 0], b: [0, 0, 1], mono: false, m: [0.3, 0.59, 0.11], keep: true };
+function mixerFunction(m0) {
+  if (!m0) return null;
+  const m = { ...MIXER_DEFAULT, ...m0 };
+  const ident = [m.r, m.g, m.b].every((row, i) => row.every((v, j) => Math.abs(v - (i === j ? 1 : 0)) < 1e-4));
+  if (ident && !m.mono) return null;
   return (c) => {
-    const m = hslKey(q, c);
+    let o = m.mono ? (() => { const y = m.m[0] * c[0] + m.m[1] * c[1] + m.m[2] * c[2]; return [y, y, y]; })()
+      : [m.r, m.g, m.b].map((row) => row[0] * c[0] + row[1] * c[1] + row[2] * c[2]);
+    if (m.keep) { const d = luma(...c) - luma(...o); o = o.map((v) => v + d); }
+    return o.map(clamp01);
+  };
+}
+
+// Color Warper: a grid of points on the hue / saturation circle (12 hues x 4 rings). warp["i,j"] =
+// [hue move in degrees, saturation move]; the colours between the points move with them, grey stays.
+export const WARP_HUES = 12, WARP_RINGS = 4;
+function warpFunction(w) {
+  if (!w || !Object.values(w).some((v) => v && (v[0] || v[1]))) return null;
+  const D = (i, j) => (j < 0 ? [0, 0] : w[`${((i % WARP_HUES) + WARP_HUES) % WARP_HUES},${j}`] || [0, 0]);
+  return (c) => {
+    const [hh, s, l] = rgbHsl(c);
+    if (s < 1e-4) return c;
+    const fh = (((hh % 1) + 1) % 1) * WARP_HUES, i0 = Math.floor(fh), th = fh - i0;
+    const fs = clamp01(s) * WARP_RINGS;
+    let j0, tj;
+    if (fs <= 1) { j0 = -1; tj = fs; } else { j0 = Math.min(WARP_RINGS - 2, Math.floor(fs) - 1); tj = clamp01(fs - 1 - j0); }
+    const a = D(i0, j0), b = D(i0 + 1, j0), cc = D(i0, j0 + 1), d = D(i0 + 1, j0 + 1);
+    const dh = mix(mix(a[0], b[0], th), mix(cc[0], d[0], th), tj), ds = mix(mix(a[1], b[1], th), mix(cc[1], d[1], th), tj);
+    if (!dh && !ds) return c;
+    return hslRgb([hh + dh / 360, clamp01(s + ds), l]).map(clamp01);
+  };
+}
+
+// A node of the Color page: {id, on, label, kind (serial / parallel / layer), gain (key output gain,
+// 0..100), g (a grade: pri, mixer, warp, curve, hc ...), q (qualifier: only the colours inside are
+// changed), win (window)}. A parallel or layer node joins the node before it: parallel nodes add their
+// changes, layer nodes go on top of the ones below (where their key is).
+export const QUAL_DEFAULT = {
+  mode: "hsl", hue: 25, hueW: 30, hueSoft: 30, satLo: 10, satHi: 100, lumLo: 0, lumHi: 100, soft: 20, invert: false, show: false, hl: false,
+  rLo: 0, rHi: 100, gLo: 0, gHi: 100, bLo: 0, bHi: 100, cb: 0, cw: 0,
+};
+export const WIN_DEFAULT = { shape: "ellipse", cx: 0.5, cy: 0.5, w: 0.5, h: 0.5, rot: 0, soft: 15, inv: false, pts: null };
+// How much a colour is inside a qualifier (0..1): HSL, RGB or luma ranges, then clean black / white.
+export function qualKey(q0, c) {
+  const q = { ...QUAL_DEFAULT, ...q0 };
+  const w = (q.soft / 100) * 0.3;
+  let m;
+  if (q.mode === "rgb") m = band(c[0], q.rLo / 100, q.rHi / 100, w) * band(c[1], q.gLo / 100, q.gHi / 100, w) * band(c[2], q.bLo / 100, q.bHi / 100, w);
+  else if (q.mode === "luma") m = band(luma(...c), q.lumLo / 100, q.lumHi / 100, w);
+  else m = hslKey({ ...q, invert: false }, c);
+  if (q.cb > 0) m = clamp01((m - q.cb / 100) / Math.max(1e-3, 1 - q.cb / 100));
+  if (q.cw > 0) m = clamp01(m / Math.max(1e-3, 1 - q.cw / 100));
+  return q.invert ? 1 - m : m;
+}
+function nodeParts(n, getLut) {
+  return { f: pixelFunction(n.g || {}, getLut), q: n.q ? { ...QUAL_DEFAULT, ...n.q } : null, gain: n.gain === undefined ? 1 : clamp01(n.gain / 100) };
+}
+// The highlight view: the colours of the key as they are, the rest grey.
+const greyOut = (c, m) => { const y = 0.3 + luma(...c) * 0.3; return c.map((v) => clamp01(mix(y, v, m))); };
+function nodeFunction(n, getLut) {
+  const { f, q, gain } = nodeParts(n, getLut);
+  if (!q) return f && gain < 1 ? (c) => { const o = f(c); return c.map((v, i) => mix(v, o[i], gain)); } : gain > 0 ? f : null;
+  if (!f && !q.show && !q.hl) return null;
+  return (c) => {
+    const m = qualKey(q, c);
     if (q.show) return [m, m, m];
-    if (!f || m <= 0) return c;
-    const o = f(c);
-    return c.map((v, i) => clamp01(mix(v, o[i], m)));
+    const o = f && m > 0 && gain > 0 ? f(c) : c;
+    const out = c.map((v, i) => clamp01(mix(v, o[i], m * gain)));
+    return q.hl ? greyOut(out, m) : out;
+  };
+}
+// Parallel or layer nodes together (no windows): one function.
+function groupFunction(gr, getLut) {
+  const shower = gr.nodes.find((n) => n.q?.show || n.q?.hl);
+  if (shower) return nodeFunction(shower, getLut);
+  const live = gr.nodes.map((n) => nodeParts(n, getLut)).filter((p) => p.f && p.gain > 0);
+  if (!live.length) return null;
+  const amt = (p, c) => (p.q ? qualKey(p.q, c) : 1) * p.gain;
+  if (gr.kind === "layer") {
+    return (c) => {
+      let o = c;
+      for (const p of live) { const m = amt(p, c); if (m > 0) { const g = p.f(c); o = o.map((v, i) => mix(v, g[i], m)); } }
+      return o.map(clamp01);
+    };
+  }
+  return (c) => {
+    const o = c.slice();
+    for (const p of live) { const m = amt(p, c); if (m > 0) { const g = p.f(c); for (let i = 0; i < 3; i++) o[i] += (g[i] - c[i]) * m; } }
+    return o.map(clamp01);
   };
 }
 export const nodeOn = (n) => n && n.on !== false;
 
 // How much of a window covers point (u, v) of the frame (0..1, y down), for a frame of aspect W/H.
 // The preview's shader (fxgl.js) uses the same maths.
-export const WIN_SHAPES = { ellipse: 1, rect: 2, grad: 3 };
+export const WIN_SHAPES = { ellipse: 1, rect: 2, grad: 3, poly: 4 };
 export function windowAt(w0, u, v, aspect) {
   const w = { ...WIN_DEFAULT, ...w0 };
   const a = (w.rot * Math.PI) / 180, cs = Math.cos(-a), sn = Math.sin(-a);
@@ -79,7 +209,21 @@ export function windowAt(w0, u, v, aspect) {
   const x = cs * x0 - sn * y0, y = sn * x0 + cs * y0;
   const s = Math.max(0.002, w.soft / 100);
   let t;
-  if (w.shape === "grad") t = clamp01((y + s) / (2 * s));
+  if (w.shape === "poly") {
+    // a polygon of points (parts of the frame): soft across its edges
+    const pts = w.pts || [];
+    if (pts.length < 3) return w.inv ? 1 : 0;
+    const px = u * aspect, py = v;
+    let inside = false, dm = 1e9;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i][0] * aspect, yi = pts[i][1], xj = pts[j][0] * aspect, yj = pts[j][1];
+      if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+      const dx = xj - xi, dy = yj - yi, tt = clamp01(((px - xi) * dx + (py - yi) * dy) / Math.max(1e-9, dx * dx + dy * dy));
+      dm = Math.min(dm, Math.hypot(px - xi - tt * dx, py - yi - tt * dy));
+    }
+    const S = Math.max(0.002, (w.soft / 100) * 0.15);
+    t = clamp01(((inside ? -dm : dm) + S) / (2 * S));
+  } else if (w.shape === "grad") t = clamp01((y + s) / (2 * s));
   else {
     const ax = Math.max(1e-4, (w.w * aspect) / 2), by = Math.max(1e-4, w.h / 2);
     const d = w.shape === "rect" ? Math.max(Math.abs(x) / ax, Math.abs(y) / by) : Math.hypot(x / ax, y / by);
@@ -161,7 +305,7 @@ const lookup = (t, v) => (t ? t[Math.round(clamp01(v) * 1023)] : v);
 // ---------- hue / saturation curves ----------
 // Hue vs Sat, Hue vs Hue, Hue vs Luma and Luma vs Sat are flat at 0.5 when nothing changes (the hue
 // ones wrap around: red at both ends). Sat vs Sat is a normal curve (the diagonal).
-export const HUE_CURVES = ["hs", "hh", "hl", "ls", "ss"];
+export const HUE_CURVES = ["hs", "hh", "hl", "ls", "ss", "sl"];
 export const HUE_CURVE_FLAT = [[0, 0.5], [1, 0.5]];
 export function smoothTable(pts, periodic) {
   if (!pts || !pts.length) return null;
@@ -242,9 +386,12 @@ export function wheelRgb(w) {
 // getLut(path) returns a parsed .cube ({size, data}) or null when it is not loaded (yet).
 export function pixelFunction(g0, getLut = () => null) {
   if (g0?.node) return nodeFunction(g0.node, getLut);
+  if (g0?.group) return groupFunction(g0.group, getLut);
   const g = { ...GRADE_DEFAULT, ...(g0 || {}) };
   const steps = [];
   if (g.pri && on(g, "pri")) { const f = priFunction(g.pri); if (f) steps.push(f); }
+  if (g.mixer) { const f = mixerFunction(g.mixer); if (f) steps.push(f); }
+  if (g.warp) { const f = warpFunction(g.warp); if (f) steps.push(f); }
   if (on(g, "basic")) {
     const inLut = g.inLut ? getLut(g.inLut) : null;
     if (inLut) steps.push((c) => sampleCube(inLut, c));
@@ -285,8 +432,8 @@ export function pixelFunction(g0, getLut = () => null) {
     if (tm || tr || tg || tb) steps.push((c) => [lookup(tr, lookup(tm, c[0])), lookup(tg, lookup(tm, c[1])), lookup(tb, lookup(tm, c[2]))]);
   }
   if (on(g, "curves") && g.hc) {
-    const ths = hueTable(g.hc.hs), thh = hueTable(g.hc.hh), thl = hueTable(g.hc.hl), tls = smoothTable(g.hc.ls, false), tss = curveTable(g.hc.ss);
-    if (ths || thh || thl || tls || tss) {
+    const ths = hueTable(g.hc.hs), thh = hueTable(g.hc.hh), thl = hueTable(g.hc.hl), tls = smoothTable(g.hc.ls, false), tss = curveTable(g.hc.ss), tsl = smoothTable(g.hc.sl, false);
+    if (ths || thh || thl || tls || tss || tsl) {
       steps.push((c) => {
         let [hh, s, l] = rgbHsl(c);
         const hi = Math.round((((hh % 1) + 1) % 1) * 1023), y = luma(...c);
@@ -294,6 +441,7 @@ export function pixelFunction(g0, getLut = () => null) {
         if (tls) s *= tls[Math.round(clamp01(y) * 1023)] * 2;
         if (tss) s = tss[Math.round(clamp01(s) * 1023)];
         if (thl) l += (thl[hi] - 0.5) * 0.8 * Math.min(1, s * 1.5);
+        if (tsl) l += (tsl[Math.round(clamp01(s) * 1023)] - 0.5) * 0.8;
         if (thh) hh += thh[hi] - 0.5;
         return hslRgb([hh, clamp01(s), clamp01(l)]).map(clamp01);
       });
@@ -344,13 +492,27 @@ export function isNeutral(g0) {
   return !pixelFunction(g, () => ({ size: 2, data: new Float32Array(24) })) && !s.sharpen && !s.vig;
 }
 
-// The grades that apply to a clip, clip first: [clip grade, the clip's colour effects, project look]
-// (neutral ones left out). fx: the clip's colour effects (effects.js colorFx).
-// nodes: the clip's Color page nodes (they come after its Color panel grade, before its colour effects).
-export function gradeStack(look, clipGrade, fx = [], nodes = null) {
+// The grades that apply to a clip, clip first: [clip grade, clip nodes, the clip's colour effects,
+// timeline nodes, project look] (neutral ones left out). fx: the clip's colour effects (effects.js colorFx).
+// nodes: the clip's Color page nodes; tnodes: the timeline's nodes (they go on every clip).
+export function gradeStack(look, clipGrade, fx = [], nodes = null, tnodes = null) {
   const fxc = fx.length ? { fxc: fx.map((e) => ({ type: e.type, p: e.p })) } : null;
-  const ns = (nodes || []).filter(nodeOn).map((n) => ({ node: { g: n.g || null, q: n.q || null }, win: n.win || null }));
-  return [clipGrade, ...ns, fxc, look].filter((g) => g && (g.node ? !isNeutralNode(g.node) : !isNeutral(g)));
+  return [clipGrade, ...nodeEntries(nodes), fxc, ...nodeEntries(tnodes), look].filter((g) => g && (g.node ? !isNeutralNode(g.node) : g.group ? !!groupFunction(g.group, () => ({ size: 2, data: new Float32Array(24) })) : !isNeutral(g)));
+}
+const nodeData = (n) => ({ g: n.g || null, q: n.q || null, ...(n.gain !== undefined && n.gain !== 100 ? { gain: n.gain } : {}) });
+// Nodes in order: serial ones one by one; a node with parallel / layer nodes after it makes a group
+// (when one of them has a window, they are taken one by one like serial nodes).
+function nodeEntries(nodes) {
+  const all = nodes || [], out = [];
+  for (let i = 0; i < all.length; i++) {
+    const grp = [all[i]];
+    while (i + 1 < all.length && (all[i + 1].kind === "parallel" || all[i + 1].kind === "layer")) grp.push(all[++i]);
+    const kind = grp[1]?.kind, live = grp.filter(nodeOn);
+    if (!live.length) continue;
+    if (kind && live.length > 1 && !live.some((x) => x.win)) out.push({ group: { kind, nodes: live.map(nodeData) } });
+    else for (const x of live) out.push({ node: nodeData(x), win: x.win || null });
+  }
+  return out;
 }
 function isNeutralNode(n) { return !nodeFunction(n, () => ({ size: 2, data: new Float32Array(24) })); }
 
@@ -370,8 +532,8 @@ export function colorStages(stack) {
 export function stackLuts(stack) {
   const out = new Set();
   for (const g0 of stack) {
-    const g = g0.node ? g0.node.g || {} : g0;
-    if (g.lut && on(g, "creative")) out.add(g.lut); if (g.inLut && on(g, "basic")) out.add(g.inLut);
+    const gs = g0.node ? [g0.node.g || {}] : g0.group ? g0.group.nodes.map((n) => n.g || {}) : [g0];
+    for (const g of gs) { if (g.lut && on(g, "creative")) out.add(g.lut); if (g.inLut && on(g, "basic")) out.add(g.inLut); }
   }
   return [...out];
 }
@@ -379,7 +541,7 @@ export function stackLuts(stack) {
 // For a stack: sharpen adds up, the top-most vignette wins (the project look's before the clip's).
 export function spatial(stack) {
   let sharpen = 0, vig = null;
-  for (const g of stack) { if (g.node) continue; const s = spatialOf({ ...GRADE_DEFAULT, ...g }); sharpen += s.sharpen; if (s.vig) vig = s.vig; }
+  for (const g of stack) { if (g.node || g.group) continue; const s = spatialOf({ ...GRADE_DEFAULT, ...g }); sharpen += s.sharpen; if (s.vig) vig = s.vig; }
   return { sharpen: Math.min(200, sharpen), vig };
 }
 

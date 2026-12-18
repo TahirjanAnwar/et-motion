@@ -1,22 +1,29 @@
-// The Color page: a strip of the clips, serial nodes for each clip, the tools of the node in use
-// (Primaries, Curves, Qualifier, Window), a gallery of stills to compare and copy grades, and the scopes.
-// A clip's nodes live in clip.cnodes and come after its Color panel grade (grade.js gradeStack); the
-// preview and the export use the same maths (grade.js windowAt, fxgl.js window pass, render.js masks).
-import { h, contextMenu, promptBox, toast } from "./dialogs.js";
+// The Color page: a strip of the clips, nodes for each clip and for the whole timeline (serial, parallel,
+// layer and outside nodes), the tools of the node in use (Primaries wheels / bars / log, RGB Mixer, Curves,
+// Warper, Qualifier HSL / RGB / Luma, Window incl. polygon, Key, LUTs), a gallery of stills and the scopes.
+// Nodes live in clip.cnodes and project.tnodes (grade.js gradeStack); the preview and the export use the
+// same maths (grade.js windowAt, fxgl.js window pass, render.js masks).
+import { h, contextMenu, promptBox, toast, browse } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
 import { Lumetri } from "./lumetri.js";
-import { PRI_DEFAULT, PRI_RANGES, QUAL_DEFAULT, WIN_DEFAULT, nodeOn, HSL_RANGES } from "./grade.js";
+import { PRI_DEFAULT, PRI_RANGES, PRI_WHEELS, LOG_WHEELS, BAR_K, wheelValues, wheelFromValues, MIXER_DEFAULT, WARP_HUES, WARP_RINGS,
+  LOOK_IDS, QUAL_DEFAULT, WIN_DEFAULT, nodeOn, HSL_RANGES } from "./grade.js";
 import { isVideoKind } from "./edit.js";
 import { nearest, fmtTC } from "./timeline.js";
 import { clipboard } from "./editcmds.js";
-import { rgbHsl } from "./effects.js";
+import { rgbHsl, hslRgb } from "./effects.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const s = (tag, attrs = {}) => { const el = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
 const newNodeId = () => "n" + Math.random().toString(36).slice(2, 8);
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
-const TABS = ["pri", "curves", "qual", "win"];
+const TABS = ["pri", "mixer", "curves", "warp", "qual", "win", "key", "lut"];
+const PRI_MODES = ["wheels", "bars", "log"];
+const blankNode = (id = newNodeId()) => ({ id, on: true, label: "", g: {} });
+// A parallel or layer node joins the node before it.
+const isFollower = (n) => n?.kind === "parallel" || n?.kind === "layer";
+const QR = { rLo: [0, 100, 1], rHi: [0, 100, 1], gLo: [0, 100, 1], gHi: [0, 100, 1], bLo: [0, 100, 1], bHi: [0, 100, 1], cb: [0, 100, 1], cw: [0, 100, 1] };
 
 export class ColorPage {
   // a: {store, viewer, layout, cmds, scopes}
@@ -28,6 +35,9 @@ export class ColorPage {
     this.wipe = null;                    // {id, x}: a still beside the picture
     this.picking = false;                // the qualifier's picker waits for a click on the monitor
     this.tab = TABS.includes(localStorage.getItem("etm-ctab")) ? localStorage.getItem("etm-ctab") : "pri";
+    this.priMode = PRI_MODES.includes(localStorage.getItem("etm-primode")) ? localStorage.getItem("etm-primode") : "wheels";
+    this.scope = "clip";                 // the nodes being edited: the clip's or the timeline's ("tl")
+    this.polyAdd = false;                // a click on the monitor adds a point to the polygon window
     this.editing = false;
     this.props = new Props(this.store, this);
     // the Lumetri curve editors, working on the node in use
@@ -38,7 +48,8 @@ export class ColorPage {
       render: () => this.renderTools(),
       get editing() { return false; }, set editing(v) { },
     };
-    this.priEd = { ...this.ed, setter: (k) => (pp, v) => this.setPri(pp, k, v), render: () => this.renderTools() };
+    // the wheels keep the other parts of a wheel (its Y-only lift, yl)
+    this.priEd = { ...this.ed, setter: (k) => (pp, v) => { const old = this.nodeIn(pp, true)?.g?.pri?.[k]; this.setPri(pp, k, v && old ? { ...old, ...v } : v); }, render: () => this.renderTools() };
     this.el = { strip: document.getElementById("cstrip"), nodes: document.getElementById("cnodes"), tools: document.getElementById("ctools"), gallery: document.getElementById("gallery") };
     this.svg = s("svg", { class: "trk-ov cp-ov" });
     this.viewer.wrap.append(this.svg);
@@ -95,56 +106,93 @@ export class ColorPage {
   }
 
   // ---------- nodes ----------
-  nodesOf(clip) { return clip?.cnodes || []; }
+  // The nodes being edited: the clip's (clip.cnodes) or the timeline's (project.tnodes, on every clip).
+  canEdit() { return this.scope === "tl" ? !!this.store.project : !!this.cur(); }
+  nodesOf(clip = this.cur()?.clip) { return (this.scope === "tl" ? this.store.project?.tnodes : clip?.cnodes) || []; }
   node(clip = this.cur()?.clip) {
     const ns = this.nodesOf(clip);
     return ns.find((n) => n.id === this.nodeSel) || ns[0] || null;
   }
-  // The node in use inside a store.change (made when the clip has none yet and `make`).
+  // Where the nodes live (inside a store.change): {obj, key}.
+  holder() {
+    if (this.scope === "tl") return this.store.project ? { obj: this.store.project, key: "tnodes" } : null;
+    const c = this.cur(), f = c && this.store.findClip(c.clip.id);
+    return f ? { obj: f.clip, key: "cnodes" } : null;
+  }
+  // The node in use inside a store.change (made when there is none yet and `make`).
   nodeIn(pp, make = false) {
-    const c = this.cur(); if (!c) return null;
-    const f = this.store.findClip(c.clip.id); if (!f) return null;
-    if (!f.clip.cnodes?.length) {
+    const hd = this.holder(); if (!hd) return null;
+    if (!hd.obj[hd.key]?.length) {
       if (!make) return null;
-      f.clip.cnodes = [{ id: newNodeId(), on: true, label: "", g: {} }];
-      this.nodeSel = f.clip.cnodes[0].id;
+      hd.obj[hd.key] = [blankNode()];
+      this.nodeSel = hd.obj[hd.key][0].id;
     }
-    return f.clip.cnodes.find((n) => n.id === this.nodeSel) || f.clip.cnodes[0];
+    const ns = hd.obj[hd.key];
+    return ns.find((n) => n.id === this.nodeSel) || ns[0];
   }
   setPri(pp, k, v) { const n = this.nodeIn(pp, true); if (n) n.g = { ...(n.g || {}), pri: { ...PRI_DEFAULT, ...(n.g?.pri || {}), [k]: v } }; }
+  setG(pp, k, v) { const n = this.nodeIn(pp, true); if (!n) return; n.g = { ...(n.g || {}) }; if (v === null || v === undefined) delete n.g[k]; else n.g[k] = v; }
   setNode(fn, label) { this.store.change((pp) => { const n = this.nodeIn(pp, true); if (n) fn(n); }, { label }); }
-  editClip(fn, label, id = this.cur()?.clip.id) { if (!id) return; this.store.change(() => { const f = this.store.findClip(id); if (f) fn(f.clip); }, { label }); }
+  // Changes the list of nodes as one undo step.
+  editNodes(fn, label) {
+    this.store.change(() => {
+      const hd = this.holder(); if (!hd) return;
+      const ns = hd.obj[hd.key] || [];
+      fn(ns);
+      if (ns.length) hd.obj[hd.key] = ns; else delete hd.obj[hd.key];
+    }, { label });
+  }
+  editNode(id, fn, label) { this.editNodes((ns) => { const q = ns.find((x) => x.id === id); if (q) fn(q); }, label); }
 
-  addNode(after = true) {
-    if (!this.cur()) return;
+  // how: after (serial), before, parallel, layer, outside (the key of the node in use, turned inside out).
+  addNode(how = "after") {
+    if (!this.canEdit()) return;
+    const cur = this.node();
+    if (how === "outside" && !cur?.q && !cur?.win) { toast(t("outsideNeedsKey"), "info"); return; }
     const id = newNodeId();
-    this.editClip((c) => {
-      const ns = c.cnodes?.length ? c.cnodes : [{ id: newNodeId(), on: true, label: "", g: {} }];
-      const i = ns.findIndex((n) => n.id === this.nodeSel);
-      ns.splice(after ? (i < 0 ? ns.length : i + 1) : Math.max(0, i), 0, { id, on: true, label: "", g: {} });
-      c.cnodes = ns;
-    }, t("addNode"));
+    const label = t({ parallel: "addParallel", layer: "addLayer", outside: "addOutside", before: "addNodeBefore" }[how] || "addNode");
+    this.editNodes((ns) => {
+      if (!ns.length) ns.push(blankNode());
+      let i = ns.findIndex((n) => n.id === this.nodeSel); if (i < 0) i = ns.length - 1;
+      // the group the node in use is in: a node and the parallel / layer nodes after it
+      let a = i; while (a > 0 && isFollower(ns[a])) a--;
+      let b = i; while (b + 1 < ns.length && isFollower(ns[b + 1])) b++;
+      const nn = blankNode(id);
+      if (how === "before") { ns.splice(a, 0, nn); return; }
+      if (how === "parallel" || how === "layer") { for (let k = a + 1; k <= b; k++) ns[k].kind = how; nn.kind = how; ns.splice(b + 1, 0, nn); return; }
+      if (how === "outside") {
+        const src = ns[i];
+        if (src.q) nn.q = { ...structuredClone(src.q), invert: !src.q.invert, show: false, hl: false };
+        if (src.win) nn.win = { ...structuredClone(src.win), inv: !src.win.inv };
+        nn.label = t("outsideLabel");
+      }
+      ns.splice(b + 1, 0, nn);
+    }, label);
     this.nodeSel = id; this.nodeSels = new Set([id]);
     this.renderAll();
   }
-  toggleNode() { const n = this.node(); if (n) this.editClip((c) => { const q = c.cnodes.find((x) => x.id === n.id); if (q) q.on = !nodeOn(q); }, t("nodeOnOff")); }
-  resetNode() { const n = this.node(); if (n) this.editClip((c) => { const q = c.cnodes.find((x) => x.id === n.id); if (q) { q.g = {}; delete q.q; delete q.win; } }, t("resetNode")); }
+  makeSerial() { const n = this.node(); if (n?.kind) this.editNode(n.id, (q) => { delete q.kind; }, t("makeSerial")); }
+  toggleNode() { const n = this.node(); if (n) this.editNode(n.id, (q) => { q.on = !nodeOn(q); }, t("nodeOnOff")); }
+  resetNode() { const n = this.node(); if (n) this.editNode(n.id, (q) => { q.g = {}; delete q.q; delete q.win; delete q.gain; }, t("resetNode")); }
   deleteNodes(ids = this.nodeSels.size ? [...this.nodeSels] : []) {
-    const c = this.cur()?.clip; if (!c || !ids.length) return false;
-    this.editClip((cc) => { cc.cnodes = (cc.cnodes || []).filter((n) => !ids.includes(n.id)); if (!cc.cnodes.length) delete cc.cnodes; }, t("deleteNode"));
-    this.nodeSels.clear(); this.nodeSel = this.nodesOf(this.cur()?.clip)[0]?.id || null;
+    if (!this.canEdit() || !ids.length || !this.nodesOf().length) return false;
+    this.editNodes((ns) => {
+      const keep = ns.filter((n) => !ids.includes(n.id));
+      if (keep[0]?.kind) delete keep[0].kind;          // the first node is never joined to one before it
+      ns.length = 0; ns.push(...keep);
+    }, t("deleteNode"));
+    this.nodeSels.clear(); this.nodeSel = this.nodesOf()[0]?.id || null;
     this.renderAll();
   }
   nodeCmds() {
-    const sel = () => { const ns = this.nodesOf(this.cur()?.clip); return ns.filter((n) => this.nodeSels.has(n.id)); };
+    const sel = () => this.nodesOf().filter((n) => this.nodeSels.has(n.id));
     const put = (nodes, label) => {
-      if (!this.cur() || !nodes?.length) return false;
+      if (!this.canEdit() || !nodes?.length) return false;
       const made = nodes.map((n) => ({ ...structuredClone(n), id: newNodeId() }));
-      this.editClip((c) => {
-        const ns = c.cnodes || [];
+      this.editNodes((ns) => {
         const i = ns.findIndex((n) => n.id === this.nodeSel);
         ns.splice(i < 0 ? ns.length : i + 1, 0, ...made);
-        c.cnodes = ns;
+        if (ns[0]?.kind) delete ns[0].kind;
       }, label);
       this.nodeSels = new Set(made.map((n) => n.id)); this.nodeSel = made[made.length - 1].id;
       this.renderAll();
@@ -155,7 +203,7 @@ export class ColorPage {
       paste: () => (clipboard.kind === "cnodes" ? put(clipboard.data, t("paste")) : false),
       duplicate: () => put(sel(), t("duplicate")),
       del: () => this.deleteNodes(),
-      selectAll: () => { this.nodeSels = new Set(this.nodesOf(this.cur()?.clip).map((n) => n.id)); this.renderNodes(); },
+      selectAll: () => { this.nodeSels = new Set(this.nodesOf().map((n) => n.id)); this.renderNodes(); },
     };
   }
 
@@ -252,49 +300,66 @@ export class ColorPage {
 
   renderNodes() {
     const el = this.el.nodes; el.replaceChildren();
-    const c = this.cur();
+    const can = this.canEdit(), ns = this.nodesOf();
+    const scopeBtn = (k, name, hint) => h("button", { class: "small" + (this.scope === k ? " on" : ""), title: hint, onclick: () => { if (this.scope === k) return; this.scope = k; this.nodeSel = null; this.nodeSels.clear(); this.polyAdd = false; this.renderAll(); } }, name);
     const bar = h("div", { class: "cn-bar" },
-      h("button", { class: "small", title: t("addNode") + " (Alt+S)", disabled: !c, onclick: () => this.addNode() }, "＋ " + t("addNode")),
-      h("button", { class: "small", title: t("nodeOnOff") + " (Ctrl+D)", disabled: !c?.clip.cnodes?.length, onclick: () => this.toggleNode() }, t("onOff")),
-      h("button", { class: "small", disabled: !c?.clip.cnodes?.length, onclick: () => this.resetNode() }, t("reset")),
+      h("div", { class: "row cn-scope" }, scopeBtn("clip", t("nodeClip"), t("nodesHelp")), scopeBtn("tl", t("nodeTl"), t("tlNodesHelp"))),
+      h("button", { class: "small", title: t("addNode") + " (Alt+S)", disabled: !can, onclick: () => this.addNode() }, "＋ " + t("addNode")),
+      h("button", { class: "small", title: t("addParallel") + " (Alt+P)", disabled: !can, onclick: () => this.addNode("parallel") }, "⫴ " + t("parallelShort")),
+      h("button", { class: "small", title: t("addLayer") + " (Alt+L)", disabled: !can, onclick: () => this.addNode("layer") }, "▤ " + t("layerShort")),
+      h("button", { class: "small", title: t("nodeOnOff") + " (Ctrl+D)", disabled: !ns.length, onclick: () => this.toggleNode() }, t("onOff")),
+      h("button", { class: "small", disabled: !ns.length, onclick: () => this.resetNode() }, t("reset")),
       h("button", { class: "small", disabled: !this.nodeSels.size, onclick: () => this.deleteNodes() }, t("delete")),
       h("div", { class: "spacer" }),
       h("label", { class: "row cn-bypass", title: t("bypassHelp") + " (Shift+D)" }, (() => { const cb = h("input", { type: "checkbox", checked: !!this.viewer.bypass }); cb.onchange = () => { this.viewer.bypass = cb.checked; this.viewer.requestDraw(); }; return cb; })(), h("span", {}, t("bypass"))));
     el.append(bar);
-    if (!c) { el.append(h("div", { class: "hint pad" }, t("pickClipFirst"))); return; }
-    const ns = this.nodesOf(c.clip);
+    if (!can) { el.append(h("div", { class: "hint pad" }, t("pickClipFirst"))); return; }
     const shown = ns.length ? ns : [{ id: null, on: true, label: "", g: {}, ghost: true }];
-    const cur = this.node(c.clip)?.id ?? null;
+    const cur = this.node()?.id ?? null;
     if (!this.nodeSels.size && cur) this.nodeSels.add(cur);
-    const wrap = h("div", { class: "cn-graph" });
-    wrap.append(h("span", { class: "cn-port", title: t("nodeIn") }));
-    shown.forEach((n, i) => {
-      wrap.append(h("span", { class: "cn-wire" }));
-      const badges = [n.q ? h("span", { class: "cn-badge", title: t("qualifier") }, "Q") : null, n.win ? h("span", { class: "cn-badge", title: t("window") }, n.win.shape === "grad" ? "▤" : n.win.shape === "rect" ? "▭" : "◯") : null];
-      const box = h("div", { class: "cn-node" + (n.id === cur || (n.ghost && !cur) ? " cur" : "") + (this.nodeSels.has(n.id) ? " sel" : "") + (nodeOn(n) ? "" : " off"), title: t("nodeHelp") },
+    const box = (n, i) => {
+      const badges = [n.q ? h("span", { class: "cn-badge", title: t("qualifier") }, "Q") : null,
+        n.win ? h("span", { class: "cn-badge", title: t("window") }, { grad: "▤", rect: "▭", poly: "⬠" }[n.win.shape] || "◯") : null,
+        n.gain !== undefined && n.gain !== 100 ? h("span", { class: "cn-badge", title: t("keyGain") }, n.gain + "%") : null];
+      const b = h("div", { class: "cn-node" + (n.id === cur || (n.ghost && !cur) ? " cur" : "") + (this.nodeSels.has(n.id) ? " sel" : "") + (nodeOn(n) ? "" : " off"), title: t("nodeHelp") },
         h("div", { class: "cn-num" }, String(i + 1).padStart(2, "0")),
         h("div", { class: "cn-label", dir: "auto" }, n.label || (n.ghost ? t("nodeEmpty") : t("node"))),
         h("div", { class: "cn-badges" }, ...badges));
-      if (!n.ghost) {
-        box.classList.add("cn-real");
-        box.onclick = (e) => {
-          if (e.ctrlKey || e.metaKey) { this.nodeSels.has(n.id) ? this.nodeSels.delete(n.id) : this.nodeSels.add(n.id); }
-          else this.nodeSels = new Set([n.id]);
-          this.nodeSel = n.id; this.renderNodes(); this.renderTools(); this.drawOverlay();
-        };
-        box.ondblclick = async () => { const v = await promptBox(t("nodeName"), n.label || ""); if (v !== null && v !== undefined) this.editClip((cc) => { const q = cc.cnodes.find((x) => x.id === n.id); if (q) q.label = String(v).slice(0, 40); }, t("nodeName")); };
-        box.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); if (!this.nodeSels.has(n.id)) { this.nodeSels = new Set([n.id]); this.nodeSel = n.id; this.renderNodes(); this.renderTools(); } this.nodesMenu(e.clientX, e.clientY, n); };
-      }
-      wrap.append(box);
-    });
+      if (n.ghost) return b;
+      b.classList.add("cn-real");
+      b.onclick = (e) => {
+        if (e.ctrlKey || e.metaKey) { this.nodeSels.has(n.id) ? this.nodeSels.delete(n.id) : this.nodeSels.add(n.id); }
+        else this.nodeSels = new Set([n.id]);
+        this.nodeSel = n.id; this.polyAdd = false; this.renderNodes(); this.renderTools(); this.drawOverlay();
+      };
+      b.ondblclick = async () => { const v = await promptBox(t("nodeName"), n.label || ""); if (v !== null && v !== undefined) this.editNode(n.id, (q) => { q.label = String(v).slice(0, 40); }, t("nodeName")); };
+      b.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); if (!this.nodeSels.has(n.id)) { this.nodeSels = new Set([n.id]); this.nodeSel = n.id; this.renderNodes(); this.renderTools(); } this.nodesMenu(e.clientX, e.clientY, n); };
+      return b;
+    };
+    const wrap = h("div", { class: "cn-graph" });
+    wrap.append(h("span", { class: "cn-port", title: t("nodeIn") }));
+    for (let i = 0; i < shown.length; i++) {
+      const grp = [i];
+      while (i + 1 < shown.length && isFollower(shown[i + 1])) grp.push(++i);
+      wrap.append(h("span", { class: "cn-wire" }));
+      if (grp.length === 1) { wrap.append(box(shown[i], i)); continue; }
+      // parallel / layer nodes: stacked, then joined by their mixer
+      const kind = shown[grp[1]].kind;
+      wrap.append(h("div", { class: "cn-col" }, ...grp.map((k) => box(shown[k], k))), h("span", { class: "cn-wire short" }),
+        h("span", { class: "cn-mix " + kind, title: t(kind === "layer" ? "layerMix" : "parallelMix") }, kind === "layer" ? "▤" : "＋"));
+    }
     wrap.append(h("span", { class: "cn-wire" }), h("span", { class: "cn-port out", title: t("nodeOut") }));
-    el.append(wrap, h("div", { class: "hint pad" }, t("nodesHelp")));
+    el.append(wrap, h("div", { class: "hint pad" }, t(this.scope === "tl" ? "tlNodesHelp" : "nodesHelp")));
   }
   nodesMenu(x, y, n = null) {
-    const cmd = this.nodeCmds(), has = !!n || this.nodeSels.size > 0;
+    const cmd = this.nodeCmds(), has = !!n || this.nodeSels.size > 0, can = this.canEdit(), nu = n || this.node();
     contextMenu(x, y, [
-      { label: t("addNode"), hint: "Alt+S", disabled: !this.cur(), onClick: () => this.addNode() },
-      { label: t("addNodeBefore"), disabled: !this.cur(), onClick: () => this.addNode(false) },
+      { label: t("addNode"), hint: "Alt+S", disabled: !can, onClick: () => this.addNode() },
+      { label: t("addNodeBefore"), hint: "Shift+S", disabled: !can, onClick: () => this.addNode("before") },
+      { label: t("addParallel"), hint: "Alt+P", disabled: !can, onClick: () => this.addNode("parallel") },
+      { label: t("addLayer"), hint: "Alt+L", disabled: !can, onClick: () => this.addNode("layer") },
+      { label: t("addOutside"), hint: "Alt+O", disabled: !can || !(nu?.q || nu?.win), onClick: () => this.addNode("outside") },
+      ...(n?.kind ? [{ label: t("makeSerial"), onClick: () => this.makeSerial() }] : []),
       { sep: true },
       { label: t("nodeOnOff"), hint: "Ctrl+D", disabled: !has, onClick: () => this.toggleNode() },
       { label: t("resetNode"), disabled: !has, onClick: () => this.resetNode() },
@@ -311,58 +376,245 @@ export class ColorPage {
     const el = this.el.tools, P = this.props;
     const scroll = el.querySelector(".ct-body")?.scrollTop || 0;
     el.replaceChildren();
-    const c = this.cur();
-    const n = this.node(c?.clip);
-    const idx = n ? this.nodesOf(c.clip).indexOf(n) + 1 : 1;
-    const tabs = h("div", { class: "ct-tabs" }, ...TABS.map((k) => h("button", { class: "small" + (k === this.tab ? " on" : ""), onclick: () => { this.tab = k; localStorage.setItem("etm-ctab", k); this.renderTools(); this.drawOverlay(); } }, t("ct_" + k))),
-      h("div", { class: "spacer" }), h("span", { class: "dim" }, c ? `${t("node")} ${String(idx).padStart(2, "0")}${n?.label ? " · " + n.label : ""}` : ""));
+    const can = this.canEdit(), ns = this.nodesOf();
+    const n = this.node();
+    const idx = n ? ns.indexOf(n) + 1 : 1;
+    const tabs = h("div", { class: "ct-tabs" }, ...TABS.map((k) => h("button", { class: "small" + (k === this.tab ? " on" : ""), onclick: () => { this.tab = k; localStorage.setItem("etm-ctab", k); if (k !== "win") this.polyAdd = false; this.renderTools(); this.drawOverlay(); } }, t("ct_" + k))),
+      h("div", { class: "spacer" }), h("span", { class: "dim" }, can ? `${this.scope === "tl" ? t("nodeTl") + " · " : ""}${t("node")} ${String(idx).padStart(2, "0")}${n?.label ? " · " + n.label : ""}` : ""));
     const body = h("div", { class: "ct-body" });
     el.append(tabs, body);
-    if (!c) { body.append(h("div", { class: "hint pad" }, t("pickClipFirst"))); return; }
+    if (!can) { body.append(h("div", { class: "hint pad" }, t("pickClipFirst"))); return; }
     const g = n?.g || {};
     const sgn = (v) => (v > 0 ? "+" : "") + v;
+    const resetBtn = (label, fn) => h("div", { class: "prop-btns" }, h("button", { class: "small", onclick: () => this.setNode(fn, t("reset") + " " + label) }, t("reset")));
     if (this.tab === "pri") {
       const pr = { ...PRI_DEFAULT, ...(g.pri || {}) };
-      const flat = Object.fromEntries(["lift", "gamma", "gain", "offset"].map((k) => [k, pr[k]]));
-      body.append(Lumetri.prototype.wheels.call(this.priEd, flat, [["lift", t("w_lift")], ["gamma", t("w_gamma")], ["gain", t("w_gain")], ["offset", t("w_offset")]]));
+      body.append(h("div", { class: "row ct-modes" },
+        ...PRI_MODES.map((k) => h("button", { class: "small" + (this.priMode === k ? " on" : ""), onclick: () => { this.priMode = k; localStorage.setItem("etm-primode", k); this.renderTools(); } }, t("pm_" + k))),
+        h("div", { class: "spacer" }),
+        h("button", { class: "small", title: t("autoBalanceHelp"), onclick: () => this.autoBalance() }, "Ⓐ " + t("autoBalance")),
+        h("button", { class: "small", onclick: () => this.setNode((q) => { q.g = { ...(q.g || {}) }; delete q.g.pri; }, t("reset") + " " + t("ct_pri")) }, t("reset"))));
+      if (this.priMode === "bars") body.append(this.bars(pr));
+      else {
+        const list = this.priMode === "log" ? LOG_WHEELS : PRI_WHEELS;
+        body.append(Lumetri.prototype.wheels.call(this.priEd, Object.fromEntries(list.map((k) => [k, pr[k]])), list.map((k) => [k, t("w_" + k)])));
+      }
       const num = (k, name, fmt) => P.num(name, pr[k], PRI_RANGES[k], (pp, v) => this.setPri(pp, k, v), { slider: true, def: PRI_DEFAULT[k], fmt });
-      body.append(h("div", { class: "ct-sliders" },
-        num("con", t("contrast"), sgn), num("piv", t("pivot")), num("sat", t("saturation")),
-        num("hue", t("hue"), (v) => sgn(v) + "°"), num("temp", t("temperature"), sgn), num("tint", t("tint"), sgn)),
-        h("div", { class: "prop-btns" }, h("button", { class: "small", onclick: () => this.setNode((q) => { q.g = { ...(q.g || {}) }; delete q.g.pri; }, t("reset") + " " + t("ct_pri")) }, t("reset"))));
+      const rows = [num("temp", t("temperature"), sgn), num("tint", t("tint"), sgn), num("con", t("contrast"), sgn), num("piv", t("pivot"))];
+      if (this.priMode === "log") rows.push(num("lowR", t("lowRange")), num("highR", t("highRange")));
+      rows.push(num("boost", t("colorBoost"), sgn), num("sh", t("shadows"), sgn), num("hl", t("highlights"), sgn), num("sat", t("saturation")), num("hue", t("hue"), (v) => sgn(v) + "°"), num("lmix", t("lumMix")));
+      body.append(h("div", { class: "ct-sliders" }, ...rows));
+    } else if (this.tab === "mixer") {
+      const mx = { ...MIXER_DEFAULT, ...(g.mixer || {}) };
+      const setM = (pp, fn) => { const nn = this.nodeIn(pp, true); if (nn) this.setG(pp, "mixer", fn({ ...MIXER_DEFAULT, ...(nn.g?.mixer || {}) })); };
+      const row = (key, name) => h("div", { class: "mix-row" }, h("div", { class: "lum-sub" }, name),
+        ...["R", "G", "B"].map((cn, j) => P.num(cn, mx[key][j], [-2, 3, 0.01], (pp, v) => setM(pp, (cur) => { const r = cur[key].slice(); r[j] = v; return { ...cur, [key]: r }; }),
+          { slider: true, def: MIXER_DEFAULT[key][j], fmt: (v) => Number(v).toFixed(2) })));
+      body.append(P.toggle(t("monochrome"), mx.mono, (pp, v) => setM(pp, (cur) => ({ ...cur, mono: v }))));
+      if (mx.mono) body.append(row("m", t("monoMix"))); else body.append(row("r", t("mixRedOut")), row("g", t("mixGreenOut")), row("b", t("mixBlueOut")));
+      body.append(P.toggle(t("keepLum"), mx.keep, (pp, v) => setM(pp, (cur) => ({ ...cur, keep: v }))), h("div", { class: "hint" }, t("rgbMixHelp")),
+        resetBtn(t("ct_mixer"), (q) => { q.g = { ...(q.g || {}) }; delete q.g.mixer; }));
     } else if (this.tab === "curves") {
       body.append(Lumetri.prototype.curveEditor.call(this.ed, g), h("div", { class: "lum-sub" }, t("hueSatCurves")), Lumetri.prototype.hueCurveEditor.call(this.ed, g),
-        h("div", { class: "prop-btns" }, h("button", { class: "small", onclick: () => this.setNode((q) => { q.g = { ...(q.g || {}) }; delete q.g.curve; delete q.g.hc; }, t("reset") + " " + t("curves")) }, t("reset"))));
+        resetBtn(t("curves"), (q) => { q.g = { ...(q.g || {}) }; delete q.g.curve; delete q.g.hc; }));
+    } else if (this.tab === "warp") {
+      body.append(this.warpEditor(g), h("div", { class: "hint" }, t("warpHelp")), resetBtn(t("ct_warp"), (q) => { q.g = { ...(q.g || {}) }; delete q.g.warp; }));
     } else if (this.tab === "qual") {
       const q = n?.q ? { ...QUAL_DEFAULT, ...n.q } : null;
       const set = (k) => (pp, v) => { const nn = this.nodeIn(pp, true); if (nn) nn.q = { ...QUAL_DEFAULT, ...(nn.q || {}), [k]: v }; };
       const use = P.toggle(t("useQualifier"), !!q, (pp, v) => { const nn = this.nodeIn(pp, true); if (nn) { if (v) nn.q = { ...QUAL_DEFAULT }; else delete nn.q; } });
       body.append(use, h("div", { class: "hint" }, t("qualHelp")));
       if (q) {
-        const num = (k, name, fmt) => P.num(name, q[k], HSL_RANGES[k], set(k), { slider: true, def: QUAL_DEFAULT[k], fmt });
-        body.append(
+        const num = (k, name, fmt) => P.num(name, q[k], HSL_RANGES[k] || QR[k], set(k), { slider: true, def: QUAL_DEFAULT[k], fmt });
+        body.append(h("div", { class: "row ct-modes" }, ...["hsl", "rgb", "luma"].map((k) => h("button", { class: "small" + (q.mode === k ? " on" : ""), onclick: () => this.setNode((nn) => { nn.q = { ...QUAL_DEFAULT, ...(nn.q || {}), mode: k }; }, t("qualifier")) }, t("qm_" + k)))),
           h("div", { class: "prop-btns" }, h("button", { class: "small" + (this.picking ? " on" : ""), onclick: () => { this.picking = !this.picking; this.renderTools(); this.drawOverlay(); } }, "⌖ " + t("pickOnMonitor")),
-            h("span", { class: "hue-chip", style: { background: `hsl(${q.hue} 80% 50%)` } })),
-          num("hue", t("hueCenter"), (v) => v + "°"), num("hueW", t("hueRange"), (v) => "±" + v + "°"), num("hueSoft", t("hueSoft")),
-          num("satLo", t("satFrom")), num("satHi", t("satTo")), num("lumLo", t("lumFrom")), num("lumHi", t("lumTo")), num("soft", t("softness")),
-          P.toggle(t("invertKey"), q.invert, set("invert")), P.toggle(t("showMask"), q.show, set("show")));
+            q.mode === "hsl" ? h("span", { class: "hue-chip", style: { background: `hsl(${q.hue} 80% 50%)` } }) : null));
+        if (q.mode === "rgb") body.append(num("rLo", t("redFrom")), num("rHi", t("redTo")), num("gLo", t("greenFrom")), num("gHi", t("greenTo")), num("bLo", t("blueFrom")), num("bHi", t("blueTo")), num("soft", t("softness")));
+        else if (q.mode === "luma") body.append(num("lumLo", t("lumFrom")), num("lumHi", t("lumTo")), num("soft", t("softness")));
+        else body.append(num("hue", t("hueCenter"), (v) => v + "°"), num("hueW", t("hueRange"), (v) => "±" + v + "°"), num("hueSoft", t("hueSoft")),
+          num("satLo", t("satFrom")), num("satHi", t("satTo")), num("lumLo", t("lumFrom")), num("lumHi", t("lumTo")), num("soft", t("softness")));
+        body.append(h("div", { class: "lum-sub" }, t("matteFinesse")), num("cb", t("cleanBlack")), num("cw", t("cleanWhite")),
+          P.toggle(t("invertKey"), q.invert, set("invert")), P.toggle(t("showMask"), q.show, set("show")), P.toggle(t("highlightKey") + " (Shift+H)", q.hl, set("hl")));
       }
     } else if (this.tab === "win") {
       const w = n?.win ? { ...WIN_DEFAULT, ...n.win } : null;
-      const shapes = h("div", { class: "row ct-shapes" }, ...[["", t("none")], ["ellipse", "◯ " + t("w_ellipse")], ["rect", "▭ " + t("w_rect")], ["grad", "▤ " + t("w_grad")]].map(([k, name]) =>
-        h("button", { class: "small" + ((w?.shape || "") === k ? " on" : ""), onclick: () => this.setNode((nn) => { if (!k) delete nn.win; else nn.win = { ...WIN_DEFAULT, ...(nn.win || {}), shape: k, ...(k === "grad" && nn.win?.shape !== "grad" ? { cy: 0.45, rot: 0, soft: 20 } : {}) }; }, t("window")) }, name)));
-      body.append(shapes, h("div", { class: "hint" }, t("winHelp")));
+      const ps = this.store.project.settings, asp = ps.width / ps.height;
+      const polyPts = () => Array.from({ length: 6 }, (_, k) => { const a = (k / 6) * Math.PI * 2 - Math.PI / 2; return [r4(0.5 + (0.22 * Math.cos(a)) / asp), r4(0.5 + 0.22 * Math.sin(a))]; });
+      const shapes = h("div", { class: "row ct-shapes" }, ...[["", t("none")], ["ellipse", "◯ " + t("w_ellipse")], ["rect", "▭ " + t("w_rect")], ["poly", "⬠ " + t("w_poly")], ["grad", "▤ " + t("w_grad")]].map(([k, name]) =>
+        h("button", { class: "small" + ((w?.shape || "") === k ? " on" : ""), onclick: () => { this.polyAdd = false; this.setNode((nn) => {
+          if (!k) { delete nn.win; return; }
+          nn.win = { ...WIN_DEFAULT, ...(nn.win || {}), shape: k, ...(k === "grad" && nn.win?.shape !== "grad" ? { cy: 0.45, rot: 0, soft: 20 } : {}) };
+          if (k === "poly" && !(nn.win.pts?.length >= 3)) nn.win.pts = polyPts();
+        }, t("window")); } }, name)));
+      body.append(shapes, h("div", { class: "hint" }, t(w?.shape === "poly" ? "polyHelp" : "winHelp")));
       if (w) {
         const set = (k, f = (v) => v) => (pp, v) => { const nn = this.nodeIn(pp, true); if (nn) nn.win = { ...WIN_DEFAULT, ...(nn.win || {}), [k]: f(v) }; };
         const pct = (k, name, lo = 0, hi = 100) => P.num(name, Math.round(w[k] * 1000) / 10, [lo, hi, 0.5], set(k, (v) => r4(v / 100)), { slider: true, def: WIN_DEFAULT[k] * 100, fmt: (v) => v + "%" });
-        body.append(pct("cx", t("centreX"), -50, 150), pct("cy", t("centreY"), -50, 150));
-        if (w.shape !== "grad") body.append(pct("w", t("width"), 1, 300), pct("h", t("height"), 1, 300));
-        body.append(P.num(t("angle"), w.rot, [-180, 180, 1], set("rot"), { slider: true, def: 0, fmt: (v) => v + "°" }),
-          P.num(t("softness"), w.soft, [0, 100, 1], set("soft"), { slider: true, def: WIN_DEFAULT.soft }),
-          P.toggle(t("invert"), w.inv, set("inv")));
+        if (w.shape === "poly") body.append(h("div", { class: "prop-btns" }, h("button", { class: "small" + (this.polyAdd ? " on" : ""), onclick: () => { this.polyAdd = !this.polyAdd; this.renderTools(); this.drawOverlay(); } }, "＋ " + t("polyAdd")), h("span", { class: "dim" }, t("polyPoints", { n: (w.pts || []).length }))));
+        else {
+          body.append(pct("cx", t("centreX"), -50, 150), pct("cy", t("centreY"), -50, 150));
+          if (w.shape !== "grad") body.append(pct("w", t("width"), 1, 300), pct("h", t("height"), 1, 300));
+          body.append(P.num(t("angle"), w.rot, [-180, 180, 1], set("rot"), { slider: true, def: 0, fmt: (v) => v + "°" }));
+        }
+        body.append(P.num(t("softness"), w.soft, [0, 100, 1], set("soft"), { slider: true, def: WIN_DEFAULT.soft }), P.toggle(t("invert"), w.inv, set("inv")));
       }
+    } else if (this.tab === "key") {
+      body.append(h("div", { class: "lum-sub" }, t("keyOutput")),
+        P.num(t("keyGain"), n?.gain ?? 100, [0, 100, 1], (pp, v) => { const nn = this.nodeIn(pp, true); if (nn) { if (v === 100) delete nn.gain; else nn.gain = v; } }, { slider: true, def: 100, fmt: (v) => v + "%" }),
+        h("div", { class: "hint" }, t("keyOutHelp")));
+      if (n?.q) {
+        const set = (k) => (pp, v) => { const nn = this.nodeIn(pp, true); if (nn) nn.q = { ...QUAL_DEFAULT, ...(nn.q || {}), [k]: v }; };
+        body.append(h("div", { class: "lum-sub" }, t("qualifier")), P.toggle(t("invertKey"), !!n.q.invert, set("invert")), P.toggle(t("showMask"), !!n.q.show, set("show")), P.toggle(t("highlightKey") + " (Shift+H)", !!n.q.hl, set("hl")));
+      }
+    } else if (this.tab === "lut") {
+      const list = h("div", { class: "lut-list" }, ...["", ...LOOK_IDS].map((id) => h("button", { class: "small lut-item" + ((g.look || "") === id && !g.lut ? " on" : ""),
+        onclick: () => this.setNode((q) => { q.g = { ...(q.g || {}) }; if (id) q.g.look = id; else delete q.g.look; delete q.g.lut; }, t("look")) }, id ? t("look_" + id) : t("none"))));
+      const lutName = g.lut ? g.lut.split(/[\\/]/).pop() : t("none");
+      body.append(h("div", { class: "lum-sub" }, t("builtInLooks")), list,
+        h("div", { class: "lum-sub" }, t("customLook")),
+        h("div", { class: "prop-btns" }, h("span", { class: "lut-name", dir: "ltr", title: g.lut || "" }, lutName),
+          h("button", { class: "small", onclick: async () => { const r = await browse({ title: t("pickLut"), mode: "files", kinds: "lut" }); if (r?.files?.[0]) this.setNode((q) => { q.g = { ...(q.g || {}), lut: r.files[0] }; }, t("customLook")); } }, t("choose")),
+          g.lut ? h("button", { class: "small", onclick: () => this.setNode((q) => { q.g = { ...(q.g || {}) }; delete q.g.lut; }, t("customLook")) }, t("remove")) : null),
+        P.num(t("intensity"), g.lookAmt ?? 100, [0, 200, 1], (pp, v) => this.setG(pp, "lookAmt", v === 100 ? null : v), { slider: true, def: 100, fmt: (v) => v + "%" }),
+        h("div", { class: "hint" }, t("lutHelp")));
     }
     body.scrollTop = scroll;
+  }
+
+  // Primaries as bars: Y (brightness only) and red, green, blue for lift, gamma, gain and offset.
+  bars(pr) {
+    const P = this.props, row = h("div", { class: "pbars" });
+    const SPAN = { lift: 0.5, gamma: 0.5, gain: 1, offset: 0.5 };
+    for (const kind of PRI_WHEELS) {
+      const w0 = { x: 0, y: 0, l: 0, ...(pr[kind] || {}) }, [base, , km] = BAR_K[kind], name = t("w_" + kind);
+      const valOf = (ch, w) => (ch === "y" ? base + ((w.yl || 0) / 100) * km : wheelValues(kind, w)[ch]);
+      const set = (ch, nv) => {
+        if (ch === "y") return { ...w0, yl: Math.round(Math.max(-100, Math.min(100, ((nv - base) / km) * 100)) * 10) / 10 };
+        const vv = wheelValues(kind, w0); vv[ch] = nv; return wheelFromValues(kind, vv, w0);
+      };
+      const cols = h("div", { class: "pbar-cols" });
+      for (const [ch, label, col] of [["y", "Y", "#e6e6e6"], [0, "R", "#e5534b"], [1, "G", "#52c463"], [2, "B", "#4f93f2"]]) {
+        const fill = h("div", { class: "pbar-fill", style: { background: col } }), num = h("div", { class: "pbar-val", dir: "ltr" });
+        const paint = (v) => {
+          const f = Math.max(-1, Math.min(1, (v - base) / SPAN[kind]));
+          fill.style.top = (f > 0 ? 50 - f * 50 : 50) + "%"; fill.style.height = Math.abs(f) * 50 + "%";
+          num.textContent = v.toFixed(2);
+        };
+        const v0 = valOf(ch, w0);
+        paint(v0);
+        const track = h("div", { class: "pbar", title: t("barHelp") }, fill, h("div", { class: "pbar-mid" }));
+        track.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault(); track.setPointerCapture(e.pointerId);
+          const y0 = e.clientY; P.begin(name);
+          const mv = (ev) => {
+            const r = track.getBoundingClientRect(), k = ev.shiftKey ? 0.2 : 1;
+            const nv = Math.round((v0 - ((ev.clientY - y0) / r.height) * 2 * SPAN[kind] * k) * 1000) / 1000;
+            const w = set(ch, nv); paint(valOf(ch, w));
+            P.live((pp) => this.setPri(pp, kind, w));
+          };
+          const upf = () => { track.removeEventListener("pointermove", mv); track.removeEventListener("pointerup", upf); P.end(); };
+          track.addEventListener("pointermove", mv); track.addEventListener("pointerup", upf);
+        });
+        track.addEventListener("dblclick", () => this.store.change((pp) => this.setPri(pp, kind, set(ch, base)), { label: name }));
+        cols.append(h("div", { class: "pbar-col" }, h("div", { class: "pbar-name", style: { color: col } }, label), track, num));
+      }
+      row.append(h("div", { class: "pbar-grp" }, h("div", { class: "wheel-name" }, name), cols));
+    }
+    return row;
+  }
+
+  // The colour warper: the hue / saturation circle with a grid of points to drag.
+  warpEditor(g) {
+    const P = this.props, S = 300, R = 132, cx = S / 2, cy = S / 2;
+    const cv = h("canvas", { width: S, height: S, class: "warp-canvas", title: t("warpHelp") });
+    const w = { ...(g.warp || {}) };
+    const home = (i, j) => [(i / WARP_HUES) * 360, (j + 1) / WARP_RINGS];
+    const at = (i, j) => {
+      const d = w[`${i},${j}`] || [0, 0], [hu, sa] = home(i, j);
+      const a = ((hu + d[0]) * Math.PI) / 180, r = Math.max(0, Math.min(1, sa + d[1])) * R;
+      return [cx + Math.cos(a) * r, cy - Math.sin(a) * r];
+    };
+    const disk = (this.warpDisk ||= (() => {
+      const im = new ImageData(S, S);
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        const dx = (x - cx) / R, dy = (cy - y) / R, r = Math.hypot(dx, dy), o = (y * S + x) * 4;
+        if (r > 1) continue;
+        const c = hslRgb([(((Math.atan2(dy, dx) / (2 * Math.PI)) % 1) + 1) % 1, r, 0.5]);
+        im.data[o] = c[0] * 255; im.data[o + 1] = c[1] * 255; im.data[o + 2] = c[2] * 255; im.data[o + 3] = 255;
+      }
+      return im;
+    })());
+    let sel = null;
+    const draw = () => {
+      const c = cv.getContext("2d");
+      c.clearRect(0, 0, S, S); c.putImageData(disk, 0, 0);
+      c.fillStyle = "rgba(18,18,18,.45)"; c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "rgba(255,255,255,.55)"; c.lineWidth = 1;
+      for (let j = 0; j < WARP_RINGS; j++) { c.beginPath(); for (let i = 0; i <= WARP_HUES; i++) { const [x, y] = at(i % WARP_HUES, j); i ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke(); }
+      for (let i = 0; i < WARP_HUES; i++) { c.beginPath(); c.moveTo(cx, cy); for (let j = 0; j < WARP_RINGS; j++) c.lineTo(...at(i, j)); c.stroke(); }
+      for (let i = 0; i < WARP_HUES; i++) for (let j = 0; j < WARP_RINGS; j++) {
+        const [x, y] = at(i, j), moved = !!w[`${i},${j}`], on = sel === `${i},${j}`;
+        c.fillStyle = on ? "#ffd34d" : moved ? "#fff" : "#2a2a2a"; c.strokeStyle = on ? "#ffd34d" : "#f0f0f0"; c.lineWidth = 1.5;
+        c.beginPath(); c.arc(x, y, on ? 5 : 4, 0, Math.PI * 2); c.fill(); c.stroke();
+      }
+      c.fillStyle = "#f0f0f0"; c.beginPath(); c.arc(cx, cy, 3, 0, Math.PI * 2); c.fill();
+    };
+    draw();
+    const clean = () => { const o = {}; for (const [k, v] of Object.entries(w)) if (v && (Math.abs(v[0]) > 0.05 || Math.abs(v[1]) > 5e-4)) o[k] = v; return Object.keys(o).length ? o : null; };
+    const pos = (e) => { const r = cv.getBoundingClientRect(); return [((e.clientX - r.left) * S) / r.width, ((e.clientY - r.top) * S) / r.height]; };
+    const nearest = (x, y) => { let best = null, bd = 12; for (let i = 0; i < WARP_HUES; i++) for (let j = 0; j < WARP_RINGS; j++) { const [px, py] = at(i, j), d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = [i, j]; } } return best; };
+    cv.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const [x, y] = pos(e), hit = nearest(x, y);
+      if (!hit) return;
+      e.preventDefault(); cv.setPointerCapture(e.pointerId);
+      const [i, j] = hit, key = `${i},${j}`, [hu, sa] = home(i, j);
+      sel = key; draw(); P.begin(t("ct_warp"));
+      const mv = (ev) => {
+        const [mx, my] = pos(ev), dx = (mx - cx) / R, dy = (cy - my) / R;
+        let dh = (Math.atan2(dy, dx) * 180) / Math.PI - hu; dh = ((((dh + 180) % 360) + 360) % 360) - 180;
+        const ds = Math.max(0, Math.min(1, Math.hypot(dx, dy))) - sa;
+        w[key] = [Math.round(dh * 10) / 10, Math.round(ds * 1000) / 1000];
+        draw(); P.live((pp) => this.setG(pp, "warp", clean()));
+      };
+      const upf = () => { cv.removeEventListener("pointermove", mv); cv.removeEventListener("pointerup", upf); P.end(); };
+      cv.addEventListener("pointermove", mv); cv.addEventListener("pointerup", upf);
+    });
+    cv.addEventListener("dblclick", (e) => {
+      const hit = nearest(...pos(e)); if (!hit) return;
+      delete w[`${hit[0]},${hit[1]}`]; draw();
+      this.store.change((pp) => this.setG(pp, "warp", clean()), { label: t("ct_warp") });
+    });
+    return h("div", { class: "warp-box" }, cv);
+  }
+
+  // Auto balance: the clip's own picture (no grade) gets neutral blacks and whites through this
+  // node's lift and gain.
+  autoBalance() {
+    if (!this.canEdit()) return;
+    const v = this.viewer, keep = v.bypass;
+    v.bypass = true; v.draw();
+    const cv = document.createElement("canvas"); cv.width = 160; cv.height = 90;
+    const g2 = cv.getContext("2d", { willReadFrequently: true });
+    g2.drawImage(v.glCanvas, 0, 0, 160, 90);
+    v.bypass = keep; v.draw();
+    const d = g2.getImageData(0, 0, 160, 90).data, ch = [[], [], []];
+    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) ch[k].push(d[i + k] / 255);
+    const pc = (a, q) => { const s2 = Float32Array.from(a).sort(); return s2[Math.min(s2.length - 1, Math.floor(q * s2.length))]; };
+    const lo = ch.map((a) => pc(a, 0.005)), hi = ch.map((a) => pc(a, 0.995));
+    const B = (lo[0] + lo[1] + lo[2]) / 3, Wt = (hi[0] + hi[1] + hi[2]) / 3;
+    if (Wt - B < 0.05) { toast(t("autoBalanceFlat"), "info"); return; }
+    const lift = [], gain = [];
+    for (let i = 0; i < 3; i++) {
+      const a = (Wt - B) / Math.max(0.02, hi[i] - lo[i]), b = B - lo[i] * a, gn = a + b;
+      gain.push(gn); lift.push(Math.abs(gn) > 1e-3 ? b / gn : 0);
+    }
+    this.setNode((nn) => {
+      const pr = { ...PRI_DEFAULT, ...(nn.g?.pri || {}) };
+      pr.lift = wheelFromValues("lift", lift, pr.lift); pr.gain = wheelFromValues("gain", gain, pr.gain);
+      nn.g = { ...(nn.g || {}), pri: pr };
+    }, t("autoBalance"));
   }
 
   renderGallery() {
@@ -430,9 +682,11 @@ export class ColorPage {
     }
     // the window of the node in use
     const c = this.cur(), n = this.node(c?.clip), tm = this.viewer.t;
-    if (!c || !n?.win || tm < c.clip.start || tm >= c.clip.start + c.clip.dur) return;
+    if (!n?.win) return;
+    if (this.scope !== "tl" && (!c || tm < c.clip.start || tm >= c.clip.start + c.clip.dur)) return;
     const w = { ...WIN_DEFAULT, ...n.win };
     const col = this.tab === "win" ? "#ffd34d" : "rgba(255,211,77,.55)";
+    if (w.shape === "poly") { this.drawPoly(svg, w, W, H, px, col); return; }
     const g = s("g", { transform: `rotate(${w.rot} ${w.cx * W} ${w.cy * H})` });
     const cx = w.cx * W, cy = w.cy * H, rx = (w.w * W) / 2, ry = (w.h * H) / 2;
     const line = { fill: "none", stroke: col, "stroke-width": 1.5 * px };
@@ -469,6 +723,46 @@ export class ColorPage {
     g.append(rot, s("line", { x1: cx, y1: cy - ry, x2: cx, y2: cy - ry - 16 * px, ...line }));
     this.winDrag(rot, "rot");
   }
+  // A polygon window: its points to drag, the inside to move it, clicks to add points (polyAdd).
+  drawPoly(svg, w, W, H, px, col) {
+    const P = (w.pts || []).map(([u, v]) => [u * W, v * H]);
+    if (this.polyAdd) {
+      const hit = s("rect", { x: 0, y: 0, width: W, height: H, fill: "rgba(255,255,255,0.02)", class: "trk-move", style: "cursor: copy" });
+      hit.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); this.polyInsert(this.toFrame(e)); });
+      svg.append(hit);
+    }
+    if (P.length) {
+      const d = "M" + P.map((q) => q.map((v) => v.toFixed(1)).join(",")).join("L") + "Z";
+      const sf = Math.max(0.002, (w.soft / 100) * 0.15) * H;
+      svg.append(s("path", { d, fill: "none", stroke: col, "stroke-width": Math.max(px, sf * 2), opacity: 0.18, "stroke-linejoin": "round", "pointer-events": "none" }));
+      const path = s("path", { d, fill: this.polyAdd ? "none" : "transparent", stroke: col, "stroke-width": 1.5 * px, class: this.polyAdd ? "" : "trk-move" });
+      svg.append(path);
+      if (!this.polyAdd) this.winDrag(path, "move");
+    }
+    P.forEach(([x, y], i) => {
+      const el = s("rect", { x: x - 5 * px, y: y - 5 * px, width: 10 * px, height: 10 * px, fill: i === 0 ? "#fff" : col, stroke: col, class: "trk-size", style: "cursor: move" });
+      svg.append(el); this.winDrag(el, "pt" + i);
+      el.addEventListener("dblclick", (e) => { e.stopPropagation(); if ((w.pts || []).length > 3) this.setNode((nn) => { nn.win = { ...nn.win, pts: nn.win.pts.filter((_, k) => k !== i) }; }, t("w_poly")); });
+    });
+  }
+  // A new point on the polygon's nearest edge.
+  polyInsert([fx, fy]) {
+    const ps = this.store.project.settings, W = ps.width, H = ps.height, u = r4(fx / W), v = r4(fy / H);
+    this.setNode((nn) => {
+      const pts = (nn.win?.pts || []).slice();
+      if (pts.length >= 32) return;
+      let best = pts.length, bd = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length], dx = (b[0] - a[0]) * W, dy = (b[1] - a[1]) * H;
+        const tt = Math.max(0, Math.min(1, ((fx - a[0] * W) * dx + (fy - a[1] * H) * dy) / Math.max(1e-9, dx * dx + dy * dy)));
+        const d = Math.hypot(fx - a[0] * W - tt * dx, fy - a[1] * H - tt * dy);
+        if (d < bd) { bd = d; best = i + 1; }
+      }
+      pts.splice(best, 0, [u, v]);
+      nn.win = { ...WIN_DEFAULT, ...(nn.win || {}), shape: "poly", pts };
+    }, t("w_poly"));
+    this.renderTools();
+  }
   toFrame(ev) { const pt = this.svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const q = pt.matrixTransform(this.svg.getScreenCTM().inverse()); return [q.x, q.y]; }
   // Moving, sizing, turning a window or its softness on the monitor.
   winDrag(el, what) {
@@ -487,13 +781,16 @@ export class ColorPage {
         // the pointer in the window's own turned frame
         const dx = x - w0.cx * W, dy = y - w0.cy * H;
         const lx = Math.cos(-a) * dx - Math.sin(-a) * dy, ly = Math.sin(-a) * dx + Math.cos(-a) * dy;
-        if (what === "move") { w.cx = r4(w0.cx + (x - x0) / W); w.cy = r4(w0.cy + (y - y0) / H); }
+        if (w0.shape === "poly") {
+          if (what === "move") w.pts = (w0.pts || []).map(([u, v]) => [r4(u + (x - x0) / W), r4(v + (y - y0) / H)]);
+          else if (what.startsWith("pt")) { const i = Number(what.slice(2)); w.pts = (w0.pts || []).map((q, k) => (k === i ? [r4(x / W), r4(y / H)] : q)); }
+        } else if (what === "move") { w.cx = r4(w0.cx + (x - x0) / W); w.cy = r4(w0.cy + (y - y0) / H); }
         else if (what === "size") { w.w = r4(Math.max(0.01, (2 * Math.abs(lx)) / W)); w.h = r4(Math.max(0.01, (2 * Math.abs(ly)) / H)); }
         else if (what === "sizeX") w.w = r4(Math.max(0.01, (2 * Math.abs(lx)) / W));
         else if (what === "sizeY") w.h = r4(Math.max(0.01, (2 * Math.abs(ly)) / H));
         else if (what === "rot") { let deg = (Math.atan2(dy, dx) * 180) / Math.PI + (w0.shape === "grad" ? 0 : 90); if (ev.shiftKey) deg = Math.round(deg / 15) * 15; w.rot = Math.round(((deg + 540) % 360) - 180); }
         else if (what === "soft") { const base = w0.shape === "grad" ? H : Math.min(w0.w * W, w0.h * H) / 2; w.soft = Math.round(Math.max(0, Math.min(100, (Math.abs(ly) / base) * 100))); }
-        this.store.change(() => { const f = this.store.findClip(this.cur()?.clip.id); const nn = f?.clip.cnodes?.find((q) => q.id === n0.id); if (nn) nn.win = w; }, { undo: false });
+        this.store.change(() => { const hd = this.holder(); const nn = hd?.obj[hd.key]?.find((q) => q.id === n0.id); if (nn) nn.win = w; }, { undo: false });
         this.drawOverlay();
       };
       const up = () => {
@@ -518,7 +815,10 @@ export class ColorPage {
     const [hh, ss] = rgbHsl(c), l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     const pc = (v) => Math.round(Math.max(0, Math.min(100, v * 100)));
     this.setNode((nn) => {
-      nn.q = { ...QUAL_DEFAULT, ...(nn.q || {}), hue: Math.round(hh * 360), hueW: ss < 0.12 ? 180 : 18, satLo: pc(ss - 0.3), satHi: pc(ss + 0.35), lumLo: pc(l - 0.3), lumHi: pc(l + 0.3) };
+      const q0 = { ...QUAL_DEFAULT, ...(nn.q || {}) };
+      if (q0.mode === "rgb") nn.q = { ...q0, rLo: pc(c[0] - 0.12), rHi: pc(c[0] + 0.12), gLo: pc(c[1] - 0.12), gHi: pc(c[1] + 0.12), bLo: pc(c[2] - 0.12), bHi: pc(c[2] + 0.12) };
+      else if (q0.mode === "luma") nn.q = { ...q0, lumLo: pc(l - 0.12), lumHi: pc(l + 0.12) };
+      else nn.q = { ...q0, hue: Math.round(hh * 360), hueW: ss < 0.12 ? 180 : 18, satLo: pc(ss - 0.3), satHi: pc(ss + 0.35), lumLo: pc(l - 0.3), lumHi: pc(l + 0.3) };
     }, t("pickOnMonitor"));
     this.picking = false;
     this.renderTools(); this.drawOverlay();
@@ -529,9 +829,14 @@ export class ColorPage {
     if (!this.on()) return false;
     const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
     if (e.altKey && !ctrl && e.code === "KeyS") { this.addNode(); return true; }
+    if (e.altKey && !ctrl && e.code === "KeyP") { this.addNode("parallel"); return true; }
+    if (e.altKey && !ctrl && e.code === "KeyL") { this.addNode("layer"); return true; }
+    if (e.altKey && !ctrl && e.code === "KeyO") { this.addNode("outside"); return true; }
+    if (!ctrl && !e.altKey && e.shiftKey && k === "s") { this.addNode("before"); return true; }
+    if (!ctrl && !e.altKey && e.shiftKey && k === "h") { const n = this.node(); if (n?.q) this.setNode((nn) => { nn.q = { ...QUAL_DEFAULT, ...nn.q, hl: !nn.q.hl }; }, t("highlightKey")); return true; }
     if (ctrl && !e.shiftKey && k === "d") { this.toggleNode(); return true; }
     if (!ctrl && e.shiftKey && !e.altKey && k === "d") { this.viewer.bypass = !this.viewer.bypass; this.viewer.requestDraw(); this.renderNodes(); return true; }
-    if (k === "escape" && (this.picking || this.wipe)) { this.picking = false; this.wipe = null; this.renderAll(); return true; }
+    if (k === "escape" && (this.picking || this.wipe || this.polyAdd)) { this.picking = false; this.wipe = null; this.polyAdd = false; this.renderAll(); return true; }
     return false;
   }
 }

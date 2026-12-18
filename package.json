@@ -1,6 +1,6 @@
 {
   "name": "et-motion",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "description": "ET-MOTION: a simple video editor with plugins (first plugin: Wedding Teaser)",

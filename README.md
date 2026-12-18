@@ -148,10 +148,19 @@ fonts, blue values):
   remove them with the bin icon on their section in Effect Controls): picture shape
   (2.76, 2.39, 2.35, 2.2, 2, 1.85 or a custom size), position, colour and opacity; drag the yellow
   edges on the Program monitor to size them and the middle to move the opening.
-- **Color page**: the clips of the timeline in a strip, a **node graph** (each node its own grade:
-  lift / gamma / gain / offset wheels, contrast, saturation, curves, a colour **qualifier** and a
-  **window** — ellipse, box or gradient — that limits it), and a **gallery** of stills to grab,
-  compare with a wipe and apply to other clips. Copy a grade, paste it, or give it to all clips.
+- **Color page**: the clips of the timeline in a strip, a **node graph** and a **gallery** of stills
+  to grab, compare with a wipe and apply to other clips. Copy a grade, paste it, or give it to all clips.
+  - **Nodes**: serial (`Alt+S`, before: `Shift+S`), **parallel** (`Alt+P`, their changes add up),
+    **layer** (`Alt+L`, the lower node on top) and **outside** (`Alt+O`, the same key turned inside
+    out). **Clip** nodes grade one clip; **Timeline** nodes grade every clip, after the clip's own.
+  - **Primaries**: lift / gamma / gain / offset as **wheels**, as **bars** (Y, R, G, B) or as
+    **log** wheels (shadow / midtone / highlight with low and high range); temperature, tint,
+    contrast, pivot, colour boost, shadows, highlights, saturation, hue, lum mix and **auto balance**.
+  - **RGB Mixer** (with monochrome and preserve brightness), **Curves** (custom and hue / sat / lum
+    curves, Sat vs Lum too), **Warper** (drag points on the hue / saturation grid).
+  - **Qualifier** in HSL, RGB or Luma, with clean black / clean white, invert, show and
+    highlight (`Shift+H`). **Window**: circle, box, **polygon** (click to add points) or gradient.
+    **Key**: how much of the node shows. **LUTs**: built-in looks or your own .cube on a node.
 - **Sound page**: a **console** with one strip per track and the master: EQ picture, gate /
   compressor / limiter lamps, pan knob, mute, solo, fader and meter. **Track effects**: a 4-band
   EQ with low and high cut (drag the points, wheel for Q), noise gate, compressor (with its curve),

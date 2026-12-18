@@ -10,7 +10,7 @@ import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { nestSounds } from "./nest.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume, setClipFx, updateMix } from "./meter.js";
-import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf } from "./edit.js";
+import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf, timelineNodes } from "./edit.js";
 import { colorFx, picFx } from "./effects.js";
 
 const POOL = 8;
@@ -305,7 +305,7 @@ export class Viewer {
     else if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
     else if (m?.kind === "image") { const im = this.image(m); if (im) { source = im; sw = im.naturalWidth; sh = im.naturalHeight; } }
     if (!source) return null;
-    const stack = this.bypass ? [] : gradeStack(lookFor(this.store.project, c, track), c.grade, colorFx(c), c.cnodes);
+    const stack = this.bypass ? [] : gradeStack(lookFor(this.store.project, c, track), c.grade, colorFx(c), c.cnodes, timelineNodes(this.store.project, c, track));
     const luts = stackLuts(stack);
     const ready = luts.every((x) => this.getLut(x));
     const bake = (st) => { const key = st.length ? JSON.stringify(st) + (ready ? "" : "~") : ""; return key ? this.gl.lut(key, () => bakeLut(st, (x) => this.getLut(x))) : null; };

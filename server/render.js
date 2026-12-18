@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { run, ffmpegPath, hasNvenc, hash, clamp, readJson } from "./util.js";
 import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parseCube, TRANSITIONS, motionOf, hasMotion, vignetteAt, colorStages, windowAt } from "../web/js/grade.js";
-import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf } from "../web/js/edit.js";
+import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf, timelineNodes } from "../web/js/edit.js";
 import { colorFx, picFx } from "../web/js/effects.js";
 import { picFxGraph } from "./fxrender.js";
 import { motionKeyed, propExpr, keysOf, valueAt } from "../web/js/keyframes.js";
@@ -432,7 +432,7 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
   }
   // colour (on the picture without its alpha)
   const look = lookFor(project, clip, track);
-  const stack = gradeStack(look, clip.grade, colorFx(clip), clip.cnodes);
+  const stack = gradeStack(look, clip.grade, colorFx(clip), clip.cnodes, timelineNodes(project, clip, track));
   const stages = colorStages(stack);
   const sp = spatial(stack);
   const col = [];
@@ -582,7 +582,7 @@ async function renderSegment(ctx, seg, o, signal) {
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,
   }));
   const key = hash({
-    v: RENDER_VERSION, W, H, fps, master, f0: seg.f0, N, bars, runs, ov: runs.length ? path.basename(ovDir) : "", look,
+    v: RENDER_VERSION, W, H, fps, master, f0: seg.f0, N, bars, runs, ov: runs.length ? path.basename(ovDir) : "", look, tnodes: project.tnodes || null,
     clip: desc(seg.clip), next: desc(seg.next), trans: seg.trans || null, layers,
   });
   const still = o.still;     // one frame as a picture (Export Frame), not a cached piece

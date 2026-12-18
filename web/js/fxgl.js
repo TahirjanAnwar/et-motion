@@ -16,8 +16,9 @@ in vec2 vt; out vec4 color;
 uniform sampler2D uSrc, uOrig, uImg;
 uniform highp sampler3D uLut;
 uniform int uEff; uniform vec4 uP0, uP1; uniform vec2 uRes; uniform float uSeed, uLutN;
+uniform vec2 uPoly[32]; uniform int uPolyN;
 
-// a Color page window: p0 = shape (0 none, 1 ellipse, 2 rectangle, 3 gradient), invert, soft (0..1),
+// a Color page window: p0 = shape (0 none, 1 ellipse, 2 rectangle, 3 gradient, 4 polygon in uPoly), invert, soft (0..1),
 // angle (radians); p1 = centre x, y, width, height (parts of the frame). Same maths as grade.js windowAt.
 float win(vec2 p, vec4 a, vec4 b) {
   if (a.x < 0.5) return 1.0;
@@ -25,7 +26,21 @@ float win(vec2 p, vec4 a, vec4 b) {
   vec2 q0 = vec2((p.x - b.x) * asp, p.y - b.y);
   vec2 q = vec2(c * q0.x - sn * q0.y, sn * q0.x + c * q0.y);
   float s = max(0.002, a.z), t;
-  if (a.x > 2.5) t = clamp((q.y + s) / (2.0 * s), 0.0, 1.0);
+  if (a.x > 3.5) {                                   // polygon: soft across its edges
+    if (uPolyN < 3) return a.y > 0.5 ? 1.0 : 0.0;
+    vec2 P = vec2(p.x * asp, p.y); bool inside = false; float dm = 1e9;
+    for (int i = 0; i < 32; i++) {
+      if (i >= uPolyN) break;
+      int j = i == 0 ? uPolyN - 1 : i - 1;
+      vec2 A = vec2(uPoly[i].x * asp, uPoly[i].y), B = vec2(uPoly[j].x * asp, uPoly[j].y);
+      if ((A.y > P.y) != (B.y > P.y) && P.x < (B.x - A.x) * (P.y - A.y) / (B.y - A.y) + A.x) inside = !inside;
+      vec2 d = B - A; float tt = clamp(dot(P - A, d) / max(dot(d, d), 1e-9), 0.0, 1.0);
+      dm = min(dm, length(P - A - tt * d));
+    }
+    float S = max(0.002, a.z * 0.15);
+    t = clamp(((inside ? -dm : dm) + S) / (2.0 * S), 0.0, 1.0);
+  }
+  else if (a.x > 2.5) t = clamp((q.y + s) / (2.0 * s), 0.0, 1.0);
   else {
     vec2 ax = max(vec2(1e-4), vec2(b.z * asp, b.w) * 0.5);
     float d = a.x > 1.5 ? max(abs(q.x) / ax.x, abs(q.y) / ax.y) : length(q / ax);
@@ -205,7 +220,7 @@ export class FxGL {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     this.prog = prog;
     this.u = {};
-    for (const n of ["uSrc", "uOrig", "uImg", "uLut", "uLutN", "uEff", "uP0", "uP1", "uRes", "uSeed"]) this.u[n] = gl.getUniformLocation(prog, n);
+    for (const n of ["uSrc", "uOrig", "uImg", "uLut", "uLutN", "uEff", "uP0", "uP1", "uRes", "uSeed", "uPoly", "uPolyN"]) this.u[n] = gl.getUniformLocation(prog, n);
     this.fbs = new Map();
   }
 
@@ -260,6 +275,9 @@ export class FxGL {
       gl.uniform1i(this.u.uEff, q.eff);
       gl.uniform4f(this.u.uP0, ...(q.p0 || [0, 0, 0, 0]));
       gl.uniform4f(this.u.uP1, ...(q.p1 || [0, 0, 0, 0]));
+      const pn = q.poly ? Math.min(32, q.poly.length) : 0;
+      gl.uniform1i(this.u.uPolyN, pn);
+      if (pn) { const fl = new Float32Array(64); q.poly.slice(0, 32).forEach((pt, i) => { fl[i * 2] = pt[0]; fl[i * 2 + 1] = pt[1]; }); gl.uniform2fv(this.u.uPoly, fl); }
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       src = dst;
     });
@@ -275,7 +293,7 @@ export { FX };
 // The pass of a Color page window: the node's LUT mixed in through the window's shape.
 export function windowPass(win, lut) {
   const w = { ...WIN_DEFAULT, ...win };
-  return { pass: { eff: 15, lut, p0: [WIN_SHAPES[w.shape] || 1, w.inv ? 1 : 0, w.soft / 100, (w.rot * Math.PI) / 180], p1: [w.cx, w.cy, w.w, w.h] } };
+  return { pass: { eff: 15, lut, p0: [WIN_SHAPES[w.shape] || 1, w.inv ? 1 : 0, w.soft / 100, (w.rot * Math.PI) / 180], p1: [w.cx, w.cy, w.w, w.h], poly: w.shape === "poly" ? w.pts || [] : null } };
 }
 export const lutPass = (lut) => ({ pass: { eff: 15, lut, p0: [0, 0, 0, 0], p1: [0, 0, 0, 0] } });
 export const vignettePass = (v) => ({ pass: { eff: 16, p0: [v.amt, v.mid, v.round, v.feather] } });

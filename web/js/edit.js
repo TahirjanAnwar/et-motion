@@ -139,6 +139,14 @@ export function lookFor(project, clip, track) {
   return track.kind === "video" || m?.kind === "video" ? project.settings.look : null;
 }
 
+// The timeline's Color page nodes go on every picture clip of the video tracks (not inside a nest's
+// clip: its clips got them inside it).
+export function timelineNodes(project, clip, track) {
+  if (clip.nest || !project.tnodes?.length) return null;
+  const m = project.media[clip.media];
+  return isVideoKind(track.kind) && (m?.kind === "video" || m?.kind === "image") ? project.tnodes : null;
+}
+
 // A clip on V1 fills the frame unless set to Fit; on the upper tracks it fits (whole picture shows).
 export const fitOf = (clip, track) => clip.fit || (track.kind === "layer" ? "fit" : "fill");
 
