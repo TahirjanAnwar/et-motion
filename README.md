@@ -119,6 +119,11 @@ fonts, blue values):
   curve (a Bezier key's handles move one by one, others move together; `Alt` breaks them apart).
   Animated effects export exactly as they play. Keys also show as small diamonds on the clip in
   the timeline.
+- **Level line on clips** (Classic timeline): the line across a clip is its volume (sound) or
+  opacity (pictures). Drag it up or down (hold `Shift` for fine steps); `Ctrl` + click on it adds a
+  keyframe; drag a keyframe dot to change its time and level; between two keyframes the line moves
+  both. The pointer shows what a drag does: arrow + ⇕ on the line, + ✥ on a keyframe, + a fade
+  sign on fade handles, red brackets at clip edges (trim).
 - **Video tracks**: V1 plus as many tracks above it as you like (Edit → Add track, or right-click
   a track → Add video track / Add audio track / Delete track). Clips on V2 and
   up are drawn over the tracks below, with their opacity and one of 27 **blend modes** (Normal,

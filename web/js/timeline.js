@@ -7,7 +7,7 @@ import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
 import { transitionWindows, edgeWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
 import { isFxDrag, dropFx, draggedFx, needsClip } from "./fxdrag.js";
-import { keyTimes } from "./keyframes.js";
+import { keyTimes, keysOf, valueAt, setKey, propDef, tlTimeOf, srcTimeOf } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 
@@ -57,6 +57,24 @@ export function fmtTC(s, fps = 25, neg = false) {
   const f = total % fps, sec = Math.floor(total / fps);
   return `${neg ? "-" : ""}${pad2(Math.floor(sec / 3600))}:${pad2(Math.floor(sec / 60) % 60)}:${pad2(sec % 60)}:${pad2(f)}`;
 }
+
+// Pointers like the big editors': the normal arrow with a small sign of what a drag does there.
+const svgCur = (body, hx = 1, hy = 1) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'>${body}</svg>`)}") ${hx} ${hy}, default`;
+const ARROW = "<path d='M1.5 1.5v14.5l3.6-3.4 2.4 5.6 2.3-1-2.4-5.4h5z' fill='#111' stroke='#fff' stroke-width='1.2' stroke-linejoin='round'/>";
+const BADGE = (d) => `<path d='${d}' fill='#111' stroke='#fff' stroke-width='1' stroke-linejoin='round'/>`;
+const CUR = {
+  // the level line: up / down
+  line: svgCur(ARROW + BADGE("M17.5 11.5l3 3.4h-2v4.2h2l-3 3.4-3-3.4h2v-4.2h-2z")),
+  // a keyframe on it: move it
+  key: svgCur(ARROW + BADGE("M17.5 11l2.3 2.4h-1.5v2.8h2.8v-1.5l2.4 2.3-2.4 2.3v-1.5h-2.8v2.8h1.5l-2.3 2.4-2.3-2.4h1.5v-2.8h-2.8v1.5l-2.4-2.3 2.4-2.3v1.5h2.8v-2.8h-1.5z")),
+  // Ctrl over the line: add a keyframe
+  add: svgCur(ARROW + BADGE("M16.5 12.5h2v3.5h3.5v2h-3.5v3.5h-2v-3.5h-3.5v-2h3.5z")),
+  // a fade handle
+  fade: svgCur(ARROW + "<rect x='13' y='13' width='9' height='9' fill='#ddd' stroke='#111' stroke-width='1'/><path d='M14 14h7v7z' fill='#555'/>"),
+  // a clip edge: the red trim brackets
+  trimL: svgCur("<path d='M10 4h-3.5v16h3.5' fill='none' stroke='#fff' stroke-width='3.4'/><path d='M10 4h-3.5v16h3.5' fill='none' stroke='#e03a3a' stroke-width='1.8'/><path d='M12 12h8m-2.6-2.8 2.8 2.8-2.8 2.8' fill='none' stroke='#fff' stroke-width='3'/><path d='M12 12h8m-2.6-2.8 2.8 2.8-2.8 2.8' fill='none' stroke='#e03a3a' stroke-width='1.6'/>", 7, 12),
+  trimR: svgCur("<path d='M14 4h3.5v16h-3.5' fill='none' stroke='#fff' stroke-width='3.4'/><path d='M14 4h3.5v16h-3.5' fill='none' stroke='#e03a3a' stroke-width='1.8'/><path d='M12 12h-8m2.6-2.8-2.8 2.8 2.8 2.8' fill='none' stroke='#fff' stroke-width='3'/><path d='M12 12h-8m2.6-2.8-2.8 2.8 2.8 2.8' fill='none' stroke='#e03a3a' stroke-width='1.6'/>", 17, 12),
+};
 
 const TOOL_CURSOR = { select: "default", ripple: "ew-resize", roll: "col-resize", rate: "ew-resize", razor: "crosshair", slip: "ew-resize", slide: "ew-resize", hand: "grab", type: "text" };
 
@@ -503,6 +521,31 @@ export class Timeline {
     return { y: hy, s, in: a, out: b, x0, x1 };
   }
 
+  // The level line of a Classic clip, like the big editors' rubber band: volume (dB) on sound, opacity
+  // (%) on pictures. toY: value -> y; fromDy: a move of dy pixels -> change of value.
+  bandGeo(r, c) {
+    if (!this.classic || r.track.kind === "caption") return null;
+    const y = r.y + 2, h = r.h - 4;
+    if (h <= 26) return null;
+    const body = y + STRIP, bodyH = h - STRIP, sound = isSoundKind(r.track.kind);
+    const toY = (v) => body + Math.round((sound ? Math.min(0.96, Math.max(0.04, 0.2 - v * 0.02)) : 1 - Math.max(0, Math.min(100, v)) / 100) * (bodyH - 2));
+    const fromDy = (dy) => (sound ? -dy / (bodyH - 2) / 0.02 : (-dy / (bodyH - 2)) * 100);
+    return { prop: sound ? "vol" : "opacity", sound, body, toY, fromDy, range: sound ? [-60, 6] : [0, 100] };
+  }
+
+  // The level line or one of its keys under the pointer: {kind "line" | "key", i (the key), ...bandGeo}.
+  bandAt(h) {
+    if (!h?.clip || h.edge || h.fade || !h.row) return null;
+    const bg = this.bandGeo(h.row, h.clip);
+    if (!bg || h.y < bg.body - 3) return null;
+    const c = h.clip, keys = keysOf(c, bg.prop) || [];
+    for (let i = 0; i < keys.length; i++) {
+      const kx = this.x(tlTimeOf(c, keys[i].t)), ky = bg.toY(keys[i].v);
+      if (Math.abs(kx - h.x) <= 5 && Math.abs(ky - h.y) <= 5) return { ...bg, kind: "key", i };
+    }
+    return Math.abs(bg.toY(valueAt(c, bg.prop, h.t)) - h.y) <= 4 ? { ...bg, kind: "line" } : null;
+  }
+
   drawClipClassic(g, r, c, sel) {
     const p = this.store.project;
     const x0 = this.x(c.start), x1 = this.x(c.start + c.dur);
@@ -532,11 +575,20 @@ export class Timeline {
       if (fi > 1) { g.beginPath(); g.moveTo(x0, body); g.lineTo(x0 + fi, body); g.lineTo(x0, y + h); g.closePath(); g.fill(); }
       if (fo > 1) { g.beginPath(); g.moveTo(x1, body); g.lineTo(x1 - fo, body); g.lineTo(x1, y + h); g.closePath(); g.fill(); }
     }
-    // the level line: opacity for pictures, volume for sound
-    if (strip && kind !== "caption") {
-      const lv = sound ? Math.min(0.96, Math.max(0.04, 0.2 - (Number(c.vol) || 0) * 0.02)) : 1 - Math.max(0, Math.min(100, c.opacity ?? 100)) / 100;
-      g.fillStyle = "rgba(0,0,0,.45)"; g.fillRect(x0, body + Math.round(lv * (bodyH - 2)) + 1, w, 1);
-      g.fillStyle = CL.band; g.fillRect(x0, body + Math.round(lv * (bodyH - 2)), w, 1);
+    // the level line (opacity for pictures, volume for sound), with its keys on it
+    const bg = this.bandGeo(r, c);
+    if (bg) {
+      const xa = Math.max(x0, HEAD - 2), xb = Math.min(x1, this.W + 2);
+      const line = () => { g.beginPath(); for (let x = xa; x <= xb + 1; x += 2) { const yy = bg.toY(valueAt(c, bg.prop, this.time(Math.min(x, xb)))) + 0.5; x === xa ? g.moveTo(x, yy) : g.lineTo(x, yy); } };
+      g.lineWidth = 1;
+      g.save(); g.translate(0, 1); line(); g.strokeStyle = "rgba(0,0,0,.45)"; g.stroke(); g.restore();
+      line(); g.strokeStyle = CL.band; g.stroke();
+      for (const k of keysOf(c, bg.prop) || []) {
+        const kx = this.x(tlTimeOf(c, k.t)), ky = bg.toY(k.v) + 0.5;
+        if (kx < x0 - 4 || kx > x1 + 4) continue;
+        g.beginPath(); g.arc(kx, ky, 3.2, 0, Math.PI * 2); g.fillStyle = "#e8e8e8"; g.fill();
+        g.lineWidth = 1; g.strokeStyle = "rgba(0,0,0,.6)"; g.stroke();
+      }
     }
     const ty = strip ? y + strip / 2 + 0.5 : y + h / 2;
     if (kind === "caption") {
@@ -574,7 +626,8 @@ export class Timeline {
     if (c.keys) {
       const ky = y + h - 6;
       g.fillStyle = "#f0f0f0";
-      for (const kt of keyTimes(c)) {
+      // keys of everything but the level line (that one shows its keys on the line)
+      for (const kt of keyTimes(c, Object.keys(c.keys).filter((pp) => pp !== bg?.prop))) {
         if (kt < c.start - 1e-6 || kt > c.start + c.dur + 1e-6) continue;
         const kx = this.x(kt);
         g.beginPath(); g.moveTo(kx, ky - 3.5); g.lineTo(kx + 3.5, ky); g.lineTo(kx, ky + 3.5); g.lineTo(kx - 3.5, ky); g.closePath(); g.fill();
@@ -981,6 +1034,21 @@ export class Timeline {
       this.drag = { mode: "fade", key: k, id: h.clip.id, x0: h.x, v0: h.clip[k] || 0, max: Math.min(k === "fadeIn" ? 10 : 15, h.clip.dur), snap: this.store.beginEdit() };
       return;
     }
+    // the level line: drag it up or down (between two keys: both of them), Ctrl + click adds a key;
+    // a key on it: drag it (value and time)
+    const band = tool === "select" ? this.bandAt(h) : null;
+    if (band) {
+      const c = h.clip, fps = this.store.fps;
+      if (!this.store.selection.has(c.id)) this.store.select(c.id);
+      if (band.kind === "line" && (e.ctrlKey || e.metaKey)) {
+        const at = Math.round(h.t * fps) / fps;
+        this.store.change(() => { const f = this.store.findClip(c.id); if (f) setKey(f.clip, band.prop, at, Math.round(valueAt(f.clip, band.prop, at) * 10) / 10, fps); }, { label: t("addRemoveKey") });
+        return;
+      }
+      this.drag = { mode: band.kind === "key" ? "bandkey" : "band", id: c.id, prop: band.prop, band, i: band.i, x0: h.x, y0: h.y, t: h.t,
+        keys0: (keysOf(c, band.prop) || []).map((k) => ({ ...k })), v0: propDef(band.prop).get(c), snap: this.store.beginEdit(), moved: false };
+      return;
+    }
     if (tool === "razor") {
       const at = this.snapT(h.t);
       this.store.change((p) => {
@@ -1014,9 +1082,13 @@ export class Timeline {
     if (!this.drag) {
       this.setHeadHover(this.headBtnAt(h));
       let cur = TOOL_CURSOR[this.tool] || "default";
-      // the normal arrow over clips, markers and the ruler; only a clip's or transition's edge (trim)
-      // shows the ↔ arrows
-      if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : "default";
+      // the normal arrow over clips, markers and the ruler; a sign next to it where a drag does
+      // something else: trim brackets at a clip's or transition's edge, the level line, its keys, fades
+      if (this.tool === "select") {
+        const band = this.bandAt(h), te = h?.trans && this.transEdge(h);
+        cur = h?.fade ? CUR.fade : h?.edge ? (h.edge === "l" ? CUR.trimL : CUR.trimR) : te ? (te === "l" ? CUR.trimL : CUR.trimR)
+          : band ? (band.kind === "key" ? CUR.key : e.ctrlKey || e.metaKey ? CUR.add : CUR.line) : "default";
+      }
       if (["ripple", "roll", "rate"].includes(this.tool) && !h?.edge) cur = "default";
       this.canvas.style.cursor = cur;
       if (this.tool === "razor" && h?.clip) { this.razorX = this.x(this.snapT(h.t)); this.invalidate(); } else if (this.razorX !== undefined) { this.razorX = undefined; this.invalidate(); }
@@ -1059,6 +1131,46 @@ export class Timeline {
       const id = w.side ? w.clip.id : w.b.id, k = w.side === "out" ? "transOut" : "trans";
       this.store.change((p) => { for (const tr of p.tracks) { const c = tr.clips.find((q) => q.id === id); if (c?.[k]) c[k].dur = F / fps; } }, { undo: false });
       this.tellHint(`${t("duration")}: ${(F / fps).toFixed(2)} s`);
+      return;
+    }
+    if (d.mode === "band" || d.mode === "bandkey") {
+      const dy = h.y - d.y0, dx = h.x - d.x0;
+      if (!d.moved && Math.abs(dy) < 2 && Math.abs(dx) < 3) return;
+      d.moved = true;
+      // Shift: five times finer (the moment Shift goes down, the drag starts again from there)
+      if (e.shiftKey !== !!d.fine) { d.fine = e.shiftKey; d.yBase = h.y; d.dvBase = d.dvLast || 0; }
+      const dv = (d.dvBase || 0) + d.band.fromDy(h.y - (d.yBase ?? d.y0)) * (d.fine ? 0.2 : 1);
+      d.dvLast = dv;
+      const [lo, hi] = d.band.range, fps = this.store.fps;
+      const cl = (v) => Math.round(Math.max(lo, Math.min(hi, v)) * 10) / 10;
+      let shown = null;
+      this.store.change(() => {
+        const f = this.store.findClip(d.id); if (!f) return;
+        const c = f.clip, ks = d.keys0;
+        if (d.mode === "band" && !ks.length) { shown = cl(d.v0 + dv); propDef(d.prop).set(c, shown); return; }
+        const list = ks.map((k) => ({ ...k }));
+        if (d.mode === "band") {
+          // the part between two keys moves both; before the first or after the last key only that one
+          const st = srcTimeOf(c, d.t);
+          let a = -1;
+          for (let i = 0; i < ks.length; i++) if (ks[i].t <= st) a = i;
+          const idx = a < 0 ? [0] : a >= ks.length - 1 ? [ks.length - 1] : [a, a + 1];
+          for (const i of idx) list[i].v = cl(ks[i].v + dv);
+          shown = list[idx[0]].v;
+        } else {
+          const k = list[d.i];
+          k.v = shown = cl(ks[d.i].v + dv);
+          // its time: on a frame, between its neighbours, inside the clip
+          const tl = Math.round((tlTimeOf(c, ks[d.i].t) + dx / this.pps) * fps) / fps;
+          let st = srcTimeOf(c, Math.max(c.start, Math.min(c.start + c.dur, tl)));
+          const gap = 0.5 / fps;
+          if (d.i > 0) st = Math.max(st, ks[d.i - 1].t + gap);
+          if (d.i < ks.length - 1) st = Math.min(st, ks[d.i + 1].t - gap);
+          k.t = Math.round(st * fps * 1000) / (fps * 1000);
+        }
+        (c.keys ||= {})[d.prop] = list;
+      }, { undo: false });
+      if (shown !== null) this.tellHint(`${t(d.band.sound ? "level" : "opacity")}: ${d.band.sound && shown > 0 ? "+" : ""}${shown}${d.band.sound ? " dB" : " %"}`);
       return;
     }
     if (d.mode === "fade") {
@@ -1168,6 +1280,7 @@ export class Timeline {
     if (!d) return;
     if (d.mode === "mix") { this.store.endEdit(d.snap, t("mix")); return; }
     if (d.mode === "fade") { this.store.endEdit(d.snap, t(d.key)); return; }
+    if (d.mode === "band" || d.mode === "bandkey") { if (d.moved) this.store.endEdit(d.snap, t(d.band.sound ? "level" : "opacity")); return; }
     if (d.mode === "trans-dur") { if (d.moved) this.store.endEdit(d.snap, t("transition") + " · " + t("duration")); return; }
     if (d.mode === "box") {
       if (this.box) { this.box = null; this.invalidate(); return; }
