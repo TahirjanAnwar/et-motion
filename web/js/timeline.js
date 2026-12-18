@@ -1325,7 +1325,7 @@ export class Timeline {
         }
         for (const tr of p.tracks) {
           for (const c of tr.clips) {
-            if (c.id === pv.id) { Object.assign(c, (({ others, id, ...rest }) => rest)(pv)); changed.push([tr, c]); }
+            if (c.id === pv.id) { Object.assign(c, (({ others, id, ...rest }) => rest)(pv)); if (pv.speed !== undefined) delete c.speedOff; changed.push([tr, c]); }
             if (pv.others?.[c.id] && c.id !== pv.id) { Object.assign(c, pv.others[c.id]); changed.push([tr, c]); }
           }
         }

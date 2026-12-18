@@ -63,9 +63,9 @@ export class EffectsBrowser {
           ...FX_IDS.filter((k) => FX[k].group === g).map((k) => ({ name: t("fx_" + k), ...this.act(t("addEffect") + " " + t("fx_" + k), (c) => { c.fx = [...(c.fx || []), newFx(k)]; }) })),
         ] })),
         { id: "v-time", name: t("fxTime"), items: [
-          { name: t("slowMo50"), ...this.act(t("speed"), (c) => { c.speed = 0.5; }) },
-          { name: t("slowMo25"), ...this.act(t("speed"), (c) => { c.speed = 0.25; }) },
-          { name: t("realSpeed"), ...this.act(t("speed"), (c) => { c.speed = 1; }) },
+          { name: t("slowMo50"), ...this.act(t("speed"), (c) => { c.speed = 0.5; delete c.speedOff; }) },
+          { name: t("slowMo25"), ...this.act(t("speed"), (c) => { c.speed = 0.25; delete c.speedOff; }) },
+          { name: t("realSpeed"), ...this.act(t("speed"), (c) => { c.speed = 1; delete c.speedOff; }) },
         ] },
         { id: "v-smart", name: t("fxSmart"), items: [
           { name: t("removeBg"), sel: true, run: () => this.a.removeBg?.() },

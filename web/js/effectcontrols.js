@@ -824,18 +824,28 @@ export class EffectControls {
         track.kind === "layer" ? P.select(t("blendMode"), c.blend || "normal", blendOpts, upd((cl, v) => { if (v === "normal") delete cl.blend; else cl.blend = v; }))
           : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))), ["opacity"]));
       const speedRow = P.num(t("speed"), Math.round((c.speed || 1) * 100), [10, 1000, 1], upd((cl, v, pp) => {
-        cl.speed = v / 100;
+        cl.speed = v / 100; delete cl.speedOff;
         const lim = media?.duration || Infinity;
         if (cl.in + cl.dur * cl.speed > lim) cl.dur = Math.max(1 / pp.settings.fps, (lim - cl.in) / cl.speed);
       }), { def: 100, fmt: (v) => v + "%" });
       const speedBtns = P.buttons(...[1, 0.5, 0.25].map((sp) => h("button", { class: "small" + ((c.speed || 1) === sp ? " on" : ""), onclick: () => this.store.change(() => {
         const f = this.store.findClip(c.id); if (!f) return;
-        f.clip.speed = sp;
+        f.clip.speed = sp; delete f.clip.speedOff;
         const lim = media?.duration || Infinity;
         if (f.clip.in + f.clip.dur * sp > lim) f.clip.dur = Math.max(1 / p.settings.fps, (lim - f.clip.in) / sp);
       }, { label: t("speed") }) }, Math.round(sp * 100) + "%")));
       const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
-      if (!adj) box.append(P.section("timeremap", t("timeRemap"), { defaultOpen: false, onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
+      // Time Remapping's fx: off plays the clip at 100% (its speed is kept in speedOff and comes back
+      // when switched on); the clip keeps its place and length on the timeline
+      const remap = upd((cl, v, pp) => {
+        if (!v) { if (cl.speedOff === undefined) { cl.speedOff = cl.speed || 1; cl.speed = 1; } return; }
+        if (cl.speedOff === undefined) return;
+        cl.speed = cl.speedOff; delete cl.speedOff;
+        const lim = media?.duration || Infinity;
+        if (cl.in + cl.dur * cl.speed > lim) cl.dur = Math.max(1 / pp.settings.fps, (lim - cl.in) / cl.speed);
+      });
+      if (!adj) box.append(P.section("timeremap", t("timeRemap"), { defaultOpen: false, fxOn: c.speedOff === undefined, onFx: remap,
+        onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.speed = 1; delete f.clip.speedOff; } } }, speedRow, speedBtns, warn));
       if (c.stab) box.append(this.selectable(this.stabSection(c, upd), c.id, "stab"));
       if (c.matte) box.append(this.selectable(this.matteSection(c, upd), c.id, "matte"));
       if (c.erase) box.append(this.selectable(this.eraseSection(c, upd), c.id, "erase"));

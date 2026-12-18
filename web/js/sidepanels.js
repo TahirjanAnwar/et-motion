@@ -115,7 +115,7 @@ export class PropertiesPanel {
       btn.onclick = () => {
         contextMenu(...below(btn), [25, 50, 75, 100, 150, 200, 400].map((v) => ({ label: v + "%", checked: v === speed, onClick: () => store.change(() => {
           const f = store.findClip(c.id); if (!f) return;
-          f.clip.speed = v / 100;
+          f.clip.speed = v / 100; delete f.clip.speedOff;
           const lim = media.duration || Infinity;
           if (f.clip.in + f.clip.dur * f.clip.speed > lim) f.clip.dur = Math.max(1 / fps, (lim - f.clip.in) / f.clip.speed);
         }, { label: t("speed") }) })));
