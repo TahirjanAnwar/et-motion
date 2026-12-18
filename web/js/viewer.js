@@ -3,7 +3,7 @@
 import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, colorStages } from "./grade.js";
 import { windowPass, lutPass, vignettePass } from "./fxgl.js";
-import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts } from "./keyframes.js";
+import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts, cropAt } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
@@ -424,7 +424,7 @@ export class Viewer {
         light = { P: lightParams(rl, mw / mh, !!f), depth: f ? { img: f.img, w: f.meta.w, h: f.meta.h } : null };
       }
     }
-    return { source, adjust: source === "below", sw, sh, fit: source === "below" ? "fill" : fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(fxAt(c, this.t)), stab, mb, matte, patch, sky, light };
+    return { source, adjust: source === "below", sw, sh, fit: source === "below" ? "fill" : fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), crop: cropAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(fxAt(c, this.t)), stab, mb, matte, patch, sky, light };
   }
 
   // The picture of result `key` for source time t: {img, meta}, or null while it loads (then the

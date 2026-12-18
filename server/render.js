@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { run, ffmpegPath, hasNvenc, hash, clamp, readJson } from "./util.js";
-import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parseCube, TRANSITIONS, motionOf, hasMotion, vignetteAt, colorStages, windowAt } from "../web/js/grade.js";
+import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parseCube, TRANSITIONS, motionOf, hasMotion, cropOf, vignetteAt, colorStages, windowAt } from "../web/js/grade.js";
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf, timelineNodes } from "../web/js/edit.js";
 import { colorFx, picFx } from "../web/js/effects.js";
 import { picFxGraph } from "./fxrender.js";
@@ -162,7 +162,8 @@ function splitKeyedFx(segs, fps) {
   for (const sg of segs) {
     const clips = [sg.clip, sg.next, ...(sg.layers || []).flatMap((u) => [u.clip, u.win?.A, u.win?.B])].filter((c) => c && fxKeyed(c));
     if (!clips.length) { out.push(sg); continue; }
-    const sig = (f) => JSON.stringify(clips.map((c) => fxAt(c, f / fps).fx));
+    // (keyed crop counts too: fxAt writes it into motion)
+    const sig = (f) => JSON.stringify(clips.map((c) => { const z = fxAt(c, f / fps); return [z.fx, z.motion]; }));
     const cuts = [sg.f0];
     if (!sg.trans) { let prev = sig(sg.f0); for (let f = sg.f0 + 1; f < sg.f1; f++) { const s2 = sig(f); if (s2 !== prev) { cuts.push(f); prev = s2; } } }
     cuts.push(sg.f1);
@@ -443,7 +444,8 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
   const op = clip.opacity ?? 100;
   const pfx = picFx(clip);
   const vfxOn = hasVfx(clip);
-  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha || vfxOn;
+  const crop = cropOf(clip);
+  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha || vfxOn || !!crop;
   if (fit) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic`, "format=yuva444p10le", `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`);
   else if (!adjust) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
   if (clip.push) {
@@ -502,16 +504,25 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
   graph += `[${out}g];[${out}g][${out}a]alphamerge,format=yuva444p10le`;
   // picture effects (blur, mosaic, crop ...), on the clip's own frame
   graph += picFxGraph(o, pfx, N, args, out);
+  // Crop (Motion, like the big editors): the edges become see-through; the frame keeps its size.
+  // (Keyed crop: the export is cut into still pieces, splitKeyedFx.)
+  if (crop) {
+    const cL = Math.round(W * crop.l), cT = Math.round(H * crop.t), cR = Math.round(W * crop.r), cB = Math.round(H * crop.b);
+    graph += `,crop=${Math.max(2, W - cL - cR)}:${Math.max(2, H - cT - cB)}:${cL}:${cT},pad=${W}:${H}:${cL}:${cT}:color=black@0`;
+  }
   // Motion
   const k = H / project.settings.height;
   if (still) {
     const m = motionOf(clip);
-    const sw = Math.max(2, Math.round((W * m.scale) / 100 / 2) * 2), sh = Math.max(2, Math.round((H * m.scale) / 100 / 2) * 2);
-    const rad = ((m.rot * Math.PI) / 180).toFixed(6);
+    const sw = Math.max(2, Math.round((W * m.sx) / 100 / 2) * 2), sh = Math.max(2, Math.round((H * m.scale) / 100 / 2) * 2);
+    const r0 = (m.rot * Math.PI) / 180, rad = r0.toFixed(6);
+    // the anchor point lands on the position: the picture's centre goes to position − R·(scale·anchor)
+    const ax = (m.ax * m.sx) / 100, ay = (m.ay * m.scale) / 100;
+    const dX = ax * Math.cos(r0) - ay * Math.sin(r0), dY = ax * Math.sin(r0) + ay * Math.cos(r0);
     graph += `,scale=${sw}:${sh}:flags=bicubic`;
     if (m.rot) graph += `,rotate=a=${rad}:ow='rotw(${rad})':oh='roth(${rad})':c=none`;
     graph += `[${out}m];color=c=black@0:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p10le[${out}k];` +
-      `[${out}k][${out}m]overlay=x='(W-w)/2+${(m.x * k).toFixed(2)}':y='(H-h)/2+${(m.y * k).toFixed(2)}':format=yuv444p10:eof_action=pass,format=yuva444p10le`;
+      `[${out}k][${out}m]overlay=x='(W-w)/2+${((m.x - dX) * k).toFixed(2)}':y='(H-h)/2+${((m.y - dY) * k).toFixed(2)}':format=yuv444p10:eof_action=pass,format=yuva444p10le`;
   } else if (keyed) {
     // keyframed Motion: the four corners follow the keys frame by frame (the same maths as the preview).
     // Motion blur: every frame is drawn S times across the shutter and the S pictures are averaged.
@@ -521,12 +532,15 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
     const st = MB > 1 ? `(${base}+(floor(in/${MB})+(mod(in,${MB})+0.5)/${MB}*${fx(shut)}-${fx(shut / 2)})*${fx(speed / fps)})`
       : `(${base}+in*${fx(speed / fps)})`;
     const X = propExpr(clip, "x", st), Y = propExpr(clip, "y", st), S = propExpr(clip, "scale", st), R = propExpr(clip, "rot", st);
+    const SX = clip.motion?.uni === false ? propExpr(clip, "sw", st) : S;
+    const AX = propExpr(clip, "ax", st), AY = propExpr(clip, "ay", st);
     const hw = W / 2 + 1, hh = H / 2 + 1;
-    const cs = `cos((${R})*PI/180)`, sn = `sin((${R})*PI/180)`, sc = `((${S})/100)`;
-    const corner = (dx, dy) => [
-      `${hw}+(${X})*${fx(k)}+${sc}*(${dx}*${cs}-(${dy})*${sn})`,
-      `${hh}+(${Y})*${fx(k)}+${sc}*(${dx}*${sn}+(${dy})*${cs})`,
-    ];
+    const cs = `cos((${R})*PI/180)`, sn = `sin((${R})*PI/180)`, sxc = `((${SX})/100)`, syc = `((${S})/100)`;
+    // a corner of the picture: (corner − anchor) scaled (width, height), turned, moved to the position
+    const corner = (dx, dy) => {
+      const u = `((${dx})-(${AX})*${fx(k)})*${sxc}`, v = `((${dy})-(${AY})*${fx(k)})*${syc}`;
+      return [`${hw}+(${X})*${fx(k)}+${u}*${cs}-${v}*${sn}`, `${hh}+(${Y})*${fx(k)}+${u}*${sn}+${v}*${cs}`];
+    };
     const c4 = [corner(-hw, -hh), corner(hw, -hh), corner(-hw, hh), corner(hw, hh)];
     const opts = c4.flatMap(([x, y], i) => [`x${i}='${x}'`, `y${i}='${y}'`]).join(":");
     if (MB > 1) graph += `,fps=${fps * MB}`;

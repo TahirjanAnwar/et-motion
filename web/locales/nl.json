@@ -1502,5 +1502,13 @@
  "addToTimeline": "Aan de tijdlijn toevoegen",
  "addToTimelineHelp": "Aan het eind, na elkaar: video's en afbeeldingen op V1, geluiden op A1.",
  "nPicked": "{n} gekozen",
- "pickFiles": "Vink de bestanden of mappen aan om te importeren."
+ "pickFiles": "Vink de bestanden of mappen aan om te importeren.",
+ "scaleHeight": "Schaal hoogte",
+ "scaleWidth": "Schaal breedte",
+ "uniformScale": "Uniform schalen",
+ "anchorPoint": "Ankerpunt",
+ "cropLeft": "Links bijsnijden",
+ "cropTop": "Boven bijsnijden",
+ "cropRight": "Rechts bijsnijden",
+ "cropBottom": "Onder bijsnijden"
 }

@@ -4,7 +4,7 @@
 import { h, confirmBox } from "./dialogs.js";
 import { icon } from "./icons.js";
 import { t } from "./i18n.js";
-import { keysOf, valueAt, setValue, toggleKeys, setKey, removeKeyAt, keyIndex, srcTimeOf, tlTimeOf } from "./keyframes.js";
+import { keysOf, valueAt, setValue, toggleKeys, setKey, removeKeyAt, keyIndex, srcTimeOf, tlTimeOf, propDef } from "./keyframes.js";
 
 const OPEN_KEY = "etm-open-sections";
 const openState = new Map(Object.entries(JSON.parse(localStorage.getItem(OPEN_KEY) || "{}")));
@@ -140,52 +140,67 @@ export class Props {
   // A number that can change over time (keyframes): the stopwatch turns keys on/off, the value is the
   // one at the playhead (changing it sets a key there), ◀ ◆ ▶ go to / add / remove keys, and the lane
   // on the right shows the keys over the clip. ctx = {id, getTime, seek, rows, lane(canvas, prop)}.
-  keyed(name, ctx, prop, range, { fmt, def, hint } = {}) {
+  keyed(name, ctx, prop, range, { fmt, def, hint, off = 0, disabled = false } = {}) {
+    // prop: one property, or two shown on one line (Position X Y, Anchor Point X Y) keyed together;
+    // off: what is added for showing (Position shows pixels from the corner, kept from the centre)
+    const props = [].concat(prop), pair = props.length > 1;
+    const offOf = (i) => [].concat(off)[i] ?? [].concat(off)[0] ?? 0;
+    const defOf = (i) => (Array.isArray(def) ? def[i] : def);
     const store = this.store, fps = store.fps;
     const clipNow = () => store.findClip(ctx.id)?.clip;
     const tAt = () => { const c = clipNow(), tl = ctx.getTime(); return c ? Math.max(c.start, Math.min(c.start + c.dur - 1 / fps, tl)) : tl; };
     const c0 = clipNow();
-    const keyed = !!keysOf(c0, prop);
+    const anyKeys = (c) => props.some((p) => keysOf(c, p));
+    const keyed = anyKeys(c0);
     const edit = (fn, label) => store.change(() => { const f = store.findClip(ctx.id); if (f) fn(f.clip); }, { label });
     const r2 = (x) => Math.round(x * 100) / 100;
-    const val = this.value(r2(valueAt(c0, prop, tAt())), range, (pp, v) => { const f = store.findClip(ctx.id); if (f) setValue(f.clip, prop, tAt(), v, fps); }, { fmt, label: name, def });
+    const vals = props.map((p, i) => this.value(r2(valueAt(c0, p, tAt()) + offOf(i)), [range[0] + offOf(i), range[1] + offOf(i), range[2]],
+      (pp, v) => { const f = store.findClip(ctx.id); if (f) setValue(f.clip, p, tAt(), v - offOf(i), fps); },
+      { fmt, label: name, def: defOf(i) !== undefined ? defOf(i) + offOf(i) : undefined }));
     // turning the stopwatch off deletes the keys (asked first), keeping the value at the playhead
     const sw = h("button", { class: "stopwatch" + (keyed ? " on" : ""), title: t("toggleAnim"), onclick: async () => {
-      if (keysOf(clipNow(), prop) && !(await confirmBox(t("stopwatchOff"), t("delete")))) return;
-      edit((c) => toggleKeys(c, prop, tAt(), fps), t("toggleAnim") + " · " + name);
+      const had = anyKeys(clipNow());
+      if (had && !(await confirmBox(t("stopwatchOff"), t("delete")))) return;
+      edit((c) => { for (const p of props) if (!!keysOf(c, p) === had) toggleKeys(c, p, tAt(), fps); }, t("toggleAnim") + " · " + name);
     } }, "⏱");
     const jump = (dir) => {
       const c = clipNow(); if (!c) return;
-      const list = (keysOf(c, prop) || []).map((k) => tlTimeOf(c, k.t)).filter((x) => x >= c.start - 1e-6 && x <= c.start + c.dur + 1e-6);
+      const list = [...new Set(props.flatMap((p) => (keysOf(c, p) || []).map((k) => tlTimeOf(c, k.t))))].filter((x) => x >= c.start - 1e-6 && x <= c.start + c.dur + 1e-6).sort((a, b) => a - b);
       const now = ctx.getTime();
       const target = dir > 0 ? list.find((x) => x > now + 1e-3) : list.reverse().find((x) => x < now - 1e-3);
       if (target !== undefined) ctx.seek(target);
     };
-    const onKey = () => { const c = clipNow(); return !!c && keyIndex(keysOf(c, prop), srcTimeOf(c, tAt()), fps) >= 0; };
+    const onKey = () => { const c = clipNow(); return !!c && props.some((p) => keyIndex(keysOf(c, p), srcTimeOf(c, tAt()), fps) >= 0); };
     const add = h("button", { class: "kf-btn kf-add", title: t("addRemoveKey"), onclick: () => edit((c) => {
-      if (onKey()) removeKeyAt(c, prop, tAt(), fps); else setKey(c, prop, tAt(), valueAt(c, prop, tAt()), fps);
+      const here = onKey();
+      for (const p of props) { if (here) removeKeyAt(c, p, tAt(), fps); else setKey(c, p, tAt(), valueAt(c, p, tAt()), fps); }
     }, t("addRemoveKey") + " · " + name) }, "◆");
-    const nav = h("span", { class: "kf-btns" + (keyed ? "" : " off") },
-      h("button", { class: "kf-btn", title: t("prevKey"), onclick: () => jump(-1) }, "◀"), add,
-      h("button", { class: "kf-btn", title: t("nextKey"), onclick: () => jump(1) }, "▶"));
+    // reset (like the big editors' ↺ on every line): the keys go, the value goes back to its default
+    const reset = def === undefined ? h("span", { class: "kf-btn kf-reset" }) : h("button", { class: "kf-btn kf-reset", title: t("reset") + " · " + name, onclick: () => edit((c) => {
+      props.forEach((p, i) => { if (c.keys?.[p]) { delete c.keys[p]; if (!Object.keys(c.keys).length) delete c.keys; } propDef(p).set(c, defOf(i)); });
+    }, t("reset") + " · " + name) }, "↺");
+    const nav = h("span", { class: "kf-btns" },
+      h("span", { class: "kf-nav" + (keyed ? "" : " off") },
+        h("button", { class: "kf-btn", title: t("prevKey"), onclick: () => jump(-1) }, "◀"), add,
+        h("button", { class: "kf-btn", title: t("nextKey"), onclick: () => jump(1) }, "▶")), reset);
     const lane = h("canvas", { class: "kf-lane" });
-    // with keys, the name opens the value graph
-    const open = keyed && ctx.graphOpen?.(prop);
-    const nameEl = keyed && ctx.graph
-      ? h("span", { class: "name kf-twirl", title: t("valueGraph"), onclick: () => ctx.toggleGraph(prop) }, h("span", { class: "twirl" }, open ? "▾" : "▸"), " " + name)
+    // with keys, the name opens the value graph (one value per line only)
+    const open = keyed && !pair && ctx.graphOpen?.(props[0]);
+    const nameEl = keyed && !pair && ctx.graph
+      ? h("span", { class: "name kf-twirl", title: t("valueGraph"), onclick: () => ctx.toggleGraph(props[0]) }, h("span", { class: "twirl" }, open ? "▾" : "▸"), " " + name)
       : h("span", { class: "name" }, name);
-    const row = h("div", { class: "prop kf-row", title: hint || "" }, sw, nameEl, h("span", { class: "ctl" }, val), nav, lane);
-    const drawLane = ctx.lane(lane, prop);
+    const row = h("div", { class: "prop kf-row" + (pair ? " kf-pair" : "") + (disabled ? " dis" : ""), title: hint || "" }, sw, nameEl, h("span", { class: "ctl" }, ...vals), nav, lane);
+    const drawLane = ctx.lane(lane, pair ? props : props[0]);
     let drawGraph = null, graphRow = null;
     if (open) {
       const gc = h("canvas", { class: "kf-graph" });
       graphRow = h("div", { class: "prop kf-graph-row" }, gc);
-      drawGraph = ctx.graph(gc, prop, range);
+      drawGraph = ctx.graph(gc, props[0], range);
     }
     ctx.rows.push({
       update: () => {
         const c = clipNow(); if (!c) return;
-        if (!this.panel.editing) val.set(r2(valueAt(c, prop, tAt())));
+        if (!this.panel.editing) props.forEach((p, i) => vals[i].set(r2(valueAt(c, p, tAt()) + offOf(i))));
         add.classList.toggle("on", onKey());
         drawLane();
         drawGraph?.();

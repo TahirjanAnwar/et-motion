@@ -1502,5 +1502,13 @@
  "addToTimeline": "Zaman çizelgesine ekle",
  "addToTimelineHelp": "Sona, art arda: videolar ve resimler V1'e, sesler A1'e.",
  "nPicked": "{n} seçildi",
- "pickFiles": "İçe aktarılacak dosya veya klasörleri işaretleyin."
+ "pickFiles": "İçe aktarılacak dosya veya klasörleri işaretleyin.",
+ "scaleHeight": "Yükseklik Ölçeği",
+ "scaleWidth": "Genişlik Ölçeği",
+ "uniformScale": "Tekdüze Ölçek",
+ "anchorPoint": "Bağlantı Noktası",
+ "cropLeft": "Soldan Kırp",
+ "cropTop": "Üstten Kırp",
+ "cropRight": "Sağdan Kırp",
+ "cropBottom": "Alttan Kırp"
 }

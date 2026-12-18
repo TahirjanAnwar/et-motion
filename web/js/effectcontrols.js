@@ -81,7 +81,7 @@ export class EffectControls {
   fitWide() {
     const w = this.el.clientWidth, on = this.tlOn && w >= 320;
     this.el.classList.toggle("wide", on);
-    if (on) this.el.style.setProperty("--kfpx", Math.round(Math.max(70, Math.min(w - 240, (w * this.kfw) / 100))) + "px");
+    if (on) this.el.style.setProperty("--kfpx", Math.round(Math.max(70, Math.min(w - 280, (w * this.kfw) / 100))) + "px");
     this.onTime();
   }
 
@@ -291,7 +291,8 @@ export class EffectControls {
       let best = null;
       for (const it of items) { const d = Math.abs(X(c, tlTimeOf(c, it.k.t), w) - x); if (d < 7 && (!best || d < best.d)) best = { it, d }; }
       if (!best) return null;
-      const list = summary ? items.filter((it) => Math.abs(it.k.t - best.it.k.t) < 1e-4) : [best.it];
+      // a summary lane, or one line with two values (Position X Y): every key at that time
+      const list = summary || props.length > 1 ? items.filter((it) => Math.abs(it.k.t - best.it.k.t) < 1e-4) : [best.it];
       return list.map((it) => ({ id, prop: it.prop, t: it.k.t }));
     };
     canvas.addEventListener("pointerdown", (e) => {
@@ -782,24 +783,43 @@ export class EffectControls {
     const setOff = (cl, k, off) => { cl.off = { ...(cl.off || {}) }; if (off) cl.off[k] = true; else delete cl.off[k]; if (!Object.keys(cl.off).length) delete cl.off; };
     const dropKeys = (cl, props) => { if (!cl.keys) return; for (const k of props) delete cl.keys[k]; if (!Object.keys(cl.keys).length) delete cl.keys; };
     const adj = c.type === "adjust";       // an adjustment layer: what it changes is everything below it
-    box.append(h("div", { class: "prop-cat" }, adj ? t("adjustLayer") : isVideoKind(track.kind) ? t("video") : track.kind === "overlay" ? t("graphics") : t("audio")),
-      h("div", { class: "hint pad-x", dir: "ltr" }, `${fmtTC(c.start, p.settings.fps)} → ${fmtTC(c.start + c.dur, p.settings.fps)}  ·  ${c.dur.toFixed(2)} s`));
+    // (the clip's time shows on the clip bar of the keyframe timeline, like the big editors)
+    box.append(h("div", { class: "prop-cat", title: `${fmtTC(c.start, p.settings.fps)} → ${fmtTC(c.start + c.dur, p.settings.fps)} · ${c.dur.toFixed(2)} s` }, adj ? t("adjustLayer") : isVideoKind(track.kind) ? t("video") : track.kind === "overlay" ? t("graphics") : t("audio")));
 
     if (isVideoKind(track.kind)) {
       box.append(this.laneHead(c));
-      box.append(sum(P.section("motion", t("motion"), { fxOn: !c.off?.motion, onFx: upd((cl, v) => setOff(cl, "motion", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.motion; f.clip.push = false; delete f.clip.fit; dropKeys(f.clip, ["x", "y", "scale", "rot"]); } } },
-        adj ? h("div", { class: "hint small pad-x" }, t("adjustHint")) : P.select(t("frameFit"), fitOf(c, track), [["fill", t("fitFill")], ["fit", t("fitWhole")]], upd((cl, v) => { cl.fit = v; })),
-        P.keyed(t("positionX"), ctx, "x", [-8000, 8000, 1], { def: 0 }),
-        P.keyed(t("positionY"), ctx, "y", [-8000, 8000, 1], { def: 0 }),
-        P.keyed(t("scale"), ctx, "scale", [1, 1000, 0.5], { def: 100, fmt: (v) => v + "%" }),
-        P.keyed(t("rotation"), ctx, "rot", [-3600, 3600, 0.5], { def: 0, fmt: (v) => v + "°" }),
+      // Motion like the big editors: Position (X Y), Scale (and Scale Width when Uniform Scale is off),
+      // Rotation, Anchor Point (X Y), Crop; shown in pixels from the frame's corner as they do
+      const MP = ["x", "y", "scale", "sw", "rot", "ax", "ay", "cl", "ct", "cr", "cb"];
+      const half = [p.settings.width / 2, p.settings.height / 2], uni = c.motion?.uni !== false;
+      const uniBox = h("input", { type: "checkbox", checked: uni });
+      uniBox.onchange = () => this.store.change(() => {
+        const f = this.store.findClip(c.id); if (!f) return;
+        const m = { ...(f.clip.motion || {}) };
+        if (uniBox.checked) delete m.uni; else { m.uni = false; m.sw = m.scale ?? 100; }
+        f.clip.motion = m;
+      }, { label: t("uniformScale") });
+      const pct = (v) => v + " %";
+      box.append(sum(P.section("motion", t("motion"), { defaultOpen: false, fxOn: !c.off?.motion, onFx: upd((cl, v) => setOff(cl, "motion", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.motion; f.clip.push = false; delete f.clip.fit; dropKeys(f.clip, MP); } } },
+        adj ? h("div", { class: "hint small pad-x" }, t("adjustHint")) : null,
+        P.keyed(t("position"), ctx, ["x", "y"], [-20000, 20000, 0.1], { def: [0, 0], off: half }),
+        P.keyed(uni ? t("scale") : t("scaleHeight"), ctx, "scale", [0, 10000, 0.1], { def: 100 }),
+        P.keyed(t("scaleWidth"), ctx, "sw", [0, 10000, 0.1], { def: 100, disabled: uni }),
+        h("div", { class: "prop" }, h("span"), h("span"), h("span", { class: "ctl" }, h("label", { class: "ec-check" }, uniBox, h("span", {}, t("uniformScale"))))),
+        P.keyed(t("rotation"), ctx, "rot", [-36000, 36000, 0.1], { def: 0, fmt: (v) => v + "°" }),
+        P.keyed(t("anchorPoint"), ctx, ["ax", "ay"], [-20000, 20000, 0.1], { def: [0, 0], off: half }),
+        P.keyed(t("cropLeft"), ctx, "cl", [0, 100, 0.1], { def: 0, fmt: pct }),
+        P.keyed(t("cropTop"), ctx, "ct", [0, 100, 0.1], { def: 0, fmt: pct }),
+        P.keyed(t("cropRight"), ctx, "cr", [0, 100, 0.1], { def: 0, fmt: pct }),
+        P.keyed(t("cropBottom"), ctx, "cb", [0, 100, 0.1], { def: 0, fmt: pct }),
+        adj ? null : P.select(t("frameFit"), fitOf(c, track), [["fill", t("fitFill")], ["fit", t("fitWhole")]], upd((cl, v) => { cl.fit = v; })),
         P.toggle(t("pushIn"), c.push, upd((cl, v) => { cl.push = v; })),
         P.toggle(t("motionBlur"), c.mblur?.on, upd((cl, v) => { cl.mblur = { angle: 180, samples: 8, ...(cl.mblur || {}), on: v }; })),
         c.mblur?.on ? P.num(t("shutterAngle"), c.mblur.angle ?? 180, [0, 720, 1], upd((cl, v) => { cl.mblur = { ...cl.mblur, angle: v }; }), { def: 180, fmt: (v) => v + "°" }) : null,
         c.mblur?.on ? P.select(t("blurSamples"), String(c.mblur.samples || 8), [["4", "4"], ["8", "8"], ["16", "16"]], upd((cl, v) => { cl.mblur = { ...cl.mblur, samples: Number(v) }; })) : null,
-        c.mblur?.on && !motionKeyed(c) ? h("div", { class: "hint small pad-x" }, t("motionBlurHint")) : null), ["x", "y", "scale", "rot"]));
+        c.mblur?.on && !motionKeyed(c) ? h("div", { class: "hint small pad-x" }, t("motionBlurHint")) : null), MP));
       const blendOpts = BLEND_GROUPS.map((grp) => ({ group: true, items: grp.map((k) => [k, t("bm_" + k)]) }));
-      box.append(sum(P.section("opacity", t("opacity"), { fxOn: !c.off?.opacity, onFx: upd((cl, v) => setOff(cl, "opacity", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
+      box.append(sum(P.section("opacity", t("opacity"), { defaultOpen: false, fxOn: !c.off?.opacity, onFx: upd((cl, v) => setOff(cl, "opacity", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
         P.keyed(t("opacity"), ctx, "opacity", [0, 100, 1], { def: 100, fmt: (v) => v + "%" }),
         track.kind === "layer" ? P.select(t("blendMode"), c.blend || "normal", blendOpts, upd((cl, v) => { if (v === "normal") delete cl.blend; else cl.blend = v; }))
           : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))), ["opacity"]));
@@ -815,13 +835,13 @@ export class EffectControls {
         if (f.clip.in + f.clip.dur * sp > lim) f.clip.dur = Math.max(1 / p.settings.fps, (lim - f.clip.in) / sp);
       }, { label: t("speed") }) }, Math.round(sp * 100) + "%")));
       const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
-      if (!adj) box.append(P.section("timeremap", t("timeRemap"), { onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
+      if (!adj) box.append(P.section("timeremap", t("timeRemap"), { defaultOpen: false, onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
       if (c.stab) box.append(this.selectable(this.stabSection(c, upd), c.id, "stab"));
       if (c.matte) box.append(this.selectable(this.matteSection(c, upd), c.id, "matte"));
       if (c.erase) box.append(this.selectable(this.eraseSection(c, upd), c.id, "erase"));
       if (c.sky && media?.kind === "video") box.append(this.selectable(this.skySection(c, upd), c.id, "sky"));
       if (c.relight && media?.kind === "video") box.append(this.selectable(this.lightSection(c, upd), c.id, "relight"));
-      const lumSec = P.section("lumetri-link", t("lumetri"), {
+      const lumSec = P.section("lumetri-link", t("lumetri"), { defaultOpen: false,
         on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },
       }, P.buttons(h("button", { class: "small", onclick: () => this.onOpenLumetri?.() }, t("editInLumetri"))));
@@ -832,14 +852,14 @@ export class EffectControls {
       if (c.transOut) box.append(this.selectable(P.section("trans-out", t("transitionOut") + " · " + t("tr_" + c.transOut.type), { fx: false }, ...this.transitionRows(c, "out")), c.id, "trans-out"));
       if (media?.audio) {
         box.append(h("div", { class: "prop-cat" }, t("audio")));
-        box.append(sum(P.section("volume", t("volumeSec"), { on: c.sound, onToggle: upd((cl, v) => { cl.sound = v; }) },
+        box.append(sum(P.section("volume", t("volumeSec"), { defaultOpen: false, on: c.sound, onToggle: upd((cl, v) => { cl.sound = v; }) },
           (c.speed || 1) !== 1 && c.sound ? h("div", { class: "warn small pad-x" }, t("soundNeedsRealSpeed")) : null,
           P.keyed(t("level"), ctx, "vol", [-60, 12, 0.5], { def: 0, fmt: (v) => sign(v) + " dB" })), ["vol"]));
       }
     }
     if (track.kind === "music" || track.kind === "audio") {
       box.append(this.laneHead(c));
-      box.append(sum(P.section("volume", t("volumeSec"), { on: !c.mute, onToggle: upd((cl, v) => { cl.mute = !v; }), onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.vol = 0; f.clip.fadeIn = 0; f.clip.fadeOut = 0; dropKeys(f.clip, ["vol"]); } } },
+      box.append(sum(P.section("volume", t("volumeSec"), { defaultOpen: false, on: !c.mute, onToggle: upd((cl, v) => { cl.mute = !v; }), onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.vol = 0; f.clip.fadeIn = 0; f.clip.fadeOut = 0; dropKeys(f.clip, ["vol"]); } } },
         P.keyed(t("level"), ctx, "vol", [-60, 12, 0.5], { def: 0, fmt: (v) => sign(v) + " dB" }),
         P.num(t("fadeIn"), c.fadeIn || 0, [0, 10, 0.1], upd((cl, v) => { cl.fadeIn = v; }), { def: 0, fmt: (v) => v + " s" }),
         P.num(t("fadeOut"), c.fadeOut || 0, [0, 15, 0.1], upd((cl, v) => { cl.fadeOut = v; }), { def: 0, fmt: (v) => v + " s" })), ["vol"]));
@@ -883,6 +903,10 @@ export class EffectControls {
     }
     for (const fn of this.sections) { try { fn(c, track, box); } catch (e) { console.error(e); } }
     box.append(P.buttons(h("button", { class: "small danger", onclick: () => this.onDelete?.() }, t("delete"))));
+    // the playhead's time at the bottom (like the big editors)
+    const now = h("span", { class: "ec-time", dir: "ltr" }, fmtTC(this.getTime(), p.settings.fps));
+    el.append(h("div", { class: "ec-foot" }, now));
+    this.rows.push({ update: () => { now.textContent = fmtTC(this.getTime(), p.settings.fps); } });
     el.scrollTop = scroll;
   }
 
@@ -897,9 +921,15 @@ export class EffectControls {
       if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(hh * dpr); }
       const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, hh);
       g.fillStyle = "#2a2a2a"; g.fillRect(0, 0, w, hh);
+      // the clip bar under the ruler (like the big editors): the clip's name over its length
+      const bar = 15, ry = hh - bar;
+      g.fillStyle = "#1f5f8b"; g.fillRect(0, ry, w, bar);
+      g.fillStyle = "#e9f2fb"; g.font = cf("600 10px 'Segoe UI', sans-serif"); g.textBaseline = "middle";
+      const media = this.store.project?.media[c.media];
+      g.fillText(media?.name || this.clipName?.(c) || "", 5, ry + bar / 2 + 0.5, w - 10);
       const step = [1 / fps, 5 / fps, 0.5, 1, 2, 5, 10, 30, 60].find((s) => (s / c.dur) * w >= 40) || 120;
       g.fillStyle = "#777"; g.font = cf("9px 'Segoe UI', sans-serif"); g.textBaseline = "top";
-      for (let s = 0; s <= c.dur + 1e-6; s += step) { const x = Math.round((s / c.dur) * w); g.fillRect(x, hh - 5, 1, 5); if (x < w - 30) g.fillText(fmtTC(c.start + s, fps).slice(3), x + 2, 1); }
+      for (let s = 0; s <= c.dur + 1e-6; s += step) { const x = Math.round((s / c.dur) * w); g.fillRect(x, ry - 5, 1, 5); if (x < w - 30) g.fillText(fmtTC(c.start + s, fps).slice(3), x + 2, 1); }
       const px = ((this.getTime() - c.start) / c.dur) * w;
       if (px >= 0 && px <= w) { g.fillStyle = "#4f97f2"; g.fillRect(Math.round(px) - 1, 0, 3, hh); }
     };

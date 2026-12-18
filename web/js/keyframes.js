@@ -17,6 +17,10 @@ export const KEY_PROPS = {
   y: { get: (c) => c.motion?.y || 0, set: (c, v) => { c.motion = { ...(c.motion || {}), y: v }; } },
   scale: { get: (c) => c.motion?.scale ?? 100, set: (c, v) => { c.motion = { ...(c.motion || {}), scale: v }; } },
   rot: { get: (c) => c.motion?.rot || 0, set: (c, v) => { c.motion = { ...(c.motion || {}), rot: v }; } },
+  // Motion like the big editors: anchor point (pixels from the centre), scale width (when Uniform Scale
+  // is off, c.motion.uni = false), crop left / top / right / bottom (% of the picture)
+  ax: mprop("ax", 0), ay: mprop("ay", 0), sw: mprop("sw", 100),
+  cl: mprop("cl", 0), ct: mprop("ct", 0), cr: mprop("cr", 0), cb: mprop("cb", 0),
   opacity: { get: (c) => c.opacity ?? 100, set: (c, v) => { c.opacity = v; } },
   vol: { get: (c) => c.vol || 0, set: (c, v) => { c.vol = v; } },
   // 3D clips (c.o3): place on the picture (%), nearer (+) / farther, turn (degrees), size (%)
@@ -25,6 +29,7 @@ export const KEY_PROPS = {
   // shape clips (c.sh): centre (%), size (% of width / height), turn (degrees)
   shx: shprop("cx", 50), shy: shprop("cy", 50), shw: shprop("w", 30), shh: shprop("h", 30), shr: shprop("rot", 0),
 };
+function mprop(k, def) { return { get: (c) => c.motion?.[k] ?? def, set: (c, v) => { c.motion = { ...(c.motion || {}), [k]: v }; } }; }
 function shprop(k, def) { return { get: (c) => c.sh?.[k] ?? def, set: (c, v) => { c.sh = { ...(c.sh || {}), [k]: v }; } }; }
 function o3prop(k, def) { return { get: (c) => c.o3?.[k] ?? def, set: (c, v) => { c.o3 = { ...(c.o3 || {}), [k]: v }; } }; }
 function fxProp(prop) {
@@ -89,19 +94,32 @@ export function valueAt(clip, prop, tl) {
   return k ? valueOfKeys(k, srcTimeOf(clip, tl)) : propDef(prop).get(clip);
 }
 
+// Motion at timeline time tl: position, scale (height; sx = width), rotation, anchor point.
 export function motionAt(clip, tl) {
-  return { x: valueAt(clip, "x", tl), y: valueAt(clip, "y", tl), scale: valueAt(clip, "scale", tl), rot: valueAt(clip, "rot", tl) };
+  const scale = valueAt(clip, "scale", tl);
+  return { x: valueAt(clip, "x", tl), y: valueAt(clip, "y", tl), scale, rot: valueAt(clip, "rot", tl),
+    sx: clip?.motion?.uni === false ? valueAt(clip, "sw", tl) : scale, ax: valueAt(clip, "ax", tl), ay: valueAt(clip, "ay", tl) };
 }
+// Crop at tl, as parts of the picture (0..1): {l, t, r, b}
+export function cropAt(clip, tl) {
+  const v = (p) => Math.max(0, Math.min(100, valueAt(clip, p, tl))) / 100;
+  return { l: v("cl"), t: v("ct"), r: v("cr"), b: v("cb") };
+}
+export const CROP_PROPS = ["cl", "ct", "cr", "cb"];
 export const opacityAt = (clip, tl) => valueAt(clip, "opacity", tl);
 export const volAt = (clip, tl) => valueAt(clip, "vol", tl);
-export const motionKeyed = (clip) => hasKeys(clip, ["x", "y", "scale", "rot"]);
+export const motionKeyed = (clip) => hasKeys(clip, ["x", "y", "scale", "rot", "ax", "ay"]) || (clip?.motion?.uni === false && hasKeys(clip, ["sw"]));
 
 // Effects with keys: the clip with its effects' settings at timeline time tl (the same clip when
 // none has keys), for the preview and for the export's pieces.
-export const fxKeyed = (clip) => !!clip?.keys && Object.keys(clip.keys).some((p) => p.startsWith("fx:") && clip.keys[p]?.length);
+const frozen = (p) => p.startsWith("fx:") || CROP_PROPS.includes(p);
+export const fxKeyed = (clip) => !!clip?.keys && Object.keys(clip.keys).some((p) => frozen(p) && clip.keys[p]?.length);
 export function fxAt(clip, tl) {
   if (!fxKeyed(clip)) return clip;
   const st = srcTimeOf(clip, tl);
+  // keyed crop: its value now (the export draws it still in each piece)
+  let motion = clip.motion;
+  for (const p of CROP_PROPS) if (clip.keys[p]?.length) motion = { ...(motion || {}), [p]: Math.round(valueOfKeys(clip.keys[p], st) * 1000) / 1000 };
   const fx = (clip.fx || []).map((e) => {
     let p = null;
     for (const [prop, ks] of Object.entries(clip.keys)) {
@@ -110,8 +128,9 @@ export function fxAt(clip, tl) {
     }
     return p ? { ...e, p } : e;
   });
-  const keys = Object.fromEntries(Object.entries(clip.keys).filter(([p]) => !p.startsWith("fx:")));
-  const out = { ...clip, fx };
+  const keys = Object.fromEntries(Object.entries(clip.keys).filter(([p]) => !frozen(p)));
+  const out = { ...clip, fx, motion };
+  if (!motion) delete out.motion;
   if (Object.keys(keys).length) out.keys = keys; else delete out.keys;
   return out;
 }
@@ -121,7 +140,7 @@ export function liveParts(clip) {
   const off = clip?.off;
   if (!off?.motion && !off?.opacity) return clip;
   const out = { ...clip }, drop = [];
-  if (off.motion) { delete out.motion; out.push = false; delete out.mblur; drop.push("x", "y", "scale", "rot"); }
+  if (off.motion) { delete out.motion; out.push = false; delete out.mblur; drop.push("x", "y", "scale", "rot", "ax", "ay", "sw", "cl", "ct", "cr", "cb"); }
   if (off.opacity) { delete out.opacity; delete out.blend; drop.push("opacity"); }
   if (out.keys) {
     out.keys = { ...out.keys };

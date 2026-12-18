@@ -26,6 +26,8 @@ uniform float aspect, tProg; uniform int tType, nLayers, uMode, uBlend, uSlot, e
 uniform sampler2D texA, texB, texBase; uniform sampler3D lutA, lutB;
 uniform vec4 coverA, coverB;      // xy = picture scale (fill or fit), z = push zoom, w = lut on
 uniform vec4 motA, motB;          // x, y (in frame heights), scale, rotation (radians)
+uniform vec4 mo2A, mo2B;          // scale width / scale (1 = uniform), anchor point x, y (frame heights)
+uniform vec4 cropA, cropB;        // crop left, top, right, bottom (parts of the picture)
 uniform vec4 fxA, fxB;            // sharpen, opacity, lut size, 1 = the picture is a frame buffer (upside down)
 uniform vec4 vigA, vigB;          // amount, mid, roundness, feather (as in grade.js)
 uniform vec2 texelA, texelB;
@@ -54,11 +56,12 @@ float inBox(vec2 s) { return step(0.0, s.x) * step(s.x, 1.0) * step(0.0, s.y) * 
 
 // One clip at frame point p (0..1): its colour and its cover (picture × transparency × opacity).
 // Colour effects and the vignette happen in the clip's own frame, before Motion (like other editors).
-vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig, vec2 texel, vec4 stab,
+vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 mo2, vec4 crop, vec4 fx, vec4 vig, vec2 texel, vec4 stab,
            sampler2D mt, vec4 mtp, sampler2D pt, vec4 pr, vec2 p) {
+  // Motion: the frame point p back to the clip: position, rotation, scale (width and height), anchor
   vec2 q = vec2((p.x - 0.5) * aspect, p.y - 0.5) - mot.xy;
   float c = cos(-mot.w), s = sin(-mot.w);
-  q = vec2(c * q.x - s * q.y, s * q.x + c * q.y) / max(0.001, mot.z);
+  q = vec2(c * q.x - s * q.y, s * q.x + c * q.y) / vec2(max(0.001, mot.z * mo2.x), max(0.001, mot.z)) + mo2.yz;
   vec2 fp = 0.5 + vec2(q.x / aspect, q.y);              // the point in the clip's own frame
   vec2 sp = fp;                                         // Stabilize: back through z·(R·v + d)
   if (stab.z > 0.0) {
@@ -68,7 +71,8 @@ vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig
     sp = 0.5 + vec2(u.x / aspect, u.y);
   }
   vec2 st = 0.5 + (sp - 0.5) * cover.xy / cover.z;
-  float inside = inBox(st) * inBox(fp);
+  float inside = inBox(st) * inBox(fp)
+    * step(crop.x, fp.x) * step(fp.x, 1.0 - crop.z) * step(crop.y, fp.y) * step(fp.y, 1.0 - crop.w);
   vec2 tc = fx.w > 0.5 ? vec2(st.x, 1.0 - st.y) : st;
   vec4 tx = texture(tex, tc);
   vec3 col = tx.rgb;
@@ -100,7 +104,7 @@ vec4 A(vec2 p) {
   for (int i = 0; i < 16; i++) {
     if (i >= mbNA) break;
     float u = mbNA > 1 ? (float(i) + 0.5) / float(mbNA) - 0.5 : 0.0;
-    vec4 l = layer(texA, lutA, coverA, motA + mbA * u, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, p);
+    vec4 l = layer(texA, lutA, coverA, motA + mbA * u, mo2A, cropA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, p);
     acc += vec4(l.rgb * l.a, l.a);
   }
   return acc / float(max(1, mbNA));
@@ -111,7 +115,7 @@ vec4 B(vec2 p) {
   for (int i = 0; i < 16; i++) {
     if (i >= mbNB) break;
     float u = mbNB > 1 ? (float(i) + 0.5) / float(mbNB) - 0.5 : 0.0;
-    vec4 l = layer(texB, lutB, coverB, motB + mbB * u, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, p);
+    vec4 l = layer(texB, lutB, coverB, motB + mbB * u, mo2B, cropB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, p);
     acc += vec4(l.rgb * l.a, l.a);
   }
   return acc / float(max(1, mbNB));
@@ -195,8 +199,8 @@ vec4 trans(vec2 p) {
 
 void main() {
   if (uMode == 2) {                                 // one clip's frame, straight colour (for its effects)
-    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, uv)
-                       : layer(texA, lutA, coverA, motA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, uv);
+    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, mo2B, cropB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, uv)
+                       : layer(texA, lutA, coverA, motA, mo2A, cropA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, uv);
     return;
   }
   vec4 o = nLayers < 1 ? vec4(0.0) : nLayers < 2 ? A(uv) : trans(uv);
@@ -211,7 +215,7 @@ void main() {
   color = vec4(o.rgb, 1.0);                         // V1 over black
 }`;
 
-const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "fx", "vig", "texel", "stab", "mb", "mbN", "mt", "mtp", "pt", "pr"];
+const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "mo2", "crop", "fx", "vig", "texel", "stab", "mb", "mbN", "mt", "mtp", "pt", "pr"];
 const PARAMS = (gl) => [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]];
 
 export class PictureGL {
@@ -387,6 +391,8 @@ export class PictureGL {
       // the clip's frame without Motion into a frame buffer, then its VFX nodes (L.vfx), its Color page
       // windows and vignette (L.post) and its effects, then use the result
       gl.uniform4f(this.u["mot" + s], 0, 0, 1, 0);
+      gl.uniform4f(this.u["mo2" + s], 1, 0, 0, 0);
+      gl.uniform4f(this.u["crop" + s], 0, 0, 0, 0);
       gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), 1, lut.size, flip);
       const prep = this.fx.fb("fxprep", W, H);
       gl.bindFramebuffer(gl.FRAMEBUFFER, prep.fb);
@@ -408,6 +414,9 @@ export class PictureGL {
       gl.uniform4f(this.u["fx" + s], 0, op, 2, 1);
     } else gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), op, lut.size, flip);
     gl.uniform4f(this.u["mot" + s], m.x / fh, m.y / fh, m.scale / 100, (m.rot * Math.PI) / 180);
+    gl.uniform4f(this.u["mo2" + s], m.scale ? (m.sx ?? m.scale) / m.scale : 1, (m.ax || 0) / fh, (m.ay || 0) / fh, 0);
+    const cr = L.crop;
+    gl.uniform4f(this.u["crop" + s], cr ? cr.l : 0, cr ? cr.t : 0, cr ? cr.r : 0, cr ? cr.b : 0);
     // motion blur: L.mb = {d: Motion at the shutter's end minus its start, n: samples}
     const mb = L.mb;
     if (mb && mb.n > 1) {

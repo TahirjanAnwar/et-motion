@@ -643,9 +643,17 @@ export const TRANSITION_GROUPS = {
 };
 
 // ---------- motion and opacity (Effect Controls) ----------
-// clip.motion = {x, y (pixels at full frame size, 0 = centre), scale (%), rot (degrees)}, clip.opacity (%).
+// clip.motion = {x, y (pixels at full frame size, 0 = centre), scale (%; the height when uni = false),
+// sw (scale width %, when uni = false), rot (degrees), ax, ay (anchor point, pixels from the centre),
+// cl, ct, cr, cb (crop %)}, clip.opacity (%).
 export function motionOf(clip) {
-  const m = clip?.motion || {};
-  return { x: m.x || 0, y: m.y || 0, scale: m.scale ?? 100, rot: m.rot || 0 };
+  const m = clip?.motion || {}, scale = m.scale ?? 100;
+  return { x: m.x || 0, y: m.y || 0, scale, rot: m.rot || 0, sx: m.uni === false ? m.sw ?? 100 : scale, ax: m.ax || 0, ay: m.ay || 0 };
 }
-export const hasMotion = (clip) => { const m = motionOf(clip); return m.x || m.y || m.scale !== 100 || m.rot; };
+export const hasMotion = (clip) => { const m = motionOf(clip); return m.x || m.y || m.scale !== 100 || m.rot || m.sx !== m.scale || m.ax || m.ay; };
+// crop as parts (0..1) of the picture, or null when there is none
+export function cropOf(clip) {
+  const m = clip?.motion || {}, v = (k) => Math.max(0, Math.min(100, Number(m[k]) || 0)) / 100;
+  const c = { l: v("cl"), t: v("ct"), r: v("cr"), b: v("cb") };
+  return c.l || c.t || c.r || c.b ? c : null;
+}

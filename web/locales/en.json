@@ -1502,5 +1502,13 @@
  "addToTimeline": "Add them to the timeline",
  "addToTimelineHelp": "At the end, one after the other: videos and pictures on V1, sounds on A1.",
  "nPicked": "{n} picked",
- "pickFiles": "Tick the files or folders to import."
+ "pickFiles": "Tick the files or folders to import.",
+ "scaleHeight": "Scale Height",
+ "scaleWidth": "Scale Width",
+ "uniformScale": "Uniform Scale",
+ "anchorPoint": "Anchor Point",
+ "cropLeft": "Crop Left",
+ "cropTop": "Crop Top",
+ "cropRight": "Crop Right",
+ "cropBottom": "Crop Bottom"
 }

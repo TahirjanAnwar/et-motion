@@ -445,8 +445,8 @@ button.big { padding: 8px 14px; font-size: calc(13px * var(--fs)); width: 100%; 
 /* ---------- round 2: keyframes, upper tracks, blend modes ---------- */
 .prop.kf-row, .prop.kf-head { grid-template-columns: 18px minmax(84px, 40%) 1fr auto; }
 #effect-controls { --kfpx: 200px; }
-#effect-controls.wide .prop { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 66px var(--kfpx); }
-#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 66px var(--kfpx); }
+#effect-controls.wide .prop { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 84px var(--kfpx); }
+#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 84px var(--kfpx); }
 /* the keyframe timeline: its ruler with the line you drag to resize it, summary keys on section heads */
 .kf-rwrap { position: relative; display: none; }
 #effect-controls.wide .kf-rwrap { display: block; }
@@ -461,7 +461,7 @@ button.big { padding: 8px 14px; font-size: calc(13px * var(--fs)); width: 100%; 
 .prop-src .kf-tog.on { color: #4f97f2; }
 .kf-marquee { position: fixed; z-index: 9999; border: 1px solid #5aa2f5; background: rgba(90,162,245,.12); pointer-events: none; }
 .kf-lane { display: none; width: 100%; height: 20px; background: #1a1a1a; border-radius: 2px; cursor: pointer; }
-.kf-ruler { height: 18px; cursor: col-resize; }
+.kf-ruler { height: 34px; cursor: col-resize; }
 #effect-controls.wide .kf-lane { display: block; }
 .prop.kf-head { display: none; }
 #effect-controls.wide .prop.kf-head { display: grid; position: sticky; top: 0; z-index: 2; background: var(--panel, #232323); }
@@ -1112,4 +1112,15 @@ body.dock-dragging, body.dock-dragging * { user-select: none !important; cursor:
 .hs-bar { position: absolute; top: 0; bottom: 0; width: 1px; background: #4f97f2; z-index: 2; pointer-events: none; }
 .imp-pic { position: relative; }
 .tile-picwrap { position: relative; overflow: hidden; }
+/* Effect Controls like the big editors: two values on one line, ↺ on every line, the time at the bottom */
+.kf-nav { display: inline-flex; gap: 1px; align-items: center; }
+.kf-nav.off { visibility: hidden; }
+.kf-btn.kf-reset { color: #8a8a8a; font-size: calc(12px * var(--fs)); min-width: 16px; }
+.kf-btn.kf-reset:hover { color: #fff; }
+.prop.kf-pair .ctl { gap: 8px; }
+.prop.kf-pair .val { min-width: 0; }
+.prop.dis .ctl, .prop.dis .name, .prop.dis .stopwatch { opacity: .4; pointer-events: none; }
+.ec-check { display: inline-flex; align-items: center; gap: 6px; color: #c8c8c8; cursor: pointer; }
+.ec-foot { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; padding: 5px 10px; background: var(--panel, #232323); border-top: 1px solid #2a2a2a; }
+.ec-time { color: #4f97f2; font-family: var(--mono, monospace); font-size: calc(12px * var(--fs)); }
 
