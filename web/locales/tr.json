@@ -1443,5 +1443,13 @@
  "savedAs": "“{name}” olarak kaydedildi. Artık onunla çalışıyorsunuz.",
  "fxOnOff": "Efekt açık / kapalı (tıklayın)",
  "updatePageQ": "Bu ET-MOTION {v}. Yeni sürümler indirme sayfasında: en yeni yükleyiciyi indirip çalıştırın (projeleriniz kalır). Sayfa açılsın mı?",
- "openDownloadPage": "İndirme sayfasını aç"
+ "openDownloadPage": "İndirme sayfasını aç",
+ "updateCheckFailed": "Yeni sürüm denetlenemedi (internet yok mu?). İndirme sayfası açılsın mı?",
+ "upToDateV": "ET-MOTION {v} en yeni sürüm.",
+ "updateWinQ": "{v} sürümü hazır (sizde {cur}). İndirip ({mb} MB) şimdi kurulsun mu? ET-MOTION kısa bir süre kapanıp yeniden açılır. Projeleriniz kalır.",
+ "updateMacQ": "{v} sürümü hazır (sizde {cur}). İndirilenler klasörüne indirilip ({mb} MB) açılsın mı?",
+ "downloadingUpdate": "Yeni sürüm indiriliyor…",
+ "macUpdateOpened": "Yeni sürüm bir Finder penceresinde açık. ET-MOTION'dan çıkın, yeni ET-MOTION'u Uygulamalar'a sürükleyip Değiştir'i seçin, sonra yeniden açın. Projeleriniz kalır.",
+ "installingUpdate": "Kuruluyor… ET-MOTION kendiliğinden yeniden başlar ve bu pencere yenilenir.",
+ "updateSlow": "Yeni sürüm henüz yanıt vermedi. Bu pencereyi kapatıp ET-MOTION'u Başlat menüsünden yeniden açın."
 }

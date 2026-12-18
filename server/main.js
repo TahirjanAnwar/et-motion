@@ -25,6 +25,7 @@ import { makeSky, skyKey } from "./sky.js";
 import { makeDepth, depthKey } from "./depth.js";
 import { skyPreset, pictureInfo, SKY_IDS } from "./skies.js";
 import * as util from "./util.js";
+import { checkUpdate, installUpdate, afterUpdate } from "./updater.js";
 
 // ---------- options ----------
 const argv = process.argv.slice(2);
@@ -723,11 +724,10 @@ route("POST", "/api/phone", async (req) => {
 });
 
 // Updates: the app folder is a git copy; pushing to main ships an update. An installed copy (Windows
-// installer, Mac app) gets a new version from the download page (the repository is private, so the
-// page opens in the user's own browser, where they are signed in).
-route("GET", "/api/update", async (req) => {
+// installer, Mac app) looks at the newest GitHub release (updater.js).
+route("GET", "/api/update", async (req, q) => {
   pcOnly(req);
-  if (PACKAGED) return { available: false, page: RELEASES_URL, version: VERSION };
+  if (PACKAGED) return checkUpdate(q.get?.("force") === "1");
   if (!fs.existsSync(path.join(APP_DIR, ".git"))) return { available: false, reason: "not a git copy" };
   try {
     await run("git", ["fetch", "--quiet"], { cwd: APP_DIR });
@@ -740,7 +740,11 @@ route("GET", "/api/update", async (req) => {
 route("POST", "/api/open-releases", (req) => { pcOnly(req); openUrl(RELEASES_URL); return { ok: true }; });
 route("POST", "/api/update", async (req) => {
   pcOnly(req);
-  if (PACKAGED) throw new HttpError(400, "An installed copy is updated with a new installer.");
+  if (PACKAGED) {
+    if (jobs.busy("update")) throw new HttpError(409, "The update is already downloading.");
+    const job = jobs.start("update", "Update", (j) => installUpdate(settings.dataDir, j));
+    return { job: job.id };
+  }
   const before = fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8");
   await run("git", ["pull", "--ff-only", "--quiet"], { cwd: APP_DIR });
   if (fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8") !== before) {
@@ -885,4 +889,9 @@ if (!NO_WINDOW) {
 }
 
 listen();
-if (!NO_WINDOW && !process.env.ET_MOTION_REUSE_WINDOW) setTimeout(openWindow, 300);
+// right after an update the old window reloads by itself; a new one opens only if it does not come
+const updated = afterUpdate(settings.dataDir);
+if (!NO_WINDOW && !process.env.ET_MOTION_REUSE_WINDOW) {
+  if (updated) setTimeout(() => { if (events.localCount() === 0) openWindow(); }, 15000);
+  else setTimeout(openWindow, 300);
+}

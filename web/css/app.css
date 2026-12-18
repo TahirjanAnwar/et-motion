@@ -987,3 +987,8 @@ body.dock-dragging, body.dock-dragging * { user-select: none !important; cursor:
 .home-board > p { grid-column: 1 / -1; margin: 0; }
 /* the default transition in the Effects panel */
 .fxb-item.def .sw { outline: 1.5px solid #4f97f2; outline-offset: 1px; border-radius: 2px; }
+/* the update download (installed copies) */
+.upd-bar { height: 8px; background: #2a2a2a; border-radius: 4px; overflow: hidden; margin: 10px 0 4px; }
+.upd-fill { width: 0; height: 100%; background: #4f97f2; transition: width .2s; }
+.upd-bar.busy .upd-fill { width: 100% !important; animation: upd-pulse 1.2s ease-in-out infinite; }
+@keyframes upd-pulse { 50% { opacity: .45; } }

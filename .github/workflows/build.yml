@@ -80,6 +80,15 @@ jobs:
           for ($i = 0; $i -lt 30 -and -not $ok; $i++) { Start-Sleep 1; try { Invoke-RestMethod http://127.0.0.1:7898/api/info | Out-Null; $ok = $true } catch {} }
           Stop-Process -Id $p.Id -Force
           if (-not $ok) { throw "The installed app did not start" }
+          # an update from inside the app: the same installer again, quiet, with /relaunch=1 -> it must
+          # start the app by itself (on its usual port 7870)
+          Start-Process $setup -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/relaunch=1" -Wait
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) { Start-Sleep 1; try { $info = Invoke-RestMethod http://127.0.0.1:7870/api/info; $ok = $true } catch {} }
+          if (-not $ok) { throw "The installer did not start the app again (/relaunch=1)" }
+          "Started again after the quiet update: ET-MOTION $($info.version)"
+          Get-Process node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" } | Stop-Process -Force
+          Start-Sleep 2
           Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
       - uses: actions/upload-artifact@v4
         with:

@@ -61,3 +61,11 @@ Name: "{autodesktop}\ET-MOTION"; Filename: "{sys}\wscript.exe"; Parameters: """{
 
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\ET-MOTION.vbs"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,ET-MOTION}"; Flags: postinstall nowait skipifsilent
+; an update from inside the app (/SILENT /relaunch=1, server/updater.js): start the new version
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\ET-MOTION.vbs"""; WorkingDir: "{app}"; Flags: nowait; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

@@ -1443,5 +1443,13 @@
  "savedAs": "Saved as “{name}”. You are now working in it.",
  "fxOnOff": "Effect on / off (click)",
  "updatePageQ": "This is ET-MOTION {v}. New versions are on the download page: download the newest installer and run it (your projects stay). Open the page?",
- "openDownloadPage": "Open the download page"
+ "openDownloadPage": "Open the download page",
+ "updateCheckFailed": "Could not check for a new version (no internet?). Open the download page?",
+ "upToDateV": "ET-MOTION {v} is the newest version.",
+ "updateWinQ": "Version {v} is ready (you have {cur}). Download it ({mb} MB) and install it now? ET-MOTION closes for a moment and starts again. Your projects stay.",
+ "updateMacQ": "Version {v} is ready (you have {cur}). Download it ({mb} MB) into Downloads and open it?",
+ "downloadingUpdate": "Downloading the new version…",
+ "macUpdateOpened": "The new version is open in a Finder window. Quit ET-MOTION, drag the new ET-MOTION onto Applications and choose Replace, then open it again. Your projects stay.",
+ "installingUpdate": "Installing… ET-MOTION starts again by itself and this window reloads.",
+ "updateSlow": "The new version did not answer yet. Close this window and start ET-MOTION again from the Start menu."
 }

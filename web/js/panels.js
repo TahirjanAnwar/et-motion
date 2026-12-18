@@ -219,11 +219,43 @@ export async function phoneDialog() {
 }
 
 // ---------- update ----------
+// An installed copy (Windows installer / Mac app): the newest version from GitHub is downloaded (with
+// a progress bar); Windows installs it and starts again (this window reloads), a Mac opens the dmg.
+async function updateInstalled(r) {
+  const mac = /Mac/.test(navigator.platform);
+  if (r.error) { if (await confirmBox(t("updateCheckFailed"), t("openDownloadPage"))) await post("/api/open-releases"); return; }
+  if (!r.available) { toast(t("upToDateV", { v: r.current }), "ok"); return; }
+  if (!(await confirmBox(t(mac ? "updateMacQ" : "updateWinQ", { v: r.version, cur: r.current, mb: Math.round(r.size / 1048576) }), t("update")))) return;
+  const m = modal(t("update") + " · " + r.version);
+  const bar = h("div", { class: "upd-bar" }, h("div", { class: "upd-fill" })), msg = h("p", {}, t("downloadingUpdate"));
+  m.body.append(msg, bar);
+  const fill = bar.firstChild;
+  try {
+    const { job } = await post("/api/update");
+    const res = await waitJob(job, (j) => { fill.style.width = Math.round((j.progress || 0) * 100) + "%"; });
+    fill.style.width = "100%";
+    if (res?.opened) {
+      msg.textContent = t("macUpdateOpened");
+      m.body.append(h("div", { class: "row end" }, h("button", { class: "primary", onclick: () => m.close() }, t("ok"))));
+      return;
+    }
+    // Windows: the installer runs and starts the new version; this window reloads when it answers
+    msg.textContent = t("installingUpdate");
+    bar.classList.add("busy");
+    const until = Date.now() + 5 * 60 * 1000;
+    const look = async () => {
+      try { const i = await get("/api/info"); if (i.version === r.version) { location.reload(); return; } } catch { /* not back yet */ }
+      if (Date.now() < until) setTimeout(look, 2000);
+      else msg.textContent = t("updateSlow");
+    };
+    setTimeout(look, 4000);
+  } catch (e) { m.close(); toast(e.message, "error", 8000); }
+}
+
 export async function checkUpdate(button) {
   try {
-    const r = await get("/api/update");
-    // an installed copy: new versions are on the download page (opened in the user's own browser)
-    if (r.page) { if (await confirmBox(t("updatePageQ", { v: r.version }), t("openDownloadPage"))) await post("/api/open-releases"); return; }
+    const r = await get("/api/update?force=1");
+    if (r.packaged) { await updateInstalled(r); return; }
     if (!r.available) { toast(t("upToDate"), "ok"); return; }
     if (!(await confirmBox(t("updateQ", { n: r.behind }), t("update")))) return;
     await post("/api/update");

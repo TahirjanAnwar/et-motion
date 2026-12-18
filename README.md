@@ -23,7 +23,11 @@ Both have their own Node.js and **FFmpeg 8.0.1** inside: nothing else to install
 (or Edge) gives the app its own window and plays HEVC camera files; without it the app opens in
 your default browser. Projects and settings are kept in `%LOCALAPPDATA%\ET-MOTION` (Windows) or
 `~/Library/Application Support/ET-MOTION` (Mac), so they stay when you install a newer version.
-**Help → Check for updates** opens the download page.
+**Updates:** the app looks for a newer version on GitHub when it starts (and every 6 hours);
+then a blue **Update** button shows at the top (or use **Help → Check for updates**). On Windows it
+downloads the new installer, checks it, installs it and starts again by itself; your open window
+reloads. On a Mac it downloads the new dmg into Downloads and opens it: quit ET-MOTION, drag the new one
+onto Applications and choose Replace.
 
 ## Install from the source (Windows, once)
 

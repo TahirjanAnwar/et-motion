@@ -1443,5 +1443,13 @@
  "savedAs": "Opgeslagen als “{name}”. Je werkt er nu in.",
  "fxOnOff": "Effect aan / uit (klik)",
  "updatePageQ": "Dit is ET-MOTION {v}. Nieuwe versies staan op de downloadpagina: download het nieuwste installatieprogramma en start het (je projecten blijven). Pagina openen?",
- "openDownloadPage": "Downloadpagina openen"
+ "openDownloadPage": "Downloadpagina openen",
+ "updateCheckFailed": "Kon niet zoeken naar een nieuwe versie (geen internet?). Downloadpagina openen?",
+ "upToDateV": "ET-MOTION {v} is de nieuwste versie.",
+ "updateWinQ": "Versie {v} staat klaar (je hebt {cur}). Nu downloaden ({mb} MB) en installeren? ET-MOTION sluit even en start opnieuw. Je projecten blijven.",
+ "updateMacQ": "Versie {v} staat klaar (je hebt {cur}). Downloaden ({mb} MB) naar Downloads en openen?",
+ "downloadingUpdate": "De nieuwe versie wordt gedownload…",
+ "macUpdateOpened": "De nieuwe versie staat open in een Finder-venster. Sluit ET-MOTION af, sleep de nieuwe ET-MOTION naar Apps en kies Vervang, en open hem opnieuw. Je projecten blijven.",
+ "installingUpdate": "Installeren… ET-MOTION start vanzelf opnieuw en dit venster laadt opnieuw.",
+ "updateSlow": "De nieuwe versie reageert nog niet. Sluit dit venster en start ET-MOTION opnieuw vanuit het Startmenu."
 }
