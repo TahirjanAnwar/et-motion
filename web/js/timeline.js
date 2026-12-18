@@ -7,7 +7,7 @@ import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
 import { transitionWindows, edgeWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
 import { isFxDrag, dropFx, draggedFx, needsClip } from "./fxdrag.js";
-import { keyTimes, keysOf, valueAt, setKey, propDef, tlTimeOf, srcTimeOf } from "./keyframes.js";
+import { keyTimes, keysOf, valueAt, setKey, propDef, tlTimeOf, srcTimeOf, srcEndOf } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 
@@ -752,14 +752,14 @@ export class Timeline {
     if (mode === "head" || mode === "headtail") {
       const one = (xx, st) => { const im = this.image(`/api/thumb/${media.key}/${nearest(scan.thumbs, st).n}`); if (im) g.drawImage(im, xx, y, tw, th); };
       one(x0, c.in || 0);
-      if (mode === "headtail" && w > tw * 2) one(x0 + w - tw, (c.in || 0) + c.dur * (c.speed || 1) - 0.05);
+      if (mode === "headtail" && w > tw * 2) one(x0 + w - tw, srcEndOf(c) - 0.05);
       return Math.min(tw, w);
     }
     const left = Math.max(x0, HEAD - tw), right = Math.min(x0 + w, this.W);
     const first = Math.max(0, Math.floor((left - x0) / tw));
     for (let i = first; x0 + i * tw < right; i++) {
       const xx = x0 + i * tw;
-      const st = c.in + ((xx - x0 + tw / 2) / this.pps) * (c.speed || 1);
+      const st = srcTimeOf(c, c.start + (xx - x0 + tw / 2) / this.pps);
       const near = nearest(scan.thumbs, st);
       const im = this.image(`/api/thumb/${media.key}/${near.n}`);
       if (im) g.drawImage(im, xx, y, tw, th);
@@ -776,7 +776,7 @@ export class Timeline {
     const a = Math.max(x0, HEAD), b = Math.min(x0 + w, this.W);
     const mid = y + h / 2;
     for (let x = Math.floor(a); x < b; x += 2) {
-      const st = c.in + ((x - x0) / this.pps) * (c.speed || 1);
+      const st = srcTimeOf(c, c.start + (x - x0) / this.pps);
       const db = scan.rms[Math.floor(st / scan.rmsStep)] ?? -90;
       const v = Math.max(0, Math.min(1, (db + 54) / 54));
       const hh = Math.max(1, v * h * 0.92);
@@ -793,7 +793,7 @@ export class Timeline {
     const a = Math.max(x0, HEAD), b = Math.min(x0 + w, this.W);
     g.fillStyle = color;
     for (let x = Math.floor(a); x < b; x += 1) {
-      const st = c.in + ((x - x0) / this.pps) * (c.speed || 1);
+      const st = srcTimeOf(c, c.start + (x - x0) / this.pps);
       const db = scan.rms[Math.floor(st / scan.rmsStep)] ?? -90;
       const v = Math.max(0, Math.min(1, (db + 54) / 54));
       const hh = Math.max(1, v * lh * 0.95);
@@ -1247,7 +1247,7 @@ export class Timeline {
           if (tool === "trim") ns = Math.max(ns, 0);
           if (o.in !== undefined) ns = Math.max(ns, o.start - o.in / speed);
           const delta = ns - o.start;
-          const ch = { dur: o.dur - delta, ...(o.in !== undefined ? { in: o.in + delta * speed } : {}) };
+          const ch = { dur: o.dur - delta, ...(o.in !== undefined ? { in: srcTimeOf(o, o.start + delta) } : {}) };
           if (tool === "trim") this.preview = { id: d.id, start: ns, ...ch };
           else {                                                   // ripple: the clip keeps its start, later clips move
             const others = {};
@@ -1274,7 +1274,7 @@ export class Timeline {
         if (left.in !== undefined && llim !== Infinity) cut = Math.min(cut, left.start + (llim - left.in) / (left.speed || 1));
         if (right.in !== undefined) cut = Math.max(cut, right.start - right.in / (right.speed || 1));
         const delta = cut - right.start;
-        const others = { [left.id]: { dur: left.dur + delta }, [right.id]: { start: cut, dur: right.dur - delta, ...(right.in !== undefined ? { in: right.in + delta * (right.speed || 1) } : {}) } };
+        const others = { [left.id]: { dur: left.dur + delta }, [right.id]: { start: cut, dur: right.dur - delta, ...(right.in !== undefined ? { in: srcTimeOf(right, right.start + delta) } : {}) } };
         this.preview = { id: d.id, ...others[d.id], others };
         this.tellHint(`${t("hRoll")}: ${fmtTC(cut, fps)}`);
       } else if (tool === "rate") {

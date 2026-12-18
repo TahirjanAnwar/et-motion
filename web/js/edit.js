@@ -1,5 +1,6 @@
 // Timeline model helpers shared by the page and the server (no browser code here):
 // transitions at cuts, track mixer levels, and editing operations (insert, lift, extract, ripple).
+import { srcTimeOf } from "./keyframes.js";
 const EPS = 1e-6;
 
 // A transition belongs to the incoming clip (clip.trans = {type, dur}) and sits centred on its cut,
@@ -60,7 +61,7 @@ export function cutAt(track, t) {
   for (const c of track.clips) {
     if (t > c.start + EPS && t < c.start + c.dur - EPS) {
       const right = { ...structuredClone(c), id: newId(), start: t, dur: c.start + c.dur - t };
-      if (right.in !== undefined) right.in = c.in + (t - c.start) * (c.speed || 1);
+      if (right.in !== undefined) right.in = srcTimeOf(c, t);
       delete right.trans;
       delete c.transOut;
       c.dur = t - c.start;

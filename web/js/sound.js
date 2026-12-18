@@ -1,10 +1,11 @@
 // Music ducking, shared by the preview (page) and the export (server):
 // the music goes down to duckDb wherever camera sound or extra sound (A1) plays.
+import { realSpeed } from "./keyframes.js";
 
 export function soundRanges(project) {
   const r = [];
   for (const tr of project.tracks.filter((t) => t.kind === "video" || t.kind === "layer")) {
-    for (const c of tr.clips) if (c.sound && (c.speed || 1) === 1 && project.media[c.media]?.audio) r.push([c.start, c.start + c.dur]);
+    for (const c of tr.clips) if (c.sound && realSpeed(c) && project.media[c.media]?.audio) r.push([c.start, c.start + c.dur]);
   }
   for (const t of project.tracks.filter((t) => t.kind === "audio")) for (const c of t.clips) if (!c.mute) r.push([c.start, c.start + c.dur]);
   r.sort((a, b) => a[0] - b[0]);

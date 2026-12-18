@@ -11,7 +11,7 @@ import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { post, waitJob } from "./api.js";
 import { isVideoKind, fitOf } from "./edit.js";
-import { motionAt, srcTimeOf, tlTimeOf, setKey } from "./keyframes.js";
+import { motionAt, srcTimeOf, tlTimeOf, setKey, srcEndOf } from "./keyframes.js";
 
 const PUSH_ZOOM = 0.07;
 const SVG = "http://www.w3.org/2000/svg";
@@ -176,7 +176,7 @@ export class Tracker {
     const { clip: c, media: m } = sel;
     const fps = m.fps || 25;
     const st = Math.round(srcTimeOf(c, this.viewer.t) * fps) / fps;
-    const end = dir > 0 ? Math.min(m.duration, (c.in || 0) + c.dur * (c.speed || 1) - 0.5 / fps) : Math.max(0, c.in || 0);
+    const end = dir > 0 ? Math.min(m.duration, srcEndOf(c) - 0.5 / fps) : Math.max(0, c.in || 0);
     const to = one ? st + dir / fps : end;
     if ((to - st) * dir <= 0.25 / fps) { toast(t("trackEnd"), "info"); return; }
     const pts = this.pointsNow(c, m).map(({ x, y, w, h: hh, sw, sh }) => ({ x, y, w, h: hh, sw, sh }));

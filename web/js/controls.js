@@ -140,7 +140,7 @@ export class Props {
   // A number that can change over time (keyframes): the stopwatch turns keys on/off, the value is the
   // one at the playhead (changing it sets a key there), ◀ ◆ ▶ go to / add / remove keys, and the lane
   // on the right shows the keys over the clip. ctx = {id, getTime, seek, rows, lane(canvas, prop)}.
-  keyed(name, ctx, prop, range, { fmt, def, hint, off = 0, disabled = false } = {}) {
+  keyed(name, ctx, prop, range, { fmt, def, hint, off = 0, disabled = false, after } = {}) {
     // prop: one property, or two shown on one line (Position X Y, Anchor Point X Y) keyed together;
     // off: what is added for showing (Position shows pixels from the corner, kept from the centre)
     const props = [].concat(prop), pair = props.length > 1;
@@ -155,7 +155,7 @@ export class Props {
     const edit = (fn, label) => store.change(() => { const f = store.findClip(ctx.id); if (f) fn(f.clip); }, { label });
     const r2 = (x) => Math.round(x * 100) / 100;
     const vals = props.map((p, i) => this.value(r2(valueAt(c0, p, tAt()) + offOf(i)), [range[0] + offOf(i), range[1] + offOf(i), range[2]],
-      (pp, v) => { const f = store.findClip(ctx.id); if (f) setValue(f.clip, p, tAt(), v - offOf(i), fps); },
+      (pp, v) => { const f = store.findClip(ctx.id); if (f) { setValue(f.clip, p, tAt(), v - offOf(i), fps); after?.(f.clip, pp); } },
       { fmt, label: name, def: defOf(i) !== undefined ? defOf(i) + offOf(i) : undefined }));
     // turning the stopwatch off deletes the keys (asked first), keeping the value at the playhead
     const sw = h("button", { class: "stopwatch" + (keyed ? " on" : ""), title: t("toggleAnim"), onclick: async () => {

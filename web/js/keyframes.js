@@ -9,6 +9,8 @@
 //      down into this key), "easeOut" (starts slowly from this key) or "ease" (both, older projects).
 // Without keys a property keeps its plain value (clip.motion, clip.opacity, clip.vol).
 // Video effect settings can have keys too: prop "fx:<effect id>:<setting>" (clip.fx[i].p[setting]).
+// Speed can have keys (prop "speed", in %): a speed ramp (Time Remapping). The speed is a value of the
+// SOURCE time like every key, so timeline time ↔ source time comes from the clip's time map (timeMap).
 
 import { fxParams } from "./effects.js";
 
@@ -22,6 +24,7 @@ export const KEY_PROPS = {
   ax: mprop("ax", 0), ay: mprop("ay", 0), sw: mprop("sw", 100),
   cl: mprop("cl", 0), ct: mprop("ct", 0), cr: mprop("cr", 0), cb: mprop("cb", 0),
   opacity: { get: (c) => c.opacity ?? 100, set: (c, v) => { c.opacity = v; } },
+  speed: { get: (c) => Math.round((c.speed || 1) * 10000) / 100, set: (c, v) => { c.speed = Math.max(0.01, v / 100); } },
   vol: { get: (c) => c.vol || 0, set: (c, v) => { c.vol = v; } },
   // 3D clips (c.o3): place on the picture (%), nearer (+) / farther, turn (degrees), size (%)
   o3x: o3prop("px", 50), o3y: o3prop("py", 50), o3z: o3prop("pz", 0),
@@ -43,8 +46,53 @@ export const propDef = (prop) => KEY_PROPS[prop] || (prop.startsWith("fx:") ? fx
 export const EASES = ["linear", "bezier", "auto", "cont", "hold", "easeIn", "easeOut"];
 export const isBezier = (e) => e === "bezier" || e === "cont";
 
-export const srcTimeOf = (clip, tl) => (clip.in || 0) + (tl - clip.start) * (clip.speed || 1);
-export const tlTimeOf = (clip, st) => clip.start + (st - (clip.in || 0)) / (clip.speed || 1);
+// Timeline time ↔ source time. With speed keys: from the clip's time map; else a straight line.
+export function srcTimeOf(clip, tl) {
+  if (!clip?.keys?.speed?.length) return (clip.in || 0) + (tl - clip.start) * (clip.speed || 1);
+  const m = timeMap(clip), u = tl - clip.start, x = (u - m.u0) / m.dt, n = m.S.length - 1;
+  if (x <= 0) return m.S[0] + (u - m.u0) * m.v0;
+  if (x >= n) return m.S[n] + (u - m.u0 - n * m.dt) * m.v1;
+  const i = Math.floor(x);
+  return m.S[i] + (m.S[i + 1] - m.S[i]) * (x - i);
+}
+export function tlTimeOf(clip, st) {
+  if (!clip?.keys?.speed?.length) return clip.start + (st - (clip.in || 0)) / (clip.speed || 1);
+  const m = timeMap(clip), S = m.S, n = S.length - 1;
+  if (st <= S[0]) return clip.start + m.u0 + (st - S[0]) / m.v0;
+  if (st >= S[n]) return clip.start + m.u0 + n * m.dt + (st - S[n]) / m.v1;
+  let lo = 0, hi = n;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (S[mid] <= st) lo = mid; else hi = mid; }
+  return clip.start + m.u0 + (lo + (st - S[lo]) / Math.max(1e-9, S[hi] - S[lo])) * m.dt;
+}
+export const speedKeyed = (clip) => !!clip?.keys?.speed?.length;
+// The speed (1 = 100%) at timeline time tl.
+export function speedAt(clip, tl) {
+  if (!speedKeyed(clip)) return clip?.speed || 1;
+  return speedOfKeys(clip.keys.speed, srcTimeOf(clip, tl));
+}
+// The source time where the clip ends (its last frame's end).
+export const srcEndOf = (clip) => srcTimeOf(clip, clip.start + clip.dur);
+// Plays at its own speed: no speed change and no speed keys (its sound can play).
+export const realSpeed = (clip) => !speedKeyed(clip) && (clip?.speed || 1) === 1;
+const speedOfKeys = (keys, s) => Math.max(0.01, valueOfKeys(keys, s) / 100);
+// The clip's time map: source time S[i] at timeline offset u0 + i·dt (from 1 s before the clip to 1 s
+// after it), made by stepping ds/du = speed(s) (midpoint steps). Kept for the last few clips.
+const MAPS = new Map(), MAP_DT = 1 / 240;
+function timeMap(clip) {
+  const ks = clip.keys.speed, in0 = clip.in || 0, dur = Math.max(0, clip.dur || 0);
+  const sig = in0 + "|" + dur + "|" + JSON.stringify(ks);
+  let m = MAPS.get(sig);
+  if (m) return m;
+  const dt = MAP_DT, back = Math.ceil(1 / dt), fwd = Math.ceil((dur + 1) / dt);
+  const S = new Float64Array(back + fwd + 1), v = (x) => speedOfKeys(ks, x);
+  S[back] = in0;
+  for (let i = back; i < back + fwd; i++) { const a = v(S[i]); S[i + 1] = S[i] + dt * v(S[i] + (dt * a) / 2); }
+  for (let i = back; i > 0; i--) { const a = v(S[i]); S[i - 1] = S[i] - dt * v(S[i] - (dt * a) / 2); }
+  m = { S, dt, u0: -back * dt, v0: v(S[0]), v1: v(S[S.length - 1]) };
+  if (MAPS.size > 48) MAPS.delete(MAPS.keys().next().value);
+  MAPS.set(sig, m);
+  return m;
+}
 
 export function keysOf(clip, prop) { const k = clip?.keys?.[prop]; return k && k.length ? k : null; }
 export function hasKeys(clip, props = null) { return (props || Object.keys(clip?.keys || {})).some((p) => keysOf(clip, p)); }

@@ -43,6 +43,7 @@ import "./shapes.js";
 import { ShapeOverlay } from "./shapeui.js";
 import { Nesting } from "./nestui.js";
 import { exportTimeline as exportTimelineFile, parseTimeline, neededPaths, placeTimeline } from "./interchange.js";
+import { srcTimeOf } from "./keyframes.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
@@ -398,7 +399,7 @@ function matchFrame() {
   if (!m) return;
   source.open(m);
   layout.show("source");
-  const at = c.in + (viewer.t - c.start) * (c.speed || 1);
+  const at = srcTimeOf(c, viewer.t);
   source.v.addEventListener("loadedmetadata", () => source.seek(at), { once: true });
   if (source.v.readyState >= 1) source.seek(at);
 }

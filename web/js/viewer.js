@@ -3,7 +3,7 @@
 import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, colorStages } from "./grade.js";
 import { windowPass, lutPass, vignettePass } from "./fxgl.js";
-import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts, cropAt } from "./keyframes.js";
+import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts, cropAt, srcTimeOf, speedAt, realSpeed } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
@@ -234,7 +234,7 @@ export class Viewer {
 
   srcTime(c, t) {
     const m = this.store.project.media[c.media];
-    const v = c.in + (t - c.start) * (c.speed || 1);
+    const v = srcTimeOf(c, t);               // speed keys: from the clip's time map
     return Math.max(0, Math.min(v, (m?.duration || Infinity) - 0.04));
   }
 
@@ -282,8 +282,8 @@ export class Viewer {
 
   syncSlot(slot, c, withSound, track) {
     const p = this.store.project, m = p.media[c.media];
-    const v = slot.v, want = this.srcTime(c, this.t), speed = (c.speed || 1) * (this.rate || 1);
-    const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && (c.speed || 1) === 1 && m.audio;
+    const v = slot.v, want = this.srcTime(c, this.t), speed = speedAt(c, this.t) * (this.rate || 1);
+    const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && realSpeed(c) && m.audio;
     // the track's fader, pan and processing are on its bus (meter.js)
     const g = sound && trackGain(p, track) > 0 ? dbToGain(volAt(c, this.t)) : 0;
     v.muted = !sound || g <= 0;

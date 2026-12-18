@@ -7,6 +7,7 @@
 //              framing "crop" | "none", max (largest auto zoom, %)}
 // The correction works on the clip's frame (the picture filled or fitted to the sequence frame), after
 // the push-in and before Motion: point v of the frame goes to z·(R(rot)·v + (x, y)), in frame heights.
+import { srcEndOf } from "./keyframes.js";
 
 export const STAB_DEFAULT = { on: true, smooth: 50, method: "rot", result: "smooth", framing: "crop", max: 150 };
 export const stabOf = (clip) => (clip?.stab?.on && clip.stab.key ? { ...STAB_DEFAULT, ...clip.stab } : null);
@@ -92,8 +93,8 @@ export function stabAt(an, st, box, srcTime) {
 // The analysed source range for a clip: its used part with half a second either side.
 export function stabRange(clip, media) {
   const a = Math.max(0, (clip.in || 0) - 0.5);
-  const b = Math.min(media.duration || Infinity, (clip.in || 0) + clip.dur * (clip.speed || 1) + 0.5);
+  const b = Math.min(media.duration || Infinity, srcEndOf(clip) + 0.5);
   return [Math.round(a * 1000) / 1000, Math.round(b * 1000) / 1000];
 }
 // True when the clip now uses more than was analysed (trimmed longer since).
-export const stabStale = (clip) => !!clip.stab?.key && ((clip.in || 0) < clip.stab.a - 0.02 || (clip.in || 0) + clip.dur * (clip.speed || 1) > clip.stab.b + 0.02);
+export const stabStale = (clip) => !!clip.stab?.key && ((clip.in || 0) < clip.stab.a - 0.02 || srcEndOf(clip) > clip.stab.b + 0.02);

@@ -10,6 +10,7 @@
 // key: the server's result (in the media's cache); [a, b]: the source seconds it covers.
 
 import { hexRgb } from "./effects.js";
+import { srcEndOf } from "./keyframes.js";
 
 export const MATTE_DEFAULT = { on: true, edge: 0, hard: 0, inv: false };
 export const ERASE_DEFAULT = { on: true, shape: { kind: "ellipse", x: 0.5, y: 0.5, w: 0.16, h: 0.28 }, feather: 25, move: "scene" };
@@ -30,11 +31,11 @@ export const seqIndex = (meta, t) => Math.max(0, Math.min(meta.n - 1, Math.round
 // The source seconds a clip needs (with half a second spare at both ends, as Stabilize).
 export function aiRange(clip, media) {
   const a = Math.max(0, (clip.in || 0) - 0.5);
-  const b = Math.min(media.duration || Infinity, (clip.in || 0) + clip.dur * (clip.speed || 1) + 0.5);
+  const b = Math.min(media.duration || Infinity, srcEndOf(clip) + 0.5);
   return [Math.round(a * 1000) / 1000, Math.round(b * 1000) / 1000];
 }
 // True when the clip now uses more than the result covers (trimmed longer since).
-export const aiStale = (clip, v) => !!v?.key && ((clip.in || 0) < v.a - 0.02 || (clip.in || 0) + clip.dur * (clip.speed || 1) > v.b + 0.02);
+export const aiStale = (clip, v) => !!v?.key && ((clip.in || 0) < v.a - 0.02 || srcEndOf(clip) > v.b + 0.02);
 
 // ---------- Replace Sky ----------
 // clip.sky = {on, key, a, b, src, mean, aspect, scale, x, y, follow, wind, edge, hard, bright, warm,

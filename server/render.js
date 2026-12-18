@@ -13,7 +13,7 @@ import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parse
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf, timelineNodes } from "../web/js/edit.js";
 import { colorFx, picFx } from "../web/js/effects.js";
 import { picFxGraph } from "./fxrender.js";
-import { motionKeyed, propExpr, keysOf, valueAt, fxKeyed, fxAt, liveParts } from "../web/js/keyframes.js";
+import { motionKeyed, propExpr, keysOf, valueAt, fxKeyed, fxAt, liveParts, srcTimeOf, tlTimeOf, speedKeyed, realSpeed } from "../web/js/keyframes.js";
 import { blendKind, lut2Expr } from "../web/js/blend.js";
 import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
@@ -277,9 +277,8 @@ function stabChain(o, clip, track, media, f0, N, out, alpha) {
   const an = o.stabs.get(st.key);
   if (!an) return null;
   const box = stabBox(W, H, media.width || W, media.height || H, fitOf(clip, track));
-  const speed = clip.speed || 1;
   const cs = [];
-  for (let n = 0; n < N; n++) cs.push(stabAt(an, st, box, clip.in + ((f0 + n) / fps - clip.start) * speed));
+  for (let n = 0; n < N; n++) cs.push(stabAt(an, st, box, srcTimeOf(clip, (f0 + n) / fps)));
   const M = Math.ceil(Math.max(2, ...cs.map((c) => Math.max(Math.abs(c.x), Math.abs(c.y)) * H))) + 2;
   const lines = cs.map((c, n) => `${(Math.max(0, n - 0.5) / fps).toFixed(5)} rotate@${out}sr a ${c.rot.toFixed(6)}, crop@${out}sc x ${M - Math.round(c.x * H)}, crop@${out}sc y ${M - Math.round(c.y * H)};`);
   const cmd = cacheText(o.projectDir, "cmd", lines.join("\n") + "\n", ".txt");
@@ -291,6 +290,33 @@ function stabChain(o, clip, track, media, f0, N, out, alpha) {
   return f;
 }
 
+// Speed keys (a speed ramp): the clip's time map (keyframes.js) in small straight steps over the piece,
+// so the two directions below match each other and the preview.
+function rampSteps(clip, f0, N, fps) {
+  const t0 = f0 / fps, D = N / fps, n = Math.max(1, Math.min(240, Math.ceil(N / 2)));
+  const dt = D / n, s = [];
+  for (let i = 0; i <= n + 1; i++) s.push(srcTimeOf(clip, t0 + i * dt));
+  return { dt, s, n };
+}
+// The source time of output time tau (an expression, seconds from frame f0), as an FFmpeg expression.
+function srcExpr(clip, f0, N, fps, tau) {
+  if (!speedKeyed(clip)) return `(${srcTimeOf(clip, f0 / fps).toFixed(6)}+(${tau})*${(clip.speed || 1).toFixed(6)})`;
+  const { dt, s, n } = rampSteps(clip, f0, N, fps), v0 = (s[1] - s[0]) / dt;
+  const terms = [];
+  for (let i = 0; i <= n; i++) terms.push(`clip((${tau})-${(i * dt).toFixed(6)},0,${dt.toFixed(6)})*${((s[i + 1] - s[i]) / dt).toFixed(6)}`);
+  return `(${s[0].toFixed(6)}+min(${tau},0)*${v0.toFixed(6)}+${terms.join("+")})`;
+}
+// The source frames' new times: setpts for a source read from ss (T = seconds after ss).
+function speedPts(clip, ss, f0, N, fps) {
+  if (!speedKeyed(clip)) return `setpts=(PTS-STARTPTS)/${clip.speed || 1}`;
+  const { dt, s, n } = rampSteps(clip, f0, N, fps), terms = [];
+  for (let i = 0; i <= n; i++) {
+    const ds = s[i + 1] - s[i];
+    if (ds > 1e-9) terms.push(`clip(T-${(s[i] - ss).toFixed(6)},0,${ds.toFixed(6)})*${(dt / ds).toFixed(6)}`);
+  }
+  return `setpts=PTS-STARTPTS,setpts='(${terms.join("+")})/TB'`;
+}
+
 // Filters for one clip from timeline frame f0, N frames long. Adds its inputs to args and returns the
 // filter text ending in [out]. flat (V1): the picture over black, yuv444p10le. Otherwise (upper tracks):
 // yuva444p10le with the picture's cover in the alpha.
@@ -298,22 +324,24 @@ function stabChain(o, clip, track, media, f0, N, out, alpha) {
 // Remove Object (its pictures laid over the source), Replace Sky, Cinematic Light and Remove Background
 // (its matte as the alpha), in this order as in the preview (web/js/aigl.js), timed like the clip:
 // from the same source frame, slowed by the clip's speed. {graph, alpha} or null.
-function aiChain(o, clip, media, ss, pre, D, args, out) {
+function aiChain(o, clip, media, ss, pre, D, args, out, f0 = 0) {
   const er = eraseOf(clip), mt = matteOf(clip), sk = skyOf(clip);
   const erM = er && o.dataDir && seqMeta(o.dataDir, media, er.key), mtM = mt && o.dataDir && seqMeta(o.dataDir, media, mt.key);
   const skM = sk && o.dataDir && o.skyFiles?.get(clip) && seqMeta(o.dataDir, media, sk.key);
   const lm = o.lights?.get(clip);
   if (!erM && !mtM && !skM && !lm) return null;
-  const speed = clip.speed || 1, fps = o.fps, mw = media.width, mh = media.height;
-  const N = Math.round(D * fps), ss0 = ss - pre * speed;          // the source time of the first frame
+  const speed = clip.speed || 1, fps = o.fps, mw = media.width, mh = media.height, ramp = speedKeyed(clip);
+  const N = Math.round(D * fps);
+  const ss0 = ramp ? srcTimeOf(clip, f0 / fps) : ss - pre * speed;   // the source time of the first frame
+  const srcLen = ramp ? srcTimeOf(clip, (f0 + N) / fps) - ss : (D - pre) * speed;
   const seq = (meta, key, dir = seqDir(o.dataDir, media, key)) => {
     const mi = inputCount(args);
     const start = seqIndex(meta, firstFrame(ss, media.fps || meta.fps));
-    args.push("-framerate", String(meta.fps), "-start_number", String(start), "-t", ((D - pre) * speed + 2 / meta.fps).toFixed(4),
+    args.push("-framerate", String(meta.fps), "-start_number", String(start), "-t", (srcLen + 2 / meta.fps).toFixed(4),
       "-i", path.join(dir, "%06d.png"));
-    let ch = `[${mi}:v]setpts=(PTS-STARTPTS)/${speed}`;
-    if (pre > 0) ch += `,tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`;
-    return ch + `,fps=${fps},tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`;
+    let ch = `[${mi}:v]${speedPts(clip, ss, f0, N, fps)}`;
+    if (pre > 0 && !ramp) ch += `,tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`;
+    return ch + `,fps=${fps}${ramp ? ":start_time=0" : ""},tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`;
   };
   let g = "format=yuv444p10le";
   if (erM) {
@@ -328,7 +356,7 @@ function aiChain(o, clip, media, ss, pre, D, args, out) {
     const SW = Math.round(fit.sw), SH = Math.round(fit.sh);
     const pos = [];
     for (let k = 0; k < N; k++) {
-      const c = skyCentre(skM, sk, fit, seqIndex(skM, ss0 + (k / fps) * speed), mw, mh);
+      const c = skyCentre(skM, sk, fit, seqIndex(skM, ramp ? srcTimeOf(clip, (f0 + k) / fps) : ss0 + (k / fps) * speed), mw, mh);
       pos.push([SW / 2 - mw / 2 - c.x, SH / 2 - mh / 2 - c.y]);
     }
     // margins (smeared edges) only where the frame goes past the picture
@@ -425,17 +453,19 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
     args.push("-loop", "1", "-framerate", String(fps), "-t", (D + 0.5).toFixed(4), "-i", media.path);
     parts.push(`[${idx}:v]setpts=PTS-STARTPTS`);
   } else {
-    ss = clip.in + (f0 / fps - clip.start) * speed;
-    pre = ss < 0 ? -ss / speed : 0;                     // a transition that starts before the source
+    ss = srcTimeOf(clip, f0 / fps);
+    pre = ss < 0 ? tlTimeOf(clip, 0) - f0 / fps : 0;   // a transition that starts before the source
     ss = Math.max(0, ss);
+    // speed keys: the source the piece needs comes from the time map; its frames get their own times
+    const srcLen = speedKeyed(clip) ? srcTimeOf(clip, (f0 + N) / fps) - ss : (D - pre) * speed;
     if (hasNvenc()) args.push("-hwaccel", "cuda");
-    args.push("-ss", ss.toFixed(4), "-t", ((D - pre) * speed + 2 / (media.fps || fps)).toFixed(4), "-i", media.path);
-    parts.push(`[${idx}:v]setpts=(PTS-STARTPTS)/${speed}`);
-    if (pre > 0) parts.push(`tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`);
+    args.push("-ss", ss.toFixed(4), "-t", (srcLen + 2 / (media.fps || fps)).toFixed(4), "-i", media.path);
+    parts.push(`[${idx}:v]${speedPts(clip, ss, f0, N, fps)}`);
+    if (pre > 0 && !speedKeyed(clip)) parts.push(`tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`);
   }
-  parts.push(`fps=${fps}`);
+  parts.push(`fps=${fps}${speedKeyed(clip) ? ":start_time=0" : ""}`);
   // Remove Object / Remove Background, on the source's own pixels
-  const ai = image ? null : aiChain(o, clip, media, ss, pre, D, args, out);
+  const ai = image ? null : aiChain(o, clip, media, ss, pre, D, args, out, f0);
   if (ai) parts.push(ai.graph);
   const fit = !adjust && fitOf(clip, track) === "fit";
   const keyed = motionKeyed(clip);
@@ -528,9 +558,9 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
     // Motion blur: every frame is drawn S times across the shutter and the S pictures are averaged.
     const MB = clip.mblur?.on ? Math.max(2, Math.min(16, clip.mblur.samples || 8)) : 1;
     const shut = (clip.mblur?.angle ?? 180) / 360;
-    const base = fx(clip.in + (f0 / fps - clip.start) * speed);
-    const st = MB > 1 ? `(${base}+(floor(in/${MB})+(mod(in,${MB})+0.5)/${MB}*${fx(shut)}-${fx(shut / 2)})*${fx(speed / fps)})`
-      : `(${base}+in*${fx(speed / fps)})`;
+    // the source time of each output frame (and of the shutter's samples), speed keys included
+    const tau = MB > 1 ? `((floor(in/${MB})+(mod(in,${MB})+0.5)/${MB}*${fx(shut)}-${fx(shut / 2)})/${fps})` : `(in/${fps})`;
+    const st = srcExpr(clip, f0, N, fps, tau);
     const X = propExpr(clip, "x", st), Y = propExpr(clip, "y", st), S = propExpr(clip, "scale", st), R = propExpr(clip, "rot", st);
     const SX = clip.motion?.uni === false ? propExpr(clip, "sw", st) : S;
     const AX = propExpr(clip, "ax", st), AY = propExpr(clip, "ay", st);
@@ -807,7 +837,7 @@ export async function mixSound(ctx, project, projectDir, T, signal) {
     const vg = tdb(vt);
     for (const c of vt.clips) {
       const m = project.media[c.media];
-      if (!c.sound || (c.speed || 1) !== 1 || !m?.audio || !fs.existsSync(m.path) || vg === null) continue;
+      if (!c.sound || !realSpeed(c) || !m?.audio || !fs.existsSync(m.path) || vg === null) continue;
       const sc = loadScan(ctx.dataDir, m.key);
       const lvl = sc ? levelAt(sc, c.in + c.dur / 2, c.dur / 2 + 0.5) : -20;
       const match = c.nest ? 0 : clamp(-20 - lvl, -12, 6);     // a nest's sound is already mixed

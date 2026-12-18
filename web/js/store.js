@@ -1,6 +1,7 @@
 // The open project in the page: changes with undo/redo, saving to the server, selection,
 // and the timeline editing operations (place, move, trim, split, delete).
 import { api, get } from "./api.js";
+import { srcTimeOf } from "./keyframes.js";
 
 const CLIENT = Math.random().toString(36).slice(2, 10);
 const EPS = 1e-6;
@@ -201,12 +202,12 @@ export function overwrite(track, clip) {
       out.push(left);
       if (cb > b + EPS) {                     // and the part after (clip lands in the middle)
         const right = { ...structuredClone(c), id: newClipId(), start: b, dur: cb - b };
-        if (right.in !== undefined) right.in = c.in + (b - ca) * (c.speed || 1);
+        if (right.in !== undefined) right.in = srcTimeOf(c, b);
         out.push(right);
       }
     } else if (cb > b + EPS) {                // keep the part after
       const right = { ...c, start: b, dur: cb - b };
-      if (right.in !== undefined) right.in = c.in + (b - ca) * (c.speed || 1);
+      if (right.in !== undefined) right.in = srcTimeOf(c, b);
       out.push(right);
     }
   }
@@ -218,7 +219,7 @@ export function overwrite(track, clip) {
 export function splitClip(track, clip, t) {
   if (t <= clip.start + EPS || t >= clip.start + clip.dur - EPS) return null;
   const right = { ...structuredClone(clip), id: newClipId(), start: t, dur: clip.start + clip.dur - t };
-  if (right.in !== undefined) right.in = clip.in + (t - clip.start) * (clip.speed || 1);
+  if (right.in !== undefined) right.in = srcTimeOf(clip, t);
   clip.dur = t - clip.start;
   track.clips.push(right);
   track.clips.sort((x, y) => x.start - y.start);

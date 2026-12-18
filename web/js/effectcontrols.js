@@ -7,7 +7,7 @@ import { sections3d } from "./obj3dui.js";
 import { h, contextMenu, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
-import { keysOf, tlTimeOf, srcTimeOf, EASES, valueAt, segSlopes, smoothSlope, isBezier, propDef, fxKeyProps } from "./keyframes.js";
+import { keysOf, tlTimeOf, srcTimeOf, EASES, valueAt, segSlopes, smoothSlope, isBezier, propDef, fxKeyProps, setValue } from "./keyframes.js";
 import { BLEND_GROUPS } from "./blend.js";
 import { isVideoKind, fitOf } from "./edit.js";
 import { LIGHTS, PALETTES, TITLE_STYLES, END_POS, BARS_DEFAULT, BAR_RATIOS, barsPctOf } from "./fx.js";
@@ -823,29 +823,42 @@ export class EffectControls {
         P.keyed(t("opacity"), ctx, "opacity", [0, 100, 1], { def: 100, fmt: (v) => v + "%" }),
         track.kind === "layer" ? P.select(t("blendMode"), c.blend || "normal", blendOpts, upd((cl, v) => { if (v === "normal") delete cl.blend; else cl.blend = v; }))
           : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))), ["opacity"]));
-      const speedRow = P.num(t("speed"), Math.round((c.speed || 1) * 100), [10, 1000, 1], upd((cl, v, pp) => {
-        cl.speed = v / 100; delete cl.speedOff;
-        const lim = media?.duration || Infinity;
-        if (cl.in + cl.dur * cl.speed > lim) cl.dur = Math.max(1 / pp.settings.fps, (lim - cl.in) / cl.speed);
-      }), { def: 100, fmt: (v) => v + "%" });
-      const speedBtns = P.buttons(...[1, 0.5, 0.25].map((sp) => h("button", { class: "small" + ((c.speed || 1) === sp ? " on" : ""), onclick: () => this.store.change(() => {
+      // Speed (Time Remapping) is a keyframe row like Position: keys make a speed ramp (keyframes.js
+      // time map). A new speed switches Time Remapping on; without keys it also shortens the clip when
+      // the footage would run out (with keys the clip keeps its length and the last frame holds).
+      const fitSrc = (cl, pp) => {
+        delete cl.speedOff; delete cl.speedOffKeys;
+        if (keysOf(cl, "speed")) return;
+        const lim = media?.duration || Infinity, sp = cl.speed || 1;
+        if (cl.in + cl.dur * sp > lim) cl.dur = Math.max(1 / pp.settings.fps, (lim - cl.in) / sp);
+      };
+      const speedRow = P.keyed(t("speed"), ctx, "speed", [10, 1000, 1], { def: 100, fmt: (v) => v + "%", after: fitSrc });
+      const ramped = !!keysOf(c, "speed");
+      const speedBtns = P.buttons(...[1, 0.5, 0.25].map((sp) => h("button", { class: "small" + (!ramped && (c.speed || 1) === sp ? " on" : ""), onclick: () => this.store.change((pp) => {
         const f = this.store.findClip(c.id); if (!f) return;
-        f.clip.speed = sp; delete f.clip.speedOff;
-        const lim = media?.duration || Infinity;
-        if (f.clip.in + f.clip.dur * sp > lim) f.clip.dur = Math.max(1 / p.settings.fps, (lim - f.clip.in) / sp);
+        const tl = Math.max(f.clip.start, Math.min(f.clip.start + f.clip.dur - 1 / p.settings.fps, this.getTime()));
+        setValue(f.clip, "speed", tl, sp * 100, p.settings.fps);       // with keys: a key at the playhead
+        fitSrc(f.clip, pp);
       }, { label: t("speed") }) }, Math.round(sp * 100) + "%")));
-      const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
+      const slow = ramped ? keysOf(c, "speed").some((k) => k.v < 100) : (c.speed || 1) < 1;
+      const warn = media?.fps && media.fps < 47 && slow ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
       // Time Remapping's fx: off plays the clip at 100% (its speed is kept in speedOff and comes back
       // when switched on); the clip keeps its place and length on the timeline
       const remap = upd((cl, v, pp) => {
-        if (!v) { if (cl.speedOff === undefined) { cl.speedOff = cl.speed || 1; cl.speed = 1; } return; }
+        if (!v) {
+          if (cl.speedOff !== undefined) return;
+          cl.speedOff = cl.speed || 1; cl.speed = 1;
+          if (cl.keys?.speed) { cl.speedOffKeys = cl.keys.speed; dropKeys(cl, ["speed"]); }   // the ramp waits too
+          return;
+        }
         if (cl.speedOff === undefined) return;
         cl.speed = cl.speedOff; delete cl.speedOff;
+        if (cl.speedOffKeys) { cl.keys = { ...(cl.keys || {}), speed: cl.speedOffKeys }; delete cl.speedOffKeys; return; }
         const lim = media?.duration || Infinity;
         if (cl.in + cl.dur * cl.speed > lim) cl.dur = Math.max(1 / pp.settings.fps, (lim - cl.in) / cl.speed);
       });
-      if (!adj) box.append(P.section("timeremap", t("timeRemap"), { defaultOpen: false, fxOn: c.speedOff === undefined, onFx: remap,
-        onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.speed = 1; delete f.clip.speedOff; } } }, speedRow, speedBtns, warn));
+      if (!adj) box.append(sum(P.section("timeremap", t("timeRemap"), { defaultOpen: false, fxOn: c.speedOff === undefined, onFx: remap,
+        onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.speed = 1; delete f.clip.speedOff; delete f.clip.speedOffKeys; dropKeys(f.clip, ["speed"]); } } }, speedRow, speedBtns, warn), ["speed"]));
       if (c.stab) box.append(this.selectable(this.stabSection(c, upd), c.id, "stab"));
       if (c.matte) box.append(this.selectable(this.matteSection(c, upd), c.id, "matte"));
       if (c.erase) box.append(this.selectable(this.eraseSection(c, upd), c.id, "erase"));

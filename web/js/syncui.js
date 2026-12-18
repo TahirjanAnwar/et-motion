@@ -4,6 +4,7 @@ import { t } from "./i18n.js";
 import { h, modal, toast } from "./dialogs.js";
 import { post, waitJob } from "./api.js";
 import { addTrack, isVideoKind } from "./edit.js";
+import { realSpeed } from "./keyframes.js";
 
 const EPS = 1e-6;
 const family = (kind) => (isVideoKind(kind) ? "video" : kind === "audio" || kind === "music" ? "audio" : null);
@@ -24,7 +25,7 @@ export async function syncDialog(store) {
   if (mediaIds.length < 2) { toast(t("syncPick"), "info", 5000); return; }
   const noSound = sel.filter((s) => !p.media[s.clip.media].audio);
   if (noSound.length) { toast(t("syncNoSound", { name: p.media[noSound[0].clip.media].name }), "error", 6000); return; }
-  const fast = sel.filter((s) => (s.clip.speed || 1) !== 1);
+  const fast = sel.filter((s) => !realSpeed(s.clip));
   if (fast.length) { toast(t("syncSpeed"), "error", 6000); return; }
 
   // default reference: the longest sound recording, else the longest clip

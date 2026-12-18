@@ -4,6 +4,7 @@
 // and effects stay in ET-MOTION. On import the files are added to the project and the clips are put after
 // the end of the shown sequence.
 import { videoTracks } from "./edit.js";
+import { realSpeed } from "./keyframes.js";
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const urlBody = (p) => encodeURI(String(p).replace(/\\/g, "/").replace(/^\//, "")).replace(/[#?&']/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
@@ -39,7 +40,7 @@ function clipsOf(project) {
   const real = (c) => { const m = media[c.media]; return m && m.path && !m.pending && m.kind !== "model" ? m : null; };
   const entry = (c, m) => ({ c, m, name: m.name, path: m.path, start: c.start, dur: c.dur, in: c.in || 0, speed: c.speed || 1 });
   const video = videoTracks(p).flatMap((tr) => noOverlap(tr.clips.filter((c) => real(c) && real(c).kind !== "audio").sort((a, b) => a.start - b.start).map((c) => entry(c, real(c))), fps));
-  const camera = videoTracks(p).flatMap((tr) => tr.clips.filter((c) => c.sound && real(c)?.audio && (c.speed || 1) === 1).map((c) => entry(c, real(c)))).sort((a, b) => a.start - b.start);
+  const camera = videoTracks(p).flatMap((tr) => tr.clips.filter((c) => c.sound && real(c)?.audio && realSpeed(c)).map((c) => entry(c, real(c)))).sort((a, b) => a.start - b.start);
   const sounds = p.tracks.filter((tr) => tr.kind === "audio" || tr.kind === "music").flatMap((tr) => noOverlap(tr.clips.filter((c) => real(c)).sort((a, b) => a.start - b.start).map((c) => entry(c, real(c))), fps));
   // camera sound overlaps itself where clips of several tracks play at once: one track per layer
   const cam = noOverlap(camera, fps).filter((t) => t.length);
