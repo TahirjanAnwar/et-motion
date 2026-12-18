@@ -11,34 +11,57 @@ export const VERSION = JSON.parse(fs.readFileSync(path.join(APP_DIR, "package.js
 
 let tools = null;
 
-// Finds ffmpeg/ffprobe: the PATH first, then the winget folder (Gyan.FFmpeg).
+// FFmpeg builds, in this order: <app>/tools/ffmpeg-*/bin (newest first), the PATH, then the winget
+// folder (Gyan.FFmpeg). The first build that can encode on the NVIDIA GPU is used: a newer FFmpeg can
+// need a newer graphics driver than the PC has (FFmpeg 8.1+ needs driver 610+, which a GTX 1070 may
+// never get), and then an older build in tools/ keeps the GPU export. Without a working GPU: the first.
+function ffmpegBuilds() {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const dirs = [];
+  const newest = (a, b) => b.localeCompare(a, undefined, { numeric: true });
+  try {
+    const td = path.join(APP_DIR, "tools");
+    for (const d of fs.readdirSync(td).filter((n) => /^ffmpeg-/i.test(n)).sort(newest)) dirs.push(path.join(td, d, "bin"));
+  } catch { /* no tools folder */ }
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) if (dir) dirs.push(dir);
+  if (process.platform === "win32") {
+    const base = path.join(os.homedir(), "AppData/Local/Microsoft/WinGet/Packages");
+    try {
+      for (const pkg of fs.readdirSync(base).filter((d) => d.startsWith("Gyan.FFmpeg")).sort().reverse()) {
+        const pkgDir = path.join(base, pkg);
+        for (const sub of fs.readdirSync(pkgDir).filter((d) => d.startsWith("ffmpeg-")).sort(newest)) dirs.push(path.join(pkgDir, sub, "bin"));
+      }
+    } catch { /* no winget folder */ }
+  }
+  const seen = new Set(), builds = [];
+  for (const dir of dirs) {
+    const ff = path.join(dir, "ffmpeg" + exe), key = path.resolve(ff).toLowerCase();
+    if (seen.has(key) || !fs.existsSync(ff)) continue;
+    seen.add(key);
+    const fp = path.join(dir, "ffprobe" + exe);
+    builds.push({ ffmpeg: ff, ffprobe: fs.existsSync(fp) ? fp : null });
+  }
+  return builds;
+}
+
+function nvencWorks(ffmpeg) {
+  try {
+    execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x144:d=0.2", "-c:v", "h264_nvenc", "-f", "null", "-"],
+      { stdio: "ignore", timeout: 20000, windowsHide: true });
+    return true;
+  } catch { return false; }
+}
+
+let nvenc = null;
 export function findTools() {
   if (tools) return tools;
-  const exe = process.platform === "win32" ? ".exe" : "";
-  const found = {};
-  for (const name of ["ffmpeg", "ffprobe"]) {
-    let hit = null;
-    for (const dir of (process.env.PATH || "").split(path.delimiter)) {
-      if (!dir) continue;
-      const p = path.join(dir, name + exe);
-      if (fs.existsSync(p)) { hit = p; break; }
-    }
-    if (!hit && process.platform === "win32") {
-      const base = path.join(os.homedir(), "AppData/Local/Microsoft/WinGet/Packages");
-      try {
-        for (const pkg of fs.readdirSync(base).filter((d) => d.startsWith("Gyan.FFmpeg")).sort().reverse()) {
-          const pkgDir = path.join(base, pkg);
-          for (const sub of fs.readdirSync(pkgDir).filter((d) => d.startsWith("ffmpeg-")).sort().reverse()) {
-            const p = path.join(pkgDir, sub, "bin", name + exe);
-            if (fs.existsSync(p)) { hit = p; break; }
-          }
-          if (hit) break;
-        }
-      } catch { /* no winget folder */ }
-    }
-    found[name] = hit;
-  }
-  tools = found;
+  const builds = ffmpegBuilds();
+  let pick = null;
+  for (const b of builds) if (nvencWorks(b.ffmpeg)) { pick = b; break; }
+  nvenc = !!pick;
+  pick = pick || builds[0] || { ffmpeg: null, ffprobe: null };
+  tools = { ffmpeg: pick.ffmpeg, ffprobe: pick.ffprobe || builds.find((b) => b.ffprobe)?.ffprobe || null };
+  if (pick.ffmpeg) console.log(`FFmpeg: ${pick.ffmpeg}${nvenc ? " (GPU encoding)" : " (no GPU encoding)"}`);
   return tools;
 }
 
@@ -54,15 +77,9 @@ export function ffprobePath() {
   return t.ffprobe;
 }
 
-let nvenc = null;
-// True when this FFmpeg can encode on an NVIDIA GPU (tested once with a tiny encode).
+// True when the FFmpeg in use can encode on an NVIDIA GPU (tested once with a tiny encode).
 export function hasNvenc() {
-  if (nvenc !== null) return nvenc;
-  try {
-    execFileSync(ffmpegPath(), ["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x144:d=0.2", "-c:v", "h264_nvenc", "-f", "null", "-"],
-      { stdio: "ignore", timeout: 20000, windowsHide: true });
-    nvenc = true;
-  } catch { nvenc = false; }
+  findTools();
   return nvenc;
 }
 

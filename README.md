@@ -16,6 +16,12 @@ Languages: English, ئۇيغۇرچە, Türkçe, العربية, Nederlands.
 
 Your projects are saved in the `data` folder next to the app (not in the repository).
 
+**Older NVIDIA cards (GTX 10xx):** FFmpeg 8.1 and newer need NVIDIA driver 610 or newer for GPU
+export, which these cards may not get. Put FFmpeg 8.0.1 (the "essentials" build from
+github.com/GyanD/codexffmpeg) in `tools\ffmpeg-8.0.1`. The app tries the builds in `tools\ffmpeg-*`,
+then the PATH, then winget, and uses the first one that can encode on the GPU (the server window
+prints which one). The `tools\ffmpeg-*` folders are not in the repository.
+
 ## The window
 
 It looks and works like a pro editor (dark panels with black gaps, Inter and JetBrains Mono
