@@ -9,6 +9,7 @@ import { icon } from "./icons.js";
 import { newClipId, overwrite } from "./store.js";
 import { fmtTC } from "./timeline.js";
 import { MARK_COLORS, marksCsv } from "./edit.js";
+import { hoverScrub } from "./hoverscrub.js";
 
 const folderOf = (p) => { const parts = String(p || "").split(/[\\/]/); return parts.length > 1 ? parts[parts.length - 2] : ""; };
 const kindIcon = (m) => (m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : m.kind === "model" ? "cube" : "film");
@@ -363,7 +364,12 @@ export class ProjectPanel {
   }
 
   tile(m) {
-    const pic = m.pending ? h("div", { class: "tile-pic audio", html: icon("nest", 28) }) : m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : m.kind === "model" ? modelPic(m, "tile-pic") : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
+    let pic = m.pending ? h("div", { class: "tile-pic audio", html: icon("nest", 28) }) : m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : m.kind === "model" ? modelPic(m, "tile-pic") : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
+    // a video: move the mouse across its picture to see it (hover scrub)
+    if (m.kind === "video" && !m.pending && this.store.project) {
+      pic = h("div", { class: "tile-picwrap" }, pic);
+      hoverScrub(pic, `/api/media/${this.store.project.id}/${m.id}` + (m.nest ? `?k=${m.key}` : ""));
+    }
     return this.common(h("div", { class: "tile" + (this.sels.has(m.id) ? " sel" : "") }, pic,
       h("div", { class: "tile-name", dir: "ltr" }, m.name),
       h("div", { class: "tile-dur", dir: "ltr" }, m.kind === "image" ? "" : m.kind === "model" ? "3D" : fmtTC(m.duration || 0, Math.round(m.fps || 25)))), m);

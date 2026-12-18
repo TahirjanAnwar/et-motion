@@ -281,6 +281,12 @@ route("GET", "/api/fs-thumb", async (req, q, params, res) => {
   sendFile(req, res, f, { cache: "max-age=86400" });
 });
 route("GET", "/api/fs-length", async (req, q) => ({ duration: await fileLength(q.get("path") || "").catch(() => null) }));
+// a video file itself (only media files), for the hover preview of the Import page
+route("GET", "/api/fs-file", (req, q, params, res) => {
+  const f = path.resolve(q.get("path") || "");
+  if (mediaKindOf(f) !== "video") throw new HttpError(404, "Not a video");
+  sendFile(req, res, f, { cache: "max-age=3600" });
+});
 
 route("GET", "/api/scan/:key", (req, q, { key }) => {
   if (!/^[0-9a-f]{16}$/.test(key)) throw new HttpError(400, "Bad key");

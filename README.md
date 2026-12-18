@@ -220,6 +220,8 @@ fonts, blue values):
   **Put them in a new bin** (named after the folder), **Copy media** (copy them to a folder first and
   use the copies), **Add them to the timeline** (at the end: video and pictures on V1, sound on A1).
   At the bottom the picked files, **Cancel** and **Import**.
+- **Hover preview**: move the mouse across a video's picture (Import page tiles, Project panel icon
+  view) to see the clip from start (left) to end (right), without clicking or opening it.
 - **Export page** (laid out like the big editors' export screen): at the left the **Source** and the
   **Destinations** (Media File) with its **Settings**: file name, location (click it to choose a
   folder), **Preset** (Custom, H.264 Master, H.265 Master, ProRes 422 HQ, YouTube 1080p, Vimeo

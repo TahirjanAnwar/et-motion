@@ -1106,4 +1106,10 @@ body.dock-dragging, body.dock-dragging * { user-select: none !important; cursor:
 .imp-acts { display: flex; gap: 10px; }
 .imp-cancel { border-radius: 16px; padding: 6px 18px; background: transparent; border: 1px solid #8a8a8a; }
 .imp-go { border-radius: 16px; padding: 6px 22px; }
+/* hover scrub: the video over a picture while the mouse moves across it */
+.hs-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; background: #000; z-index: 1; }
+.hs-on > .hs-video { opacity: 1; }
+.hs-bar { position: absolute; top: 0; bottom: 0; width: 1px; background: #4f97f2; z-index: 2; pointer-events: none; }
+.imp-pic { position: relative; }
+.tile-picwrap { position: relative; overflow: hidden; }
 

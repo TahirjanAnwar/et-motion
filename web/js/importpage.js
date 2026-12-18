@@ -7,6 +7,7 @@ import { t } from "./i18n.js";
 import { get, post, waitJob } from "./api.js";
 import { icon } from "./icons.js";
 import { newClipId } from "./store.js";
+import { hoverScrub } from "./hoverscrub.js";
 
 const KEY = "etm-imp";
 const fmtLen = (s) => {
@@ -140,7 +141,12 @@ export class ImportPage {
   sub(e) { return e.dir ? t("folderWord").toUpperCase() : (this.lengths.get(e.path) ? fmtLen(this.lengths.get(e.path)) : e.kind === "image" ? t("picturesWord") : ""); }
   pic(e, cls) {
     if (e.dir) return h("div", { class: cls + " ico", html: icon("folder", 46) });
-    if (e.kind === "video" || e.kind === "image") return h("div", { class: cls }, h("img", { loading: "lazy", alt: "", src: `/api/fs-thumb?path=${encodeURIComponent(e.path)}`, onerror: (ev) => { ev.target.replaceWith(h("span", { html: icon(e.kind === "image" ? "image" : "film", 36) })); } }));
+    if (e.kind === "video" || e.kind === "image") {
+      const box = h("div", { class: cls }, h("img", { loading: "lazy", alt: "", src: `/api/fs-thumb?path=${encodeURIComponent(e.path)}`, onerror: (ev) => { ev.target.replaceWith(h("span", { html: icon(e.kind === "image" ? "image" : "film", 36) })); } }));
+      // move the mouse across a video's picture: it plays through (only the big tiles, not the tray)
+      if (e.kind === "video" && cls === "imp-pic") hoverScrub(box, `/api/fs-file?path=${encodeURIComponent(e.path)}`);
+      return box;
+    }
     return h("div", { class: cls + " ico", html: icon(e.kind === "audio" ? "audio" : e.kind === "model" ? "cube" : "film", 40) });
   }
   check(e) {
