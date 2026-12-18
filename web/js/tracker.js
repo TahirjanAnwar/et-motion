@@ -36,6 +36,22 @@ function simplify(pts, tol) {
   return pts.filter((_, i) => keep[i]);
 }
 
+// Source pixels ↔ sequence pixels of clip c at timeline time tl (fill / fit, push-in and Motion;
+// Stabilize is left out). {k: sequence pixels per source pixel, to(x, y), from(X, Y)}
+export function sourceMapper(project, c, track, m, tl) {
+  const ps = project.settings, W = ps.width, H = ps.height;
+  const mw = m.width || W, mh = m.height || H;
+  const k0 = fitOf(c, track) === "fit" ? Math.min(W / mw, H / mh) : Math.max(W / mw, H / mh);
+  const z = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (tl - c.start) / c.dur)) : 1;
+  const mo = motionAt(c, tl), sc = mo.scale / 100, r = (mo.rot * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
+  const k = k0 * z;
+  return {
+    k: k * sc,
+    to: (x, y) => { const fx = (x - mw / 2) * k * sc, fy = (y - mh / 2) * k * sc; return [W / 2 + mo.x + cs * fx - sn * fy, H / 2 + mo.y + sn * fx + cs * fy]; },
+    from: (X, Y) => { const dx = X - W / 2 - mo.x, dy = Y - H / 2 - mo.y; const fx = cs * dx + sn * dy, fy = -sn * dx + cs * dy; return [fx / (k * sc) + mw / 2, fy / (k * sc) + mh / 2]; },
+  };
+}
+
 export class Tracker {
   constructor(el, store, { viewer, layout }) {
     this.el = el; this.store = store; this.viewer = viewer; this.layout = layout;
@@ -65,19 +81,7 @@ export class Tracker {
   refresh() { this.render(); this.draw(); }
 
   // ---------- source pixels ↔ sequence pixels ----------
-  mapper(c, track, m, tl) {
-    const ps = this.store.project.settings, W = ps.width, H = ps.height;
-    const mw = m.width || W, mh = m.height || H;
-    const k0 = fitOf(c, track) === "fit" ? Math.min(W / mw, H / mh) : Math.max(W / mw, H / mh);
-    const z = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (tl - c.start) / c.dur)) : 1;
-    const mo = motionAt(c, tl), sc = mo.scale / 100, r = (mo.rot * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
-    const k = k0 * z;
-    return {
-      k: k * sc,
-      to: (x, y) => { const fx = (x - mw / 2) * k * sc, fy = (y - mh / 2) * k * sc; return [W / 2 + mo.x + cs * fx - sn * fy, H / 2 + mo.y + sn * fx + cs * fy]; },
-      from: (X, Y) => { const dx = X - W / 2 - mo.x, dy = Y - H / 2 - mo.y; const fx = cs * dx + sn * dy, fy = -sn * dx + cs * dy; return [fx / (k * sc) + mw / 2, fy / (k * sc) + mh / 2]; },
-    };
-  }
+  mapper(c, track, m, tl) { return sourceMapper(this.store.project, c, track, m, tl); }
 
   frameOf(m, st) { return Math.round(st * (m.fps || 25)); }
 

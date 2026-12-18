@@ -1,6 +1,6 @@
 {
   "name": "et-motion",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "ET-MOTION: a simple video editor with plugins (first plugin: Wedding Teaser)",
@@ -21,6 +21,7 @@
     "@fontsource/inter": "5.3.2",
     "@fontsource/jetbrains-mono": "5.3.1",
     "@fontsource/oswald": "5.3.1",
+    "onnxruntime-node": "1.31.1",
     "qrcode-generator": "2.0.4"
   }
 }

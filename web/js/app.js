@@ -22,6 +22,7 @@ import { cutAt, removeRange, rippleDelete, isVideoKind, transKey, videoTracks } 
 import { bugReport, initBugButton } from "./bugs.js";
 import { syncDialog, syncCandidates } from "./syncui.js";
 import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
+import { matteSelected, matteClip, eraseStart, eraseClip, EraseOverlay } from "./smartui.js";
 import { Tracker } from "./tracker.js";
 
 const $ = (s) => document.querySelector(s);
@@ -405,6 +406,8 @@ const appApi = {
   stabilize: () => stabilizeSelected(appApi),
   trackMotion: () => layout.show("tracker"),
   motionBlur: (on) => toggleMotionBlur(store, on),
+  removeBg: () => matteSelected(appApi),
+  removeObj: () => eraseStart(appApi),
   about: () => toast(`ET-MOTION ${info.version} · FFmpeg ${info.tools.ffmpeg ? "✓" : "✗"} · GPU ${info.tools.nvenc ? "✓" : "✗"}`, "info", 6000),
   setLang: async (l) => { await post("/api/settings", { lang: l }); location.reload(); },
   toggleSnap: () => toggleSnap(),
@@ -466,10 +469,14 @@ async function main() {
   ec.onDelete = () => deleteSelected(false);
   ec.onOpenLumetri = () => layout.show("color");
   ec.onStabilize = (id) => stabilizeClip(appApi, id);
+  ec.onMatte = (id) => matteClip(appApi, id);
+  ec.onErase = (id) => eraseClip(appApi, id);
   tracker = new Tracker($("#tracker"), store, { viewer, layout });
+  new EraseOverlay(store, { viewer, layout });
   lumetri = new Lumetri($("#lumetri"), store);
   effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), openLumetri: () => layout.show("color"),
-    stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion() });
+    stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion(),
+    removeBg: () => appApi.removeBg(), removeObj: () => appApi.removeObj() });
   source = new SourceMonitor($("#source"), store, { getTime: () => viewer.t, seekProgram: (tm) => viewer.seek(tm) });
   source.onOpen = () => layout.show("source");
   bin = new ProjectPanel($("#panel-media"), store, { getTime: () => viewer.t, jobs: jobsBar, onOpenSource: (m) => source.open(m),
@@ -509,6 +516,9 @@ async function main() {
         { label: t("stabilize"), disabled: !info.local || !vids.length, onClick: appApi.stabilize },
         { label: t("trackMotion"), disabled: vids.length !== 1, onClick: appApi.trackMotion },
         { label: t("motionBlur"), checked: !!clip.mblur?.on, onClick: () => appApi.motionBlur() },
+        { sep: true },
+        { label: t("removeBg"), disabled: !info.local || !vids.length, onClick: appApi.removeBg },
+        { label: t("removeObj"), disabled: !info.local || vids.length !== 1, onClick: appApi.removeObj },
       ] : []),
       { sep: true },
       { label: t("delete"), hint: "Del", onClick: () => deleteSelected(false) },

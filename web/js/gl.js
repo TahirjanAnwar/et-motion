@@ -29,6 +29,9 @@ uniform vec2 texelA, texelB;
 uniform vec4 stabA, stabB;        // Stabilize: shift x, y (frame heights), zoom (0 = off), turn (radians)
 uniform vec4 mbA, mbB;            // motion blur: change of Motion across the shutter (like mot)
 uniform int mbNA, mbNB;           // motion blur samples (1 = off)
+uniform sampler2D mtA, mtB, ptA, ptB;
+uniform vec4 mtpA, mtpB;          // Remove Background: on, lo, hi, invert (the matte's levels)
+uniform vec4 prA, prB;            // Remove Object: where its picture goes (x, y, w, h as parts; w = 0: none)
 
 float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
@@ -48,7 +51,8 @@ float inBox(vec2 s) { return step(0.0, s.x) * step(s.x, 1.0) * step(0.0, s.y) * 
 
 // One clip at frame point p (0..1): its colour and its cover (picture × transparency × opacity).
 // Colour effects and the vignette happen in the clip's own frame, before Motion (like other editors).
-vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig, vec2 texel, vec4 stab, vec2 p) {
+vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig, vec2 texel, vec4 stab,
+           sampler2D mt, vec4 mtp, sampler2D pt, vec4 pr, vec2 p) {
   vec2 q = vec2((p.x - 0.5) * aspect, p.y - 0.5) - mot.xy;
   float c = cos(-mot.w), s = sin(-mot.w);
   q = vec2(c * q.x - s * q.y, s * q.x + c * q.y) / max(0.001, mot.z);
@@ -70,10 +74,19 @@ vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 fx, vec4 vig
            + texture(tex, tc + vec2(0.0, texel.y)).rgb + texture(tex, tc - vec2(0.0, texel.y)).rgb;
     col = clamp(col + fx.x * (col - n * 0.25), 0.0, 1.0);
   }
+  if (pr.z > 0.0) {                                     // Remove Object: its picture over the source
+    vec2 pq = (st - pr.xy) / pr.zw;
+    if (pq.x >= 0.0 && pq.y >= 0.0 && pq.x <= 1.0 && pq.y <= 1.0) { vec4 pc = texture(pt, pq); col = mix(col, pc.rgb, pc.a); }
+  }
+  float al = tx.a;
+  if (mtp.x > 0.0) {                                    // Remove Background: the matte as alpha
+    float m = clamp((texture(mt, st).r - mtp.y) / max(0.001, mtp.z - mtp.y), 0.0, 1.0);
+    al *= mtp.w > 0.5 ? 1.0 - m : m;
+  }
   if (cover.w > 0.5) col = texture(lut, (col * (fx.z - 1.0) + 0.5) / fx.z).rgb;
   float k = vignette(vig, fp);
   col = vig.x < 0.0 ? col * (1.0 - k) : col + (1.0 - col) * k;
-  return vec4(col, inside * tx.a * fx.y);
+  return vec4(col, inside * al * fx.y);
 }
 
 // premultiplied colour of slot A or B (nothing when the slot is empty); with motion blur, the
@@ -84,7 +97,7 @@ vec4 A(vec2 p) {
   for (int i = 0; i < 16; i++) {
     if (i >= mbNA) break;
     float u = mbNA > 1 ? (float(i) + 0.5) / float(mbNA) - 0.5 : 0.0;
-    vec4 l = layer(texA, lutA, coverA, motA + mbA * u, fxA, vigA, texelA, stabA, p);
+    vec4 l = layer(texA, lutA, coverA, motA + mbA * u, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, p);
     acc += vec4(l.rgb * l.a, l.a);
   }
   return acc / float(max(1, mbNA));
@@ -95,7 +108,7 @@ vec4 B(vec2 p) {
   for (int i = 0; i < 16; i++) {
     if (i >= mbNB) break;
     float u = mbNB > 1 ? (float(i) + 0.5) / float(mbNB) - 0.5 : 0.0;
-    vec4 l = layer(texB, lutB, coverB, motB + mbB * u, fxB, vigB, texelB, stabB, p);
+    vec4 l = layer(texB, lutB, coverB, motB + mbB * u, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, p);
     acc += vec4(l.rgb * l.a, l.a);
   }
   return acc / float(max(1, mbNB));
@@ -179,7 +192,8 @@ vec4 trans(vec2 p) {
 
 void main() {
   if (uMode == 2) {                                 // one clip's frame, straight colour (for its effects)
-    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, fxB, vigB, texelB, stabB, uv) : layer(texA, lutA, coverA, motA, fxA, vigA, texelA, stabA, uv);
+    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, uv)
+                       : layer(texA, lutA, coverA, motA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, uv);
     return;
   }
   vec4 o = nLayers < 1 ? vec4(0.0) : nLayers < 2 ? A(uv) : trans(uv);
@@ -194,7 +208,7 @@ void main() {
   color = vec4(o.rgb, 1.0);                         // V1 over black
 }`;
 
-const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "fx", "vig", "texel", "stab", "mb", "mbN"];
+const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "fx", "vig", "texel", "stab", "mb", "mbN", "mt", "mtp", "pt", "pr"];
 const PARAMS = (gl) => [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]];
 
 export class PictureGL {
@@ -243,9 +257,32 @@ export class PictureGL {
     this.identity = this.makeLut({ size: 2, data: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1]) });
     this.luts = new Map();
     gl.uniform1i(this.u.texA, 0); gl.uniform1i(this.u.texB, 1); gl.uniform1i(this.u.lutA, 2); gl.uniform1i(this.u.lutB, 3); gl.uniform1i(this.u.texBase, 4);
+    // Remove Background mattes (units 8, 9) and Remove Object pictures (10, 11), per slot
+    this.mtTex = [0, 1].map(() => this.plainTex());
+    this.ptTex = [0, 1].map(() => this.plainTex());
+    this.upMt = [null, null]; this.upPt = [null, null];
+    gl.uniform1i(this.u.mtA, 8); gl.uniform1i(this.u.mtB, 9); gl.uniform1i(this.u.ptA, 10); gl.uniform1i(this.u.ptB, 11);
   }
 
   get ok() { return !!this.gl; }
+
+  plainTex() {
+    const gl = this.gl, t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, t);
+    for (const [p, v] of PARAMS(gl)) gl.texParameteri(gl.TEXTURE_2D, p, v);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    return t;
+  }
+
+  // Puts picture img into texture t on unit u (only when it is not there already: up[i] remembers).
+  upload(u, t, img, up, i) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, t);
+    if (!img || up[i] === img) return;
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); up[i] = img; } catch { up[i] = null; }
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+  }
 
   makeLut(cube) {
     const gl = this.gl;
@@ -320,6 +357,12 @@ export class PictureGL {
     const op = Math.max(0, Math.min(100, L.opacity ?? 100)) / 100;
     const sb = L.stab;
     gl.uniform4f(this.u["stab" + s], sb ? sb.x : 0, sb ? sb.y : 0, sb ? sb.z : 0, sb ? sb.rot : 0);
+    // L.matte = {img, lo, hi, inv}; L.patch = {img, rect: [x, y, w, h] as parts of the picture}
+    const mt = L.matte, pt = L.patch;
+    this.upload(8 + i, this.mtTex[i], mt ? mt.img : null, this.upMt, i);
+    gl.uniform4f(this.u["mtp" + s], mt ? 1 : 0, mt ? mt.lo : 0, mt ? mt.hi : 1, mt?.inv ? 1 : 0);
+    this.upload(10 + i, this.ptTex[i], pt ? pt.img : null, this.upPt, i);
+    gl.uniform4f(this.u["pr" + s], pt ? pt.rect[0] : 0, pt ? pt.rect[1] : 0, pt ? pt.rect[2] : 0, pt ? pt.rect[3] : 0);
     if (L.pfx?.length) {
       // the clip's frame without Motion into a frame buffer, then its effects, then use the result
       gl.uniform4f(this.u["mot" + s], 0, 0, 1, 0);
@@ -337,6 +380,8 @@ export class PictureGL {
       gl.uniform4f(this.u["cover" + s], 1, 1, 1, 0);
       gl.uniform4f(this.u["vig" + s], 0, 50, 0, 50);
       gl.uniform4f(this.u["stab" + s], 0, 0, 0, 0);       // already in the effects' frame
+      gl.uniform4f(this.u["mtp" + s], 0, 0, 1, 0);         // matte and patch too
+      gl.uniform4f(this.u["pr" + s], 0, 0, 0, 0);
       gl.uniform4f(this.u["fx" + s], 0, op, 2, 1);
     } else gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), op, lut.size, 0);
     gl.uniform4f(this.u["mot" + s], m.x / fh, m.y / fh, m.scale / 100, (m.rot * Math.PI) / 180);

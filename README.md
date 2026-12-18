@@ -124,6 +124,18 @@ fonts, blue values):
 - **Tracker** panel (Window → Tracker, Effects workspace): select a video clip, put the box on a
   detail, track forward or backward (or one frame at a time). With two boxes it also follows scale
   and rotation. **Apply** makes a clip above it (as keyframes) or a title (as a path) follow it.
+- **Remove background** (Edit menu, right-click a clip, or Effects → AI tools): the people in the
+  clip are cut out by an AI model on the graphics card, so the tracks below show through. Effect
+  Controls → Remove background softens or hardens the edge, or keeps the background instead.
+- **Remove object** (same places): move and size an ellipse or box over the object on the
+  Program monitor, say whether it is fixed on screen, fixed in the scene or moves (then it follows
+  the Tracker's box), and press **Remove**. What other frames show behind the object is used; what
+  no frame shows is painted by a second AI model. The light is matched frame by frame. Works best
+  for small and middle-sized things; a very large area stays a rough guess.
+- **The AI models** are downloaded the first time they are needed (the app asks first):
+  Robust Video Matting (15 MB, GPL-3.0) and LaMa (208 MB, Apache-2.0). They are kept in
+  `data/models` and run on the graphics card (DirectML / WebGPU), or on the processor.
+  Results are kept in the cache, so the preview and the export use the same pictures.
 - **Bug Reporter** (Help → Report a bug, or the red bug button that shows when an error happens):
   write what happened; computer, project and error details are added. **Save** keeps it in the
   app's `bug-reports` folder; **Send** opens it as a GitHub issue (with the `gh` tool, else the

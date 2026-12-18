@@ -4,6 +4,7 @@ import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS } from "./grade.js";
 import { motionAt, opacityAt, volAt, motionKeyed } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
+import { matteOf, eraseOf, matteLevels, seqIndex } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume, setClipFx } from "./meter.js";
@@ -42,6 +43,8 @@ export class Viewer {
     }
     this.images = new Map();
     this.stabs = new Map();
+    this.seqs = new Map();                 // Remove Background / Object results: key → meta | "loading" | "bad"
+    this.seqImgs = new Map();              // "key/n" → Image (the most recent 400)
     this.audios = new Map();
     this.userLuts = new Map();
     this.exactInfo = null; this.useExact = false;
@@ -318,7 +321,51 @@ export class Viewer {
       const d = { x: b.x - a.x, y: b.y - a.y, scale: b.scale - a.scale, rot: b.rot - a.rot };
       if (Math.abs(d.x) + Math.abs(d.y) + Math.abs(d.scale) * 5 + Math.abs(d.rot) * 5 > 0.3) mb = { d, n: Math.max(2, Math.min(16, c.mblur.samples || 8)) };
     }
-    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb };
+    // Remove Background / Remove Object: this frame's pictures (once loaded)
+    let matte = null, patch = null;
+    if (m?.kind === "video") {
+      const mo = matteOf(c), er = eraseOf(c), st = (mo || er) && this.srcTime(c, this.t);
+      if (mo) { const f = this.seqFrame(m, mo.key, st); if (f) matte = { img: f.img, ...matteLevels(mo), inv: !!mo.inv }; }
+      if (er) {
+        const f = this.seqFrame(m, er.key, st);
+        if (f) { const [x, y, w, h] = f.meta.rect; patch = { img: f.img, rect: [x / f.meta.w, y / f.meta.h, w / f.meta.w, h / f.meta.h] }; }
+      }
+    }
+    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch };
+  }
+
+  // The picture of result `key` for source time t: {img, meta}, or null while it loads (then the
+  // nearest loaded one close by is used). The next ones are fetched ahead for playback.
+  seqFrame(m, key, t) {
+    let meta = this.seqs.get(key);
+    if (!meta) {
+      this.seqs.set(key, "loading");
+      fetch(`/api/projects/${this.store.project.id}/seq/${m.id}/${key}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))))
+        .then((v) => { this.seqs.set(key, v); this.requestDraw(); })
+        .catch(() => { this.seqs.set(key, "bad"); setTimeout(() => this.seqs.delete(key), 3000); });
+      return null;
+    }
+    if (meta === "loading" || meta === "bad") return null;
+    const n = seqIndex(meta, t);
+    const get = (i, wake) => {
+      const id = `${key}/${i}`;
+      let im = this.seqImgs.get(id);
+      if (!im) {
+        im = new Image();
+        im.decoding = "async";
+        if (wake) im.onload = () => this.requestDraw();
+        im.src = `/api/projects/${this.store.project.id}/seq/${m.id}/${key}/${i}`;
+        this.seqImgs.set(id, im);
+        if (this.seqImgs.size > 400) this.seqImgs.delete(this.seqImgs.keys().next().value);
+      }
+      return im.complete && im.naturalWidth ? im : null;
+    };
+    const ahead = this.playing ? 12 : 2;
+    for (let i = 1; i <= ahead && n + i < meta.n; i++) get(n + i, false);
+    let img = get(n, true);
+    for (let d = 1; !img && d <= 8; d++) img = (n - d >= 0 && this.seqImgs.get(`${key}/${n - d}`)?.naturalWidth ? this.seqImgs.get(`${key}/${n - d}`) : null)
+      || (n + d < meta.n && this.seqImgs.get(`${key}/${n + d}`)?.naturalWidth ? this.seqImgs.get(`${key}/${n + d}`) : null);
+    return img ? { img, meta } : null;
   }
 
   // A Stabilize analysis (loaded once from the server).

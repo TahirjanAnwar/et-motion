@@ -21,10 +21,13 @@ import { afxFfmpeg } from "../web/js/audiofx.js";
 import { overlayClips } from "../web/js/fx.js";
 import { stabOf, stabBox, stabAt } from "../web/js/stab.js";
 import { loadStab } from "./track.js";
+import { matteOf, eraseOf, matteLevels, seqIndex } from "../web/js/aifx.js";
+import { seqMeta, seqDir } from "./matte.js";
+import { firstFrame } from "./frames.js";
 
 export { soundRanges, duckGain };
 
-export const RENDER_VERSION = 5;
+export const RENDER_VERSION = 6;
 export const PUSH_ZOOM = 0.07;
 
 export function outputSize(project, res) {
@@ -233,6 +236,38 @@ function stabChain(o, clip, track, media, f0, N, out, alpha) {
 // filter text ending in [out]. flat (V1): the picture over black, yuv444p10le. Otherwise (upper tracks):
 // yuva444p10le with the picture's cover in the alpha.
 // Order like other editors: speed, fill/fit, push-in, sharpen, colour, vignette, then Motion, Opacity.
+// Remove Object (its pictures laid over the source) and Remove Background (its matte as the alpha),
+// timed like the clip: from the same source frame, slowed by the clip's speed. {graph, alpha} or null.
+function aiChain(o, clip, media, ss, pre, D, args, out) {
+  const er = eraseOf(clip), mt = matteOf(clip);
+  const erM = er && o.dataDir && seqMeta(o.dataDir, media, er.key), mtM = mt && o.dataDir && seqMeta(o.dataDir, media, mt.key);
+  if (!erM && !mtM) return null;
+  const speed = clip.speed || 1, fps = o.fps, mw = media.width, mh = media.height;
+  const seq = (meta, key) => {
+    const mi = inputCount(args);
+    const start = seqIndex(meta, firstFrame(ss, media.fps || meta.fps));
+    args.push("-framerate", String(meta.fps), "-start_number", String(start), "-t", ((D - pre) * speed + 2 / meta.fps).toFixed(4),
+      "-i", path.join(seqDir(o.dataDir, media, key), "%06d.png"));
+    let ch = `[${mi}:v]setpts=(PTS-STARTPTS)/${speed}`;
+    if (pre > 0) ch += `,tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`;
+    return ch + `,fps=${fps},tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`;
+  };
+  let g = "format=yuv444p10le";
+  if (erM) {
+    const k = mw / erM.w, [rx, ry, rw, rh] = erM.rect;
+    const w2 = Math.max(2, Math.round((rw * k) / 2) * 2), h2 = Math.max(2, Math.round((rh * k) / 2) * 2);
+    g += `[${out}e0];${seq(erM, er.key)},format=rgba,scale=${w2}:${h2}:flags=bicubic[${out}e1];` +
+      `[${out}e0][${out}e1]overlay=${Math.round(rx * k)}:${Math.round(ry * k)}:format=yuv444p10:eof_action=repeat,format=yuv444p10le`;
+  }
+  if (mtM) {
+    const { lo, hi } = matteLevels(mt);
+    const lin = `clip((val-${(lo * 255).toFixed(3)})*${(1 / (hi - lo)).toFixed(5)}\\,0\\,255)`;
+    g += `,format=yuva444p10le[${out}m0];${seq(mtM, mt.key)},format=gray,lut=c0=${mt.inv ? `255-${lin}` : lin},` +
+      `scale=${mw}:${mh}:flags=bicubic,format=gray10le[${out}m1];[${out}m0][${out}m1]alphamerge`;
+  }
+  return { graph: g, alpha: !!mtM };
+}
+
 export function clipChain(o, clip, track, f0, N, args, out, flat) {
   const { project, projectDir, W, H, fps } = o;
   const media = project.media[clip.media];
@@ -246,12 +281,13 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
   }
   if (!fs.existsSync(media.path)) throw new Error("Missing file: " + media.path);
   const image = media.kind === "image";
+  let ss = 0, pre = 0;
   if (image) {
     args.push("-loop", "1", "-framerate", String(fps), "-t", (D + 0.5).toFixed(4), "-i", media.path);
     parts.push(`[${idx}:v]setpts=PTS-STARTPTS`);
   } else {
-    let ss = clip.in + (f0 / fps - clip.start) * speed;
-    const pre = ss < 0 ? -ss / speed : 0;               // a transition that starts before the source
+    ss = clip.in + (f0 / fps - clip.start) * speed;
+    pre = ss < 0 ? -ss / speed : 0;                     // a transition that starts before the source
     ss = Math.max(0, ss);
     if (hasNvenc()) args.push("-hwaccel", "cuda");
     args.push("-ss", ss.toFixed(4), "-t", ((D - pre) * speed + 2 / (media.fps || fps)).toFixed(4), "-i", media.path);
@@ -259,13 +295,16 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
     if (pre > 0) parts.push(`tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`);
   }
   parts.push(`fps=${fps}`);
+  // Remove Object / Remove Background, on the source's own pixels
+  const ai = image ? null : aiChain(o, clip, media, ss, pre, D, args, out);
+  if (ai) parts.push(ai.graph);
   const fit = fitOf(clip, track) === "fit";
   const keyed = motionKeyed(clip);
   const still = !keyed && hasMotion(clip);
   const opKeys = keysOf(clip, "opacity");
   const op = clip.opacity ?? 100;
   const pfx = picFx(clip);
-  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0;
+  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha;
   if (fit) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic`, "format=yuva444p10le", `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`);
   else parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
   if (clip.push) {
@@ -408,7 +447,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null } : null;
+  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null } : null;
   const layers = (seg.layers || []).map((u) => ({
     c: desc(u.clip), a: u.a, b: u.b, track: u.track.id,
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,

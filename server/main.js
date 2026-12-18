@@ -16,6 +16,9 @@ import { renderProject, overlayPlan, missingOverlayFrames, overlayDir, pruneCach
 import { loadPlugins, publicInfo, PLUGINS_DIR } from "./plugins.js";
 import { syncMedia } from "./sync.js";
 import { analyzeShake, loadStab, stabKey, trackPoints } from "./track.js";
+import { modelInfo, downloadModel, hasModel, MODELS } from "./ai.js";
+import { makeMatte, matteKey, seqMeta, seqDir } from "./matte.js";
+import { makeErase, eraseKey, eraseSpec } from "./erase.js";
 import * as util from "./util.js";
 
 // ---------- options ----------
@@ -367,6 +370,63 @@ route("POST", "/api/projects/:id/track", async (req, q, { id }) => {
   if (Math.abs(to - from) < 0.5 / (m.fps || 25)) throw new HttpError(400, "Nothing to track");
   const job = jobs.start("track", "Track", (j) => trackPoints(m, pts, from, to, j), { project: id });
   return { job: job.id };
+});
+
+// AI models (downloaded once, when a tool first needs one).
+route("GET", "/api/ai", () => ({ models: modelInfo(settings.dataDir) }));
+route("POST", "/api/ai/download", async (req) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  if (!MODELS[b.model]) throw new HttpError(400, "Unknown model");
+  if (hasModel(settings.dataDir, b.model)) return { ready: true };
+  const running = [...jobs.list.values()].find((j) => j.kind === "model" && j.model === b.model && j.status === "running");
+  if (running) return { job: running.id };
+  const job = jobs.start("model", MODELS[b.model].name, (j) => downloadModel(settings.dataDir, b.model, j));
+  job.model = b.model;
+  return { job: job.id };
+});
+
+// The source range a smart tool works on, checked.
+function aiSource(b, id) {
+  const p = projects.load(id);
+  const m = p.media[b.media];
+  if (!m || m.kind !== "video") throw new HttpError(400, "Not a video");
+  const a = Math.max(0, Number(b.a) || 0), e = Math.min(m.duration || Infinity, Number(b.b) || 0);
+  if (!(e > a)) throw new HttpError(400, "Bad range");
+  if (e - a > 600) throw new HttpError(400, "At most 10 minutes at a time");
+  return { m, a, e };
+}
+// Remove Background: people cut out of a source range.
+route("POST", "/api/projects/:id/matte", async (req, q, { id }) => {
+  const { m, a, e } = aiSource(await readJsonBody(req), id);
+  const key = matteKey(m, a, e);
+  if (seqMeta(settings.dataDir, m, key)) return { key, ready: true };
+  if (!hasModel(settings.dataDir, "rvm")) return { need: "rvm" };
+  const job = jobs.start("matte", "Remove background", async (j) => { await makeMatte(settings.dataDir, m, a, e, j); return { key }; }, { project: id });
+  return { key, job: job.id };
+});
+// Remove Object: a shape painted out of a source range.
+route("POST", "/api/projects/:id/erase", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const { m, a, e } = aiSource(b, id);
+  const spec = eraseSpec(b);
+  const key = eraseKey(m, a, e, spec);
+  if (seqMeta(settings.dataDir, m, key)) return { key, ready: true };
+  const job = jobs.start("erase", "Remove object", async (j) => { await makeErase(settings.dataDir, m, a, e, spec, j); return { key }; }, { project: id });
+  return { key, job: job.id };
+});
+// A result's details and its pictures (the key is a hash of what made it, so they never change).
+route("GET", "/api/projects/:id/seq/:mid/:key", (req, q, { id, mid, key }) => {
+  const m = projects.load(id).media[mid];
+  const meta = m && seqMeta(settings.dataDir, m, key);
+  if (!meta) throw new HttpError(404, "Not made");
+  return meta;
+});
+route("GET", "/api/projects/:id/seq/:mid/:key/:n", (req, q, { id, mid, key, n }, res) => {
+  if (!/^[0-9a-f]{16}$/.test(key) || !/^\d{1,6}$/.test(n)) throw new HttpError(400, "Bad name");
+  const m = projects.load(id).media[mid];
+  if (!m) throw new HttpError(404, "No media");
+  sendFile(req, res, path.join(seqDir(settings.dataDir, m, key), `${n.padStart(6, "0")}.png`), { cache: "max-age=604800, immutable" });
 });
 
 // Bug Reporter: the server's recent errors, and saving / sending a report.

@@ -14,6 +14,8 @@ import { transKey } from "./edit.js";
 import { motionKeyed } from "./keyframes.js";
 import { stabRuns, onStabRun } from "./motion.js";
 import { stabStale, STAB_DEFAULT } from "./stab.js";
+import { aiRuns, onAiRun, seqMissing } from "./smartui.js";
+import { aiStale, MATTE_DEFAULT } from "./aifx.js";
 import { icon } from "./icons.js";
 import { fmtTC } from "./timeline.js";
 
@@ -36,6 +38,16 @@ export class EffectControls {
       const st = this.el.querySelector(".stab-status");
       const id = st?.dataset.clip, run = id && stabRuns.get(id);
       if (st && run && !run.error) { st.textContent = t("analysing", { p: Math.round(run.p * 100) }); return; }
+      if (!this.editing) this.render();
+    });
+    // Remove Background / Object: progress in place while the same work runs, else draw again
+    onAiRun((why) => {
+      const els = [...this.el.querySelectorAll(".ai-status")];
+      const running = (st) => { const r = aiRuns.get(st.dataset.run); return r && !r.error && !r.done ? r : null; };
+      if (why !== "seq" && els.every((st) => (st.dataset.state === "run") === !!running(st))) {
+        for (const st of els) { const r = running(st); if (r) st.textContent = this.aiText(r); }
+        return;
+      }
       if (!this.editing) this.render();
     });
     new ResizeObserver(() => { const w = this.el.clientWidth; this.el.classList.toggle("wide", w >= 470); this.onTime(); }).observe(el);
@@ -339,8 +351,9 @@ export class EffectControls {
   stabSection(c, upd) {
     const P = this.props, st = { ...STAB_DEFAULT, ...c.stab }, run = stabRuns.get(c.id);
     const status = h("div", { class: "stab-status hint small pad-x", "data-clip": c.id },
-      run ? (run.error ? run.error : t("analysing", { p: Math.round(run.p * 100) })) : stabStale(c) ? t("stabStale") : t("stabReady"));
-    if (run?.error || (!run && stabStale(c))) status.classList.add("warn");
+      run ? (run.error ? run.error : t("analysing", { p: Math.round(run.p * 100) })) : stabStale(c) ? t("stabStale")
+        : seqMissing(this.store.project.id, c.media, c.stab?.key, "stab") ? t("aiRedo") : t("stabReady"));
+    if (run?.error || (!run && (stabStale(c) || seqMissing(this.store.project.id, c.media, c.stab?.key, "stab")))) status.classList.add("warn");
     const again = h("button", { class: "small", disabled: !!run && !run.error, onclick: () => this.onStabilize?.(c.id) }, t("analyseAgain"));
     return P.section("stabilize", t("stabilize"), {
       on: st.on, onToggle: upd((cl, v) => { cl.stab = { ...cl.stab, on: v }; }),
@@ -353,6 +366,58 @@ export class EffectControls {
       P.select(t("stabFraming"), st.framing, [["crop", t("stabCrop")], ["none", t("stabOnly")]], upd((cl, v) => { cl.stab = { ...cl.stab, framing: v }; })),
       st.framing === "crop" ? P.num(t("stabMax"), st.max, [100, 200, 1], upd((cl, v) => { cl.stab = { ...cl.stab, max: v }; }), { def: 150, fmt: (v) => v + "%" }) : null,
       P.buttons(again));
+  }
+
+  // "Working… 40% · Finding the background in other frames 30/75" (the server says "stage|detail")
+  aiText(r) {
+    const [code, detail] = String(r.msg || "").split("|");
+    const stage = detail !== undefined ? t("aiStage_" + code) : r.msg;
+    return t("analysing", { p: Math.round((r.p || 0) * 100) }) + (stage ? " · " + stage + (detail ? " " + detail : "") : "");
+  }
+
+  aiStatus(c, kind, idle) {
+    const r = aiRuns.get(c.id + ":" + kind);
+    const run = r && !r.error && !r.done;
+    const text = run ? this.aiText(r) : r?.error ? r.error
+      : r?.done ? (r.painted > 0.001 ? t(r.ai ? "erasePaintedAI" : "erasePainted", { p: Math.max(1, Math.round(r.painted * 100)) }) : t("eraseAllFound")) : idle.text;
+    const el = h("div", { class: "ai-status stab-status hint small pad-x", "data-run": c.id + ":" + kind, "data-state": run ? "run" : "" }, text);
+    if (r?.error || (!r && idle.warn)) el.classList.add("warn");
+    return el;
+  }
+
+  // Remove Background: status, then the edge and what is kept.
+  matteSection(c, upd) {
+    const P = this.props, mt = { ...MATTE_DEFAULT, ...c.matte }, r = aiRuns.get(c.id + ":matte");
+    const old = !r && seqMissing(this.store.project.id, c.media, c.matte?.key), stale = aiStale(c, c.matte) || old;
+    const again = h("button", { class: "small", disabled: !!r && !r.error && !r.done, onclick: () => this.onMatte?.(c.id) }, t("analyseAgain"));
+    return P.section("matte", t("removeBg"), {
+      on: mt.on, onToggle: upd((cl, v) => { cl.matte = { ...cl.matte, on: v }; }),
+      onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.matte; },
+    },
+      this.aiStatus(c, "matte", { text: old ? t("aiRedo") : stale ? t("aiStale") : t("matteReady"), warn: stale }),
+      P.num(t("matteEdge"), mt.edge, [-100, 100, 1], upd((cl, v) => { cl.matte = { ...cl.matte, edge: v }; }), { def: 0, slider: true }),
+      P.num(t("matteHard"), mt.hard, [0, 100, 1], upd((cl, v) => { cl.matte = { ...cl.matte, hard: v }; }), { def: 0, fmt: (v) => v + "%", slider: true }),
+      P.select(t("matteKeep"), mt.inv ? "bg" : "fg", [["fg", t("matteKeepFg")], ["bg", t("matteKeepBg")]], upd((cl, v) => { cl.matte = { ...cl.matte, inv: v === "bg" }; })),
+      P.buttons(again));
+  }
+
+  // Remove Object: the shape (drawn on the Program monitor), how the object moves, then Remove.
+  eraseSection(c, upd) {
+    const P = this.props, er = c.erase, r = aiRuns.get(c.id + ":erase");
+    const hasTrack = Object.keys(c.track?.res || {}).length > 1;
+    const old = !r && seqMissing(this.store.project.id, c.media, er.key), stale = aiStale(c, er) || old;
+    const go = h("button", { class: "small primary", disabled: !!r && !r.error && !r.done, onclick: () => this.onErase?.(c.id) }, t("eraseGo"));
+    const set = (fn) => upd((cl, v) => { cl.erase = { ...cl.erase, ...fn(v, cl.erase), key: null }; });
+    return P.section("erase", t("removeObj"), {
+      on: er.on !== false, onToggle: upd((cl, v) => { cl.erase = { ...cl.erase, on: v }; }),
+      onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.erase; },
+    },
+      this.aiStatus(c, "erase", { text: !er.key ? t("eraseHow") : old ? t("aiRedo") : stale ? t("aiStale") : t("eraseReady"), warn: stale }),
+      P.select(t("eraseShape"), er.shape.kind, [["ellipse", t("shapeEllipse")], ["box", t("shapeBox")]], set((v, e) => ({ shape: { ...e.shape, kind: v } }))),
+      P.num(t("feather"), er.feather, [0, 100, 1], set((v) => ({ feather: v })), { def: 25, fmt: (v) => v + "%", slider: true }),
+      P.select(t("eraseMove"), er.move, [["still", t("eraseStill")], ["scene", t("eraseScene")], ...(hasTrack || er.move === "track" ? [["track", t("eraseTrack")]] : [])], set((v) => ({ move: v }))),
+      hasTrack ? null : h("div", { class: "hint small pad-x" }, t("eraseTrackHint")),
+      P.buttons(go));
   }
 
   render() {
@@ -423,6 +488,8 @@ export class EffectControls {
       const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
       box.append(P.section("timeremap", t("timeRemap"), { onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
       if (c.stab) box.append(this.stabSection(c, upd));
+      if (c.matte) box.append(this.matteSection(c, upd));
+      if (c.erase) box.append(this.eraseSection(c, upd));
       box.append(P.section("lumetri-link", t("lumetri"), {
         on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },

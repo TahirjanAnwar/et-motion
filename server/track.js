@@ -5,7 +5,7 @@ import path from "node:path";
 import { run, ffmpegPath, hasNvenc, hash, readJson, writeJson } from "./util.js";
 import { cacheDir } from "./media.js";
 
-export const STAB_VERSION = 2;
+export const STAB_VERSION = 3;
 
 // ---------- frames ----------
 // Reads frames [ss, ss + dur) of a file as grey pictures `w` wide; onFrame(gray, w, h, index) for each.
@@ -17,7 +17,7 @@ async function readFrames(media, ss, dur, w, onFrame, signal) {
   const args = ["-hide_banner", "-v", "error", "-nostdin"];
   if (hasNvenc()) args.push("-hwaccel", "cuda");
   args.push("-ss", Math.max(0, ss).toFixed(4), "-t", dur.toFixed(4), "-i", media.path, "-an",
-    "-vf", `scale=${W}:${H}:flags=area,format=gray`, "-f", "rawvideo", "-");
+    "-vf", `scale=${W}:${H}:flags=area,format=gray`, "-fps_mode", "passthrough", "-f", "rawvideo", "-");   // each frame once
   await run(ffmpegPath(), args, {
     signal,
     onStdout: (d) => {
@@ -105,13 +105,15 @@ const pic = (g, w, hh) => ({ g, w, hh, h: half(g, w, hh), w2: w >> 1, h2: hh >> 
 // ---------- camera motion (Stabilize) ----------
 // Rotation and shift of the picture from one frame to the next, from many small patches: the most
 // agreeing pairs (RANSAC) decide, so people moving in the picture do not count.
-function frameMotion(A, B, guess) {
+// skip(x, y): true for places on A not to use (as parts of the picture, 0..1).
+function frameMotion(A, B, guess, skip = null) {
   const { w, hh } = A;
   const pts = [];
   const cols = 16, rows = 9, mx = w * 0.06, my = hh * 0.08;
   // patches with texture in both directions
   for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
     const x = Math.round(mx + ((w - 2 * mx) * (i + 0.5)) / cols), y = Math.round(my + ((hh - 2 * my) * (j + 0.5)) / rows);
+    if (skip && skip(x / w, y / hh)) continue;
     let gx = 0, gy = 0;
     for (let dy = -6; dy <= 6; dy += 2) for (let dx = -6; dx <= 6; dx += 2) {
       const k = (y + dy) * w + x + dx;
@@ -156,7 +158,8 @@ function frameMotion(A, B, guess) {
 // frame before, for every frame.
 export function stabKey(media, a, b) { return hash({ v: STAB_VERSION, k: media.key, a: Math.round(a * 1000), b: Math.round(b * 1000) }); }
 export const stabFile = (dataDir, media, key) => path.join(cacheDir(dataDir, media.key), "stab", key + ".json");
-export const loadStab = (dataDir, media, key) => readJson(stabFile(dataDir, media, key));
+// (an analysis made by an older version of the app counts as not made: it is made again)
+export const loadStab = (dataDir, media, key) => { const s = readJson(stabFile(dataDir, media, key)); return s?.v === STAB_VERSION ? s : null; };
 
 export async function analyzeShake(dataDir, media, a, b, job) {
   const key = stabKey(media, a, b);
@@ -181,6 +184,26 @@ export async function analyzeShake(dataDir, media, a, b, job) {
   const out = { v: STAB_VERSION, fps, t0: firstFrame(a, fps), n: dx.length, h: hh, dx: round(dx), dy: round(dy), da: round(da) };
   writeJson(file, out);
   return { key, ...out };
+}
+
+// The camera's motion over source time [a, b) like analyzeShake (not saved), leaving out what
+// skip(frame index, x, y) names (x, y as parts of the picture): for Remove Object, the object.
+// {n, dx, dy, da}: per frame, from the frame before (dx, dy in picture heights, da in radians).
+export async function cameraMotion(media, a, b, skip, job) {
+  const fps = media.fps || 25, total = Math.max(1, Math.round((b - a) * fps));
+  const dx = [0], dy = [0], da = [0];
+  let prev = null, guess = { x: 0, y: 0 }, i = 0;
+  await readFrames(media, a, b - a, 640, (g, w, h, n) => {
+    const cur = pic(g, w, h);
+    if (prev) {
+      const m = frameMotion(prev, cur, guess, (x, y) => skip(i - 1, x, y));
+      if (m) { dx.push(m.tx / h); dy.push(m.ty / h); da.push(m.ang); guess = { x: m.tx, y: m.ty }; }
+      else { dx.push(0); dy.push(0); da.push(0); guess = { x: 0, y: 0 }; }
+    }
+    prev = cur; i++;
+    if (n % 10 === 0) job.progress(Math.min(0.99, n / total));
+  }, job.signal);
+  return { n: dx.length, dx, dy, da };
 }
 
 // ---------- point tracking (Tracker) ----------

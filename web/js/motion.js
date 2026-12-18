@@ -5,6 +5,7 @@ import { toast } from "./dialogs.js";
 import { post, waitJob } from "./api.js";
 import { isVideoKind } from "./edit.js";
 import { STAB_DEFAULT, stabRange } from "./stab.js";
+import { seqOk } from "./smartui.js";
 
 // clip id → {p (0..1), error}: analyses running now
 export const stabRuns = new Map();
@@ -34,6 +35,7 @@ export async function stabilizeClip(app, clipId) {
     }, { label: t("stabilize") });
     if (r.job) await waitJob(r.job, (j) => { stabRuns.set(clipId, { p: j.progress || 0 }); tell(); });
     viewer.stabs.delete(r.key);
+    seqOk(r.key);
     viewer.requestDraw();
     stabRuns.delete(clipId); tell();
   } catch (e) {

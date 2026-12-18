@@ -58,6 +58,10 @@ export class EffectsBrowser {
           { name: t("slowMo25"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.25; }) },
           { name: t("realSpeed"), run: () => this.toClips(t("speed"), (c) => { c.speed = 1; }) },
         ] },
+        { id: "v-smart", name: t("fxSmart"), items: [
+          { name: t("removeBg"), run: () => this.a.removeBg?.() },
+          { name: t("removeObj"), run: () => this.a.removeObj?.() },
+        ] },
       ] },
       { id: "transitions", name: t("fxTransitions"), groups: Object.entries(TRANSITION_GROUPS).map(([g, ids]) => ({
         id: g, name: t("tg_" + g), items: ids.map((id) => ({ name: t("tr_" + id), tr: id, run: () => this.a.addTransition(id) })),
