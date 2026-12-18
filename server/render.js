@@ -21,6 +21,7 @@ import { afxFfmpeg } from "../web/js/audiofx.js";
 import { stripFfmpeg } from "../web/js/strip.js";
 import { hasVfx, vfxGraph, vfxImageKey } from "../web/js/vfx.js";
 import { overlayClips, barsBox } from "../web/js/fx.js";
+import { nestSounds } from "../web/js/nest.js";
 import { stabOf, stabBox, stabAt } from "../web/js/stab.js";
 import { deliverOf, deliverPlain, videoArgs, audioArgs, fpsArg } from "../web/js/deliver.js";
 import { loadStab } from "./track.js";
@@ -55,7 +56,8 @@ export function overlayPlan(project, res) {
   const clips = overlayClips(project);
   const frames = new Set();
   for (const c of clips) {
-    const f0 = Math.round(c.start * fps), f1 = Math.round((c.start + c.dur) * fps);
+    const a = Math.max(c.start, c.win?.[0] ?? -1), b = Math.min(c.start + c.dur, c.win?.[1] ?? Infinity);
+    const f0 = Math.round(a * fps), f1 = Math.round(b * fps);
     for (let f = f0; f < f1; f++) frames.add(f);
   }
   const strip = clips.map(({ id, sel, ...rest }) => rest);
@@ -581,8 +583,9 @@ async function renderSegment(ctx, seg, o, signal) {
     v: RENDER_VERSION, W, H, fps, master, f0: seg.f0, N, bars, runs, ov: runs.length ? path.basename(ovDir) : "", look,
     clip: desc(seg.clip), next: desc(seg.next), trans: seg.trans || null, layers,
   });
-  const out = path.join(projectDir, "cache", "seg", `${key}.mp4`);
-  if (fs.existsSync(out)) return out;
+  const still = o.still;     // one frame as a picture (Export Frame), not a cached piece
+  const out = still ? still.out : path.join(projectDir, "cache", "seg", `${key}.mp4`);
+  if (!still && fs.existsSync(out)) return out;
   fs.mkdirSync(path.dirname(out), { recursive: true });
   await aiPrep(o, [seg.clip, seg.next, ...(seg.layers || []).flatMap((u) => [u.clip, u.win?.A, u.win?.B])], signal);
 
@@ -637,12 +640,17 @@ async function renderSegment(ctx, seg, o, signal) {
     if (top > 0) tail.push(`drawbox=x=0:y=0:w=iw:h=${top}:color=${col}:t=fill`);
     if (bot > 0) tail.push(`drawbox=x=0:y=ih-${bot}:w=iw:h=${bot}:color=${col}:t=fill`);
   }
-  tail.push(master && H >= 1440 ? "format=yuv420p10le" : "format=yuv420p");
+  if (still) {
+    if (still.k) tail.push(`trim=start_frame=${still.k}:end_frame=${still.k + 1},setpts=PTS-STARTPTS`);
+    tail.push(still.jpg ? "format=yuvj444p" : "format=rgb24");
+  } else tail.push(master && H >= 1440 ? "format=yuv420p10le" : "format=yuv420p");
   graph += `;[${last}]${tail.join(",")}[v]`;
-  const script = out + ".filter.txt";
+  const script = (still ? path.join(projectDir, "cache", `still_${Date.now()}`) : out) + ".filter.txt";
   fs.writeFileSync(script, graph);
-  args.push("-/filter_complex", script, "-map", "[v]", "-frames:v", String(N), "-an", "-r", String(fps),
-    ...encoderArgs(H, master), "-g", String(fps * 2), "-video_track_timescale", String(fps * 1000), out + ".part.mp4");
+  const part = still ? still.part : out + ".part.mp4";
+  if (still) args.push("-/filter_complex", script, "-map", "[v]", "-frames:v", "1", "-an", ...(still.jpg ? ["-c:v", "mjpeg", "-q:v", "1"] : ["-c:v", "png"]), "-update", "1", part);
+  else args.push("-/filter_complex", script, "-map", "[v]", "-frames:v", String(N), "-an", "-r", String(fps),
+    ...encoderArgs(H, master), "-g", String(fps * 2), "-video_track_timescale", String(fps * 1000), part);
   try {
     await run(ffmpegPath(), args, { cwd: projectDir, signal });
   } catch (e) {
@@ -650,9 +658,42 @@ async function renderSegment(ctx, seg, o, signal) {
     while (args.includes("-hwaccel")) args.splice(args.indexOf("-hwaccel"), 2);   // the GPU could not decode: try on the CPU
     await run(ffmpegPath(), args, { cwd: projectDir, signal });
   }
-  fs.renameSync(out + ".part.mp4", out);
+  fs.rmSync(out, { force: true });
+  fs.renameSync(part, out);
   fs.rmSync(script, { force: true });
   return out;
+}
+
+// Export Frame: the frame at time t at full size (everything the export shows), as a PNG or JPEG.
+// Only that frame is drawn (a whole piece only inside a transition, where the mix needs its length).
+export async function renderStill(ctx, project, projectDir, { res, ovKey, t, out, jpg = false }, job) {
+  const { W, H } = outputSize(project, res);
+  const fps = project.settings.fps;
+  if (timelineEnd(project) <= 0) throw new Error("The timeline is empty.");
+  const endF = rangeFrames(project, null).endF;
+  const Ft = clamp(Math.round(Number(t) * fps), 0, Math.max(0, endF - 1));
+  const seg = videoSegments(project).find((x) => x.f0 <= Ft && x.f1 > Ft);
+  if (!seg) throw new Error("Nothing to show here.");
+  const plan = overlayPlan(project, res);
+  let ovDir = null, ovHave = new Set();
+  if (plan.frames.includes(Ft)) {
+    if (ovKey && ovKey !== plan.key) throw new Error("The overlays changed while rendering. Please try again.");
+    if (missingOverlayFrames(projectDir, plan).includes(Ft)) throw new Error("1 overlay picture is missing.");
+    ovDir = overlayDir(projectDir, plan.key);
+    ovHave = new Set([Ft]);
+  }
+  let one = seg, k = Ft - seg.f0;
+  if (!seg.trans) {
+    one = { ...seg, f0: Ft, f1: Ft + 1, layers: (seg.layers || []).filter((u) => u.a <= Ft && u.b > Ft).map((u) => ({ ...u, a: Ft, b: Ft + 1 })) };
+    k = 0;
+  }
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const ext = path.extname(out);
+  const part = out.slice(0, out.length - ext.length) + ".part" + ext;
+  job.progress(0.1, "frame");
+  const o = { project, projectDir, dataDir: ctx.dataDir, W, H, fps, master: true, ovDir, ovHave, look: project.settings.look, bars: project.settings.bars, still: { out, part, k, jpg } };
+  await renderSegment(ctx, one, o, job.signal);
+  return { file: out, width: W, height: H, frame: Ft };
 }
 
 function duckExpr(ranges, duckDb, ramp) {
@@ -711,7 +752,7 @@ export async function mixSound(ctx, project, projectDir, T, signal) {
       if (!c.sound || (c.speed || 1) !== 1 || !m?.audio || !fs.existsSync(m.path) || vg === null) continue;
       const sc = loadScan(ctx.dataDir, m.key);
       const lvl = sc ? levelAt(sc, c.in + c.dur / 2, c.dur / 2 + 0.5) : -20;
-      const match = clamp(-20 - lvl, -12, 6);
+      const match = c.nest ? 0 : clamp(-20 - lvl, -12, 6);     // a nest's sound is already mixed
       const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
       const fx = afxFfmpeg(c);
       push(vt, `[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${fx ? fx + "," : ""}${clipGain(c, match)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
@@ -729,6 +770,17 @@ export async function mixSound(ctx, project, projectDir, T, signal) {
       if (fx) f.splice(4, 0, fx);
       push(t, `[${i}:a]${f.join(",")}`);
     }
+  }
+  // the sounds inside graphics nests (texts and shapes nested with sounds)
+  const nestTrack = { id: "nest-sounds", kind: "audio", vol: 0 };
+  for (const { clip: c, db } of nestSounds(project)) {
+    const m = project.media[c.media];
+    if (!m || !fs.existsSync(m.path)) continue;
+    const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
+    const f = [`atrim=duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, db), fadeEdges(c, c.start, c.start + c.dur), `adelay=${Math.round(c.start * 1000)}:all=1`];
+    const fx = afxFfmpeg(c);
+    if (fx) f.splice(4, 0, fx);
+    push(nestTrack, `[${i}:a]${f.join(",")}`);
   }
   let graph = null;
   if (chains.length) {
@@ -797,7 +849,7 @@ export function rangeFrames(project, range) {
 // range: [t0, t1] seconds of the timeline (In/Out or one clip), else all of it.
 // deliver: the Export page's settings; without them (or when they match the master) the cached pieces are
 // copied as they are, otherwise they are encoded once more to the chosen format, codec and frame rate.
-export async function renderProject(ctx, project, projectDir, { res, ovKey, out, kind = "export", range = null, deliver = null }, job) {
+export async function renderProject(ctx, project, projectDir, { res, ovKey, out, kind = "export", range = null, deliver = null, normalize = true }, job) {
   const master = kind === "export";
   const { W, H } = outputSize(project, res);
   const fps = project.settings.fps;
@@ -837,7 +889,8 @@ export async function renderProject(ctx, project, projectDir, { res, ovKey, out,
   if (files.length) fs.writeFileSync(list, files.map((f) => `file 'seg/${path.basename(f)}'`).join("\n") + "\n");
   const ext = path.extname(out);
   const part = out.slice(0, out.length - ext.length) + ".part" + (ext || ".mp4");
-  const af = `volume=${gain.toFixed(2)}dB,alimiter=limit=0.891:level=false`;
+  // a nested sequence keeps its sound as it is (the main sequence sets the loudness once)
+  const af = normalize ? `volume=${gain.toFixed(2)}dB,alimiter=limit=0.891:level=false` : "anull";
   const dur = (total / fps).toFixed(4);
   if (plain) {
     job.progress(0.95, "joining");

@@ -299,12 +299,32 @@ export const OVERLAY_DRAW = {};
 export function drawOverlays(ctx, W, H, clips, t) {
   for (const c of clips) {
     if (t < c.start || t >= c.start + c.dur) continue;
+    if (c.win && (t < c.win[0] || t >= c.win[1])) continue;      // inside a nest: only within the nest clip
     const lt = t - c.start;
-    if (c.type === "light") drawLight(ctx, W, H, c, Math.min(1, lt / c.dur));
-    else if (c.type === "title") drawTitle(ctx, W, H, c, lt);
-    else if (c.type === "caption") drawCaption(ctx, W, H, c);
-    else if (OVERLAY_DRAW[c.type]) OVERLAY_DRAW[c.type](ctx, W, H, c, lt);
+    if (c.nestOp !== undefined && c.nestOp < 100) {
+      // a faded nest: drawn on its own layer, then laid on with the nest's opacity
+      if (c.nestOp <= 0) continue;
+      const sc = scratchCanvas(W, H), g = sc.getContext("2d");
+      g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over"; g.clearRect(0, 0, W, H);
+      drawOverlay(g, W, H, c, lt);
+      ctx.save(); ctx.globalAlpha = c.nestOp / 100; ctx.drawImage(sc, 0, 0, W, H); ctx.restore();
+    } else drawOverlay(ctx, W, H, c, lt);
   }
+}
+
+function drawOverlay(ctx, W, H, c, lt) {
+  if (c.type === "light") drawLight(ctx, W, H, c, Math.min(1, lt / c.dur));
+  else if (c.type === "title") drawTitle(ctx, W, H, c, lt);
+  else if (c.type === "caption") drawCaption(ctx, W, H, c);
+  else if (OVERLAY_DRAW[c.type]) OVERLAY_DRAW[c.type](ctx, W, H, c, lt);
+}
+
+let scratch = null;
+function scratchCanvas(W, H) {
+  if (!scratch || scratch.width !== W || scratch.height !== H) {
+    scratch = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(W, H) : Object.assign(document.createElement("canvas"), { width: W, height: H });
+  }
+  return scratch;
 }
 
 // Caption look (the project's captionStyle): size in px at 1080p, text colour, box opacity, the
@@ -381,13 +401,29 @@ export function drawBars(ctx, W, H, bars) {
 export function lightDuration(preset, fps = 25) { return (LIGHTS[preset]?.frames || 8) / fps; }
 
 // All overlay clips of a project, the lowest overlay track first (lights under titles).
-export function overlayClips(project) {
+export function overlayClips(project, depth = 0) {
   const out = [];
-  for (const tr of project.tracks.filter((t) => t.kind === "overlay" && !t.hide).reverse()) out.push(...tr.clips);
+  for (const tr of project.tracks.filter((t) => t.kind === "overlay" && !t.hide).reverse()) {
+    for (const c of tr.clips) {
+      if (c.type === "nest") out.push(...nestOverlays(project, c, depth));
+      else out.push(c);
+    }
+  }
   // captions on top, with the project's caption style (burned in while the track is shown)
   const cs = project.captionStyle || null;
   for (const tr of project.tracks.filter((t) => t.kind === "caption" && !t.hide)) for (const c of tr.clips) out.push(cs ? { ...c, cs } : c);
   return out;
+}
+
+// A graphics nest's own overlays at the outer timeline's time, shown only inside the nest clip (win).
+function nestOverlays(project, c, depth) {
+  const n = project.nests?.[c.nest];
+  if (!n?.tracks || depth > 8) return [];
+  const off = c.start - (c.in || 0), a = c.start, b = c.start + c.dur;
+  const op = c.opacity ?? 100;
+  return overlayClips({ ...project, tracks: n.tracks }, depth + 1)
+    .filter((x) => x.start + off < b && x.start + x.dur + off > a)
+    .map((x) => ({ ...x, id: c.id + "/" + x.id, start: x.start + off, win: [Math.max(a, x.win?.[0] + off || a), Math.min(b, x.win?.[1] + off || b)], nestOp: (x.nestOp ?? 100) * op / 100 }));
 }
 
 export function overlayTrack(project, type) {

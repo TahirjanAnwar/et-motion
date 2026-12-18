@@ -6,6 +6,7 @@ import { get, post, api, waitJob } from "./api.js";
 import { t } from "./i18n.js";
 import { newClipId, overwrite } from "./store.js";
 import { drawOverlays, loadFonts, overlayClips } from "./fx.js";
+import { nestView, nestsIn, nestSig } from "./nest.js";
 import { fmtTime } from "./timeline.js";
 import { liveVfx, needsImage, vfxImageKey, drawVfxImage } from "./vfx.js";
 
@@ -33,10 +34,15 @@ export class JobsBar {
 // ---------- rendering (export and exact preview) ----------
 // Draws the overlay frames the server is missing and uploads them. Returns the overlay key.
 // range: [t0, t1] when only part of the timeline is exported (only the pictures it needs are drawn).
-export async function uploadOverlays(store, res, onProgress, isCancelled, range = null) {
+export async function uploadOverlays(store, res, onProgress, isCancelled, range = null, still, view = null) {
+  if (!view) {
+    // the main sequence: nests it shows are made first (only the ones that changed)
+    if (store.project.stack?.length) throw new Error(t("nestOpenFirst"));
+    await ensureNests(store);
+  }
   await store.save();
-  const p = store.project;
-  const prep = await post(`/api/projects/${p.id}/render/prepare`, { res, range });
+  const p = view || store.project;
+  const prep = await post(`/api/projects/${p.id}/render/prepare`, { res, range, still, tracks: view ? view.tracks : undefined });
   if (prep.missing.length) {
     await loadFonts();
     await prepare3d(p);
@@ -91,6 +97,65 @@ async function uploadVfx(p, W, H) {
     const r = await fetch(`/api/projects/${p.id}/render/vfx/${k}`, { method: "PUT", body: blob });
     if (!r.ok) throw new Error("Upload failed");
   }
+}
+
+// ---------- nested sequences ----------
+let nestBar = null;
+export function setNestJobs(bar) { nestBar = bar; }
+
+// Makes the video file of a nest (picture and sound nests), and of the nests inside it first, when what
+// it shows changed since it was last made. Graphics nests are drawn live and need nothing.
+export async function renderNest(store, nid, seen = new Set()) {
+  if (seen.has(nid)) return;
+  seen.add(nid);
+  const n0 = store.project.nests?.[nid];
+  if (!n0?.tracks) return;                       // open right now: made when it is closed
+  for (const inner of nestsIn(store.project, n0.tracks)) await renderNest(store, inner, seen);
+  const p = store.project, n = p.nests[nid];
+  if (n.kind === "graphics" || !n.tracks) return;
+  const sig = nestSig(p, n.tracks);
+  if (n.sig === sig && p.media[n.media] && !p.media[n.media].pending) return;
+  // a copy: the nest may be opened (its tracks moved to the timeline) while it is being made
+  const tracks = JSON.parse(JSON.stringify(n.tracks)), name = n.name, mid = n.media;
+  await store.save();
+  const label = t("makingNest", { name });
+  const tmpId = "nest-" + nid;
+  nestBar?.track(tmpId, label);
+  let key;
+  try { key = await uploadOverlays(store, p.settings.height, (q) => nestBar?.update({ id: tmpId, progress: q, message: t("drawingEffects"), status: "running" }), null, null, undefined, nestView(store.project, tracks)); }
+  finally { nestBar?.update({ id: tmpId, progress: 1, status: "done" }); }
+  const r = await whenFree(p.id, () => post(`/api/projects/${p.id}/nest/render`, { nid, media: mid, name, tracks, ovKey: key }));
+  nestBar?.track(r.job, label);
+  const done = await waitJob(r.job);
+  store.change((pp) => {
+    pp.media[mid] = done.media;
+    if (pp.nests?.[nid]) pp.nests[nid].sig = done.sig;
+  }, { undo: false });
+  await store.save();
+}
+
+// Runs start(); while another render of the project is running (409), waits for it and tries again.
+async function whenFree(pid, start) {
+  for (let i = 0; ; i++) {
+    try { return await start(); } catch (e) {
+      if (e.status !== 409 || i > 20) throw e;
+      const busy = (await get("/api/jobs")).find((j) => j.kind === "render" && j.project === pid && j.status === "running");
+      if (busy) await waitJob(busy.id).catch(() => {}); else await new Promise((ok) => setTimeout(ok, 1000));
+    }
+  }
+}
+
+let nestRun = Promise.resolve();
+// Makes every nest the shown sequence uses up to date (one at a time, in order).
+export function ensureNests(store) {
+  const run = nestRun.then(async () => {
+    const p = store.project;
+    if (!p?.nests) return;
+    const seen = new Set();
+    for (const nid of nestsIn(p, p.tracks)) await renderNest(store, nid, seen);
+  });
+  nestRun = run.catch(() => {});
+  return run;
 }
 
 export async function startRender(store, jobsBar, { res, kind }) {

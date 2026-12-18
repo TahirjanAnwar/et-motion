@@ -82,7 +82,7 @@ export function browse({ title, mode = "any", kinds = "video,audio,image", start
       h("button", { class: "icon-btn", title: t("up"), disabled: data.parent === null, onclick: () => open(data.parent) }, "⬆"),
       h("span", { class: "fs-cur", dir: "ltr" }, data.path || t("thisComputer")));
     list.replaceChildren(...data.entries.map((e) => {
-      const row = h("div", { class: "fs-item" + (e.dir ? " dir" : ""), dir: "ltr" }, h("span", { class: "ico" }, e.dir ? "📁" : e.kind === "audio" ? "🎵" : e.kind === "image" ? "🖼" : e.kind === "lut" ? "🎨" : e.kind === "model" ? "🧊" : "🎬"), h("span", {}, e.name));
+      const row = h("div", { class: "fs-item" + (e.dir ? " dir" : ""), dir: "ltr" }, h("span", { class: "ico" }, e.dir ? "📁" : e.kind === "audio" ? "🎵" : e.kind === "image" ? "🖼" : e.kind === "lut" ? "🎨" : e.kind === "model" ? "🧊" : e.kind === "timeline" ? "📄" : "🎬"), h("span", {}, e.name));
       row.onclick = () => {
         if (e.dir) return open(e.path);
         if (mode === "folder") return;
@@ -112,21 +112,40 @@ export function browse({ title, mode = "any", kinds = "video,audio,image", start
 
 export { apply };
 
-// A small right-click menu at (x, y). items: [{label, onClick, disabled, sep, checked}].
+// A small right-click menu at (x, y). items: [{label, onClick, disabled, sep, checked, hint, sub}];
+// an item with `sub` (a list of items) opens a second menu beside it.
 export function contextMenu(x, y, items, opts = {}) {
   document.querySelectorAll(".ctx-menu").forEach((m) => m.remove());
-  const menu = h("div", { class: "menu ctx-menu" });
-  for (const it of items) {
-    if (it.sep) { menu.append(h("div", { class: "menu-sep" })); continue; }
-    menu.append(h("button", { disabled: !!it.disabled, class: (it.checked ? "checked" : "") + (it.hint ? " has-hint" : ""), onclick: (e) => { e.stopPropagation(); menu.remove(); it.onClick?.(); } },
-      h("span", { class: "mi-label" }, it.label), it.hint ? h("span", { class: "mi-hint", dir: "ltr" }, it.hint) : null));
-  }
-  document.body.append(menu);
-  const r = menu.getBoundingClientRect();
-  menu.style.top = Math.max(4, Math.min(opts.up ? y - r.height : y, innerHeight - r.height - 4)) + "px";
-  menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + "px";
-  menu.style.insetInlineEnd = "auto";
-  const close = (e) => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener("pointerdown", close, true); } };
+  const closeAll = () => { document.querySelectorAll(".ctx-menu").forEach((m) => m.remove()); document.removeEventListener("pointerdown", close, true); };
+  const place = (menu, px, py, up) => {
+    document.body.append(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.top = Math.max(4, Math.min(up ? py - r.height : py, innerHeight - r.height - 4)) + "px";
+    menu.style.left = Math.max(4, Math.min(px, innerWidth - r.width - 4)) + "px";
+    menu.style.insetInlineEnd = "auto";
+  };
+  const build = (list, sub) => {
+    const menu = h("div", { class: "menu ctx-menu" + (sub ? " ctx-sub" : "") });
+    for (const it of list) {
+      if (it.sep) { menu.append(h("div", { class: "menu-sep" })); continue; }
+      const b = h("button", { disabled: !!it.disabled, class: (it.checked ? "checked" : "") + (it.hint || it.sub ? " has-hint" : ""),
+        onclick: (e) => { e.stopPropagation(); if (it.sub) { openSub(b, it.sub); return; } closeAll(); it.onClick?.(); } },
+      h("span", { class: "mi-label" }, it.label), it.sub ? h("span", { class: "mi-hint" }, "▸") : it.hint ? h("span", { class: "mi-hint", dir: "ltr" }, it.hint) : null);
+      b.onpointerenter = () => { if (it.sub) openSub(b, it.sub); else if (!sub) document.querySelectorAll(".ctx-sub").forEach((m) => m.remove()); };
+      menu.append(b);
+    }
+    return menu;
+  };
+  const openSub = (btn, list) => {
+    document.querySelectorAll(".ctx-sub").forEach((m) => m.remove());
+    const r = btn.getBoundingClientRect();
+    const sm = build(list, true);
+    place(sm, r.right - 2, r.top - 4);
+    if (sm.getBoundingClientRect().left < r.right - 10) sm.style.left = Math.max(4, r.left - sm.getBoundingClientRect().width + 2) + "px";
+  };
+  const menu = build(items, false);
+  place(menu, x, y, opts.up);
+  const close = (e) => { if (!e.target.closest?.(".ctx-menu")) closeAll(); };
   setTimeout(() => document.addEventListener("pointerdown", close, true));
   return menu;
 }

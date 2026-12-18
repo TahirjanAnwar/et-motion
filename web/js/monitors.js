@@ -92,7 +92,7 @@ export class SourceMonitor {
 
   open(m) {
     this.media = m;
-    const url = `/api/media/${this.store.project.id}/${m.id}`;
+    const url = `/api/media/${this.store.project.id}/${m.id}` + (m.nest ? `?k=${m.key}` : "");
     if (m.kind === "image") { this.img.src = url; this.v.removeAttribute("src"); }
     else { this.v.src = url; this.img.removeAttribute("src"); }
     this.name.textContent = m.name;

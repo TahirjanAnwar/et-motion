@@ -17,7 +17,7 @@ const ORDER = ["caption", "overlay", "layer", "video", "audio", "music"];
 const HEAD = 204, RULER = 64, EDGE = 7, MIX = 30, SB = 18, DIV = 4;
 const COL = {
   bg: "#1d1d1d", row: "#1d1d1d", head: "#1d1d1d", line: "#343434", text: "#e6e6e6", name: "#cacaca", dim: "#8a8a8a",
-  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", obj3d: "#1f6b62", caption: "#5b3f99", sel: "#ffffff",
+  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", obj3d: "#1f6b62", shape: "#6b5a1f", nest: "#5e3f7e", caption: "#5b3f99", sel: "#ffffff",
   wave: "#79c0f9", accent: "#2f6bdf", playhead: "#5895ec", beat: "rgba(255,255,255,.05)", bar: "rgba(255,255,255,.1)", patch: "#265bc1", ruler: "#d3d3d3",
 };
 const FONT = "Inter, 'Segoe UI', system-ui, sans-serif";
@@ -59,7 +59,11 @@ export class Timeline {
     this.canvas.addEventListener("pointercancel", () => { this.drag = null; this.preview = null; this.invalidate(); });
     this.canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); this.trackMenu(e); });
-    this.canvas.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h?.clip) this.onOpen?.(h.clip); else if (h?.mark) this.onMarkOpen?.(h.mark); });
+    this.canvas.addEventListener("dblclick", (e) => {
+      const h = this.hit(e);
+      if (h?.clip && h.edge && this.onEdgeOpen && isVideoKind(h.row.track.kind)) this.onEdgeOpen(h.row.track, h.edge === "l" ? h.clip.start : h.clip.start + h.clip.dur);
+      else if (h?.clip) this.onOpen?.(h.clip); else if (h?.mark) this.onMarkOpen?.(h.mark);
+    });
     this.canvas.addEventListener("dragover", (e) => {
       if (isFxDrag(e)) { const hh = this.hit(e); if (hh.clip && isVideoKind(hh.row.track.kind)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } return; }
       if ([...e.dataTransfer.types].some((x) => x === "etm/media" || x === "etm/title")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.dropAt = this.hit(e); this.invalidate(); }
@@ -224,6 +228,11 @@ export class Timeline {
     }
     // drop preview
     if (this.dropAt?.row) { g.fillStyle = "rgba(47,107,223,.6)"; g.fillRect(Math.round(this.x(this.snapT(this.dropAt.t))), this.dropAt.row.y, 2, this.dropAt.row.h); }
+    if (this.box) {
+      const b = this.box;
+      g.fillStyle = "rgba(47,107,223,.16)"; g.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+      g.strokeStyle = "#4d86f0"; g.lineWidth = 1; g.strokeRect(Math.round(b.x0) + 0.5, Math.round(b.y0) + 0.5, Math.round(b.x1 - b.x0), Math.round(b.y1 - b.y0));
+    }
     this.drawHeads(g, p);
     // end of the sequence, marker lines
     const end = this.store.end();
@@ -231,6 +240,14 @@ export class Timeline {
     for (const m of p.marks || []) { if (m.t < t0 || m.t > t1) continue; g.fillStyle = (MARK_COLORS[m.color] || MARK_COLORS.green) + "55"; g.fillRect(Math.round(this.x(m.t)), top, 1, bot - top); }
     if (this.snapX !== undefined && this.drag) { g.fillStyle = "#e5c94b"; g.fillRect(Math.round(this.snapX), top, 1, bot - top); }
     if (this.razorX !== undefined && this.tool === "razor") { g.fillStyle = "#e5534b"; g.fillRect(Math.round(this.razorX), top, 1, bot - top); }
+    // the trim monitor's edit point: green brackets on the side(s) it trims
+    const tp = this.trimPoint, tpr = tp && this.rows.find((r) => r.track.id === tp.trackId);
+    if (tpr) {
+      const x = Math.round(this.x(tp.t)), y0 = tpr.y + 1, hh = tpr.h - 2;
+      g.fillStyle = "#3fcf6a";
+      if (tp.type !== "in") { g.fillRect(x - 3, y0, 3, hh); g.fillRect(x - 9, y0, 6, 2); g.fillRect(x - 9, y0 + hh - 2, 6, 2); }
+      if (tp.type !== "out") { g.fillRect(x, y0, 3, hh); g.fillRect(x + 3, y0, 6, 2); g.fillRect(x + 3, y0 + hh - 2, 6, 2); }
+    }
     g.restore();
     this.drawRuler(g, p, fps, t0, t1);
     this.drawMix(g, p);
@@ -322,6 +339,7 @@ export class Timeline {
     if (tr.kind === "caption") return t("tCaptions");
     if (tr.id === "t1") return t("tTitles");
     if (tr.id === "fx") return t("tLights");
+    if (tr.kind === "overlay") return `${t("tGraphics")} ${n}`;
     if (tr.kind === "music") return t("tMusic");
     if (isVideoKind(tr.kind)) return `${t("tVideo")} ${n}`;
     return `${t("tSound")} ${n}`;
@@ -399,7 +417,9 @@ export class Timeline {
     const kind = r.track.kind;
     const media = p.media[c.media];
     let color = COL[kind] || COL.video;
-    if (kind === "overlay") color = c.type === "title" ? COL.title : c.type === "3d" ? COL.obj3d : COL.light;
+    if (kind === "overlay") color = c.type === "title" ? COL.title : c.type === "3d" ? COL.obj3d : c.type === "shape" ? COL.shape : COL.light;
+    const nest = p.nests?.[c.nest || media?.nest];
+    if (nest) color = COL.nest;
     g.fillStyle = color;
     g.fillRect(x0, y, w, h);
     g.save();
@@ -430,7 +450,8 @@ export class Timeline {
       if (c.push) tags.push("⤢");
       if (c.sound) tags.push("♪");
       let label = media?.name || "";
-      if (kind === "overlay") label = c.type === "title" ? (c.text1 || t("title")) : c.type === "3d" ? "3D · " + label3d(c, p, t) : (c.preset || t("light")).replace(/_/g, " ");
+      if (kind === "overlay") label = c.type === "title" ? (c.text1 || t("title")) : c.type === "3d" ? "3D · " + label3d(c, p, t) : c.type === "shape" ? t("shk_" + (c.sh?.kind || "rect")) : (c.preset || t("light")).replace(/_/g, " ");
+      if (nest) label = "⧉ " + nest.name + (media?.pending ? " · " + t("making") : "");
       if (c.afx?.length) tags.push("fx");
       let x = x0 + 5;
       g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
@@ -521,6 +542,16 @@ export class Timeline {
 
   // ---------- hit testing ----------
   rowAt(y) { return this.rows.find((r) => y >= r.y && y < r.y + r.h) || null; }
+
+  // The clips (on tracks that are not locked) a selection box touches.
+  clipsInBox(b) {
+    const ta = this.time(b.x0), tb = this.time(b.x1), ids = [];
+    for (const r of this.rows) {
+      if (r.y + r.h <= b.y0 || r.y >= b.y1 || r.track.lock) continue;
+      for (const c of r.track.clips || []) if (c.start < tb && c.start + c.dur > ta) ids.push(c.id);
+    }
+    return ids;
+  }
 
   hit(e) {
     const rect = this.canvas.getBoundingClientRect();
@@ -642,9 +673,10 @@ export class Timeline {
     if (tool === "type") { this.onTypeAt?.(this.snapT(h.t)); return; }
     if (h.trans) { this.store.select(h.trans.selId, e.shiftKey); this.onTransition?.(h.trans); return; }
     if (!h.clip) {
-      if (!e.shiftKey) this.store.select([]);
-      this.drag = { mode: "seek" };
-      this.onSeek(Math.max(0, this.time(h.x)));
+      // a press on empty track space: a click deselects and moves the playhead; a drag draws a box that
+      // selects every clip it touches (Shift or Ctrl adds to the selection)
+      const add = e.shiftKey || e.ctrlKey || e.metaKey;
+      this.drag = { mode: "box", x0: h.x, y0: h.y, add, base: add ? [...this.store.selection] : [], moved: false };
       return;
     }
     if (h.row.track.lock) { this.store.select(h.clip.id); this.tellHint(t("trackLocked")); return; }
@@ -687,6 +719,16 @@ export class Timeline {
     }
     const d = this.drag;
     if (d.mode === "seek") { this.onSeek(Math.max(0, this.time(Math.max(HEAD, h.x)))); return; }
+    if (d.mode === "box") {
+      if (!d.moved && Math.hypot(h.x - d.x0, h.y - d.y0) < 4) return;
+      d.moved = true;
+      const x = Math.max(HEAD, h.x), y = Math.max(this.top, Math.min(this.bottom, h.y));
+      this.box = { x0: Math.min(d.x0, x), x1: Math.max(d.x0, x), y0: Math.min(d.y0, y), y1: Math.max(d.y0, y) };
+      const ids = [...new Set([...d.base, ...this.clipsInBox(this.box)])], key = ids.join();
+      if (key !== d.last) { d.last = key; this.store.select(ids); }
+      this.invalidate();
+      return;
+    }
     if (d.mode === "sb-pan") { this.scroll = Math.max(0, d.s0 + (h.x - d.x0) * d.k); this.fitted = false; this.invalidate(); return; }
     if (d.mode === "sb-zoom") {
       const k = d.total / d.w, dx = (h.x - d.x0) * k;
@@ -799,6 +841,12 @@ export class Timeline {
     this.drag = null; this.snapX = undefined;
     if (!d) return;
     if (d.mode === "mix") { this.store.endEdit(d.snap, t("mix")); return; }
+    if (d.mode === "box") {
+      if (this.box) { this.box = null; this.invalidate(); return; }
+      if (!d.add) this.store.select([]);
+      this.onSeek(Math.max(0, this.time(d.x0)));
+      return;
+    }
     if (d.mode === "sb-pan" || d.mode === "sb-zoom") return;
     if (d.mode === "pan" && !d.moved && e.pointerType === "touch") { const h = this.hit(e); this.onSeek(Math.max(0, this.time(h.x))); }
     if (d.mode === "mark") {

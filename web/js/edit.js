@@ -134,6 +134,7 @@ export function videoTracks(project) {
 
 // The project look (Color panel → All clips) applies to video files on every track and to pictures on V1.
 export function lookFor(project, clip, track) {
+  if (clip.nest) return null;            // a nest's clips got the look inside it
   const m = project.media[clip.media];
   return track.kind === "video" || m?.kind === "video" ? project.settings.look : null;
 }
@@ -160,7 +161,25 @@ export function addTrack(project, kind) {
 }
 
 // Only added tracks can be removed (V1, A1, the music, titles and light tracks stay).
-export const canDeleteTrack = (track) => track && (track.kind === "layer" || (track.kind === "audio" && track.id !== "a1"));
+export const canDeleteTrack = (track) => track && (track.kind === "layer" || (track.kind === "audio" && track.id !== "a1") || (track.kind === "overlay" && /^g\d+$/.test(track.id)));
+
+// Where a new graphic (title, shape, 3D) goes for [a, b): the Titles track when it is free there,
+// else an added graphics track that is free, else a new graphics track on top.
+export function graphicsTrack(project, a, b) {
+  const free = (tr) => !tr.lock && !tr.clips.some((c) => c.start < b - EPS && c.start + c.dur > a + EPS);
+  const ovs = project.tracks.filter((tr) => tr.kind === "overlay");
+  const t1 = ovs.find((tr) => tr.id === "t1") || ovs[0];
+  if (t1 && free(t1)) return t1;
+  const extra = ovs.filter((tr) => /^g\d+$/.test(tr.id));
+  // the lowest free one (the list goes from the top down)
+  for (let i = extra.length - 1; i >= 0; i--) if (free(extra[i])) return extra[i];
+  let n = 2;
+  while (project.tracks.some((tr) => tr.id === "g" + n)) n++;
+  const tr = { id: "g" + n, kind: "overlay", name: "", clips: [] };
+  const i = project.tracks.findIndex((x) => x.kind === "overlay");
+  project.tracks.splice(i < 0 ? 0 : i, 0, tr);
+  return tr;
+}
 
 export function deleteTrack(project, id) {
   const tr = project.tracks.find((t) => t.id === id);

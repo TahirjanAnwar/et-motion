@@ -1,7 +1,7 @@
 // Projects: one folder each (project.json + music/, luts/, cache/, exports/) inside the projects folder.
 import fs from "node:fs";
 import path from "node:path";
-import { readJson, writeJson, newId } from "./util.js";
+import { readJson, writeJson, newId, hash } from "./util.js";
 import { GRADE_DEFAULT } from "../web/js/grade.js";
 
 export const PROJECT_VERSION = 1;
@@ -71,7 +71,60 @@ export class Projects {
     const next = { ...project, id, app: "ET-MOTION", version: PROJECT_VERSION, rev: cur.rev + 1, modified: Date.now(), created: cur.created };
     writeJson(path.join(this.dir(id), "project.json"), next);
     this.events?.send("project", { id, rev: next.rev, source: source || "" });
+    try { this.keepVersion(id, next); } catch (e) { console.warn("version:", e.message); }
     return next;
+  }
+
+  // ---------- versions: copies of the project kept in <project>/versions ----------
+  // Automatic ones every few minutes while it changes (the oldest go when there are too many);
+  // the user's own ones ("Save a version now") stay until deleted.
+  versionsDir(id) { return path.join(this.dir(id), "versions"); }
+
+  versionFiles(id) {
+    const dir = this.versionsDir(id);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter((n) => /^v\d{13}-(a|m)\.json$/.test(n)).sort()
+      .map((n) => ({ file: n, at: Number(n.slice(1, 14)), auto: n.endsWith("-a.json") }));
+  }
+
+  listVersions(id) {
+    return this.versionFiles(id).map((v) => {
+      const j = readJson(path.join(this.versionsDir(id), v.file));
+      const p = j?.project;
+      let end = 0, clips = 0;
+      for (const tr of p?.tracks || []) for (const c of tr.clips) { clips++; end = Math.max(end, c.start + c.dur); }
+      return { ...v, label: j?.label || "", clips, seconds: Math.round(end * 10) / 10, name: p?.name || "" };
+    }).reverse();
+  }
+
+  readVersion(id, file) {
+    if (!/^v\d{13}-(a|m)\.json$/.test(file)) throw Object.assign(new Error("Bad version"), { status: 400 });
+    const j = readJson(path.join(this.versionsDir(id), file));
+    if (!j?.project) throw Object.assign(new Error("Version not found"), { status: 404 });
+    return j;
+  }
+
+  deleteVersion(id, file) {
+    if (!/^v\d{13}-(a|m)\.json$/.test(file)) throw Object.assign(new Error("Bad version"), { status: 400 });
+    fs.rmSync(path.join(this.versionsDir(id), file), { force: true });
+  }
+
+  keepVersion(id, project, { force = false, label = "" } = {}) {
+    const opt = this.settings.values.autosave || { on: true, minutes: 5, keep: 20 };
+    if (!force && !opt.on) return null;
+    const { rev, modified, ...body } = project;
+    const sig = hash(body);
+    const files = this.versionFiles(id);
+    const last = files.at(-1);
+    const now = Date.now();
+    if (!force && last && now - last.at < opt.minutes * 60000) return null;
+    if (!force && last && readJson(path.join(this.versionsDir(id), last.file))?.sig === sig) return null;
+    fs.mkdirSync(this.versionsDir(id), { recursive: true });
+    const file = `v${now}-${force ? "m" : "a"}.json`;
+    writeJson(path.join(this.versionsDir(id), file), { at: now, label: String(label || "").slice(0, 80), sig, project });
+    const autos = this.versionFiles(id).filter((v) => v.auto);
+    for (const v of autos.slice(0, Math.max(0, autos.length - opt.keep))) fs.rmSync(path.join(this.versionsDir(id), v.file), { force: true });
+    return file;
   }
 
   // Load, change and save in one step (for server-side jobs), one change at a time per project.

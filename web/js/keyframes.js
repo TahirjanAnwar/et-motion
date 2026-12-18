@@ -18,7 +18,10 @@ export const KEY_PROPS = {
   // 3D clips (c.o3): place on the picture (%), nearer (+) / farther, turn (degrees), size (%)
   o3x: o3prop("px", 50), o3y: o3prop("py", 50), o3z: o3prop("pz", 0),
   o3rx: o3prop("rx", 0), o3ry: o3prop("ry", 0), o3rz: o3prop("rz", 0), o3s: o3prop("scale", 100),
+  // shape clips (c.sh): centre (%), size (% of width / height), turn (degrees)
+  shx: shprop("cx", 50), shy: shprop("cy", 50), shw: shprop("w", 30), shh: shprop("h", 30), shr: shprop("rot", 0),
 };
+function shprop(k, def) { return { get: (c) => c.sh?.[k] ?? def, set: (c, v) => { c.sh = { ...(c.sh || {}), [k]: v }; } }; }
 function o3prop(k, def) { return { get: (c) => c.o3?.[k] ?? def, set: (c, v) => { c.o3 = { ...(c.o3 || {}), [k]: v }; } }; }
 export const EASES = ["linear", "ease", "easeIn", "easeOut", "hold", "bezier"];
 

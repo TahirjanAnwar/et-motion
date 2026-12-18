@@ -30,7 +30,10 @@ export class ProjectPanel {
       if (item && !this.sels.has(item.dataset.media)) this.pick(item.dataset.media, {});
       this.menu(e.clientX, e.clientY);
     });
-    el.addEventListener("click", (e) => { if (!e.target.closest("[data-media], button, input, .folder, select")) { this.sels.clear(); this.sel = null; this.render(); } });
+    el.addEventListener("click", (e) => {
+      if (this.boxEnded) { this.boxEnded = false; return; }
+      if (!e.target.closest("[data-media], button, input, .folder, select")) { this.sels.clear(); this.sel = null; this.render(); }
+    });
     this.render();
   }
 
@@ -76,6 +79,7 @@ export class ProjectPanel {
       h("div", { class: "bin-top" }, h("span", { class: "pname", dir: "auto" }, p.name + ".etm"), h("span", { class: "count" }, t("nItems", { n: all.length }))),
       h("div", { class: "bin-search" }, h("span", { class: "search-ico", html: icon("search", 13) }), search));
     const scrollBox = h("div", { class: "bin-scroll", style: { "--bz": this.zoom } });
+    this.boxSelect(scrollBox);
     if (!all.length) scrollBox.append(h("div", { class: "bin-empty" }, t("noMediaYet")));
     // bins = the folders the files came from
     const groups = new Map();
@@ -120,6 +124,53 @@ export class ProjectPanel {
         this.newItems.length ? newBtn : null,
         ib("trash", t("removeMedia"), () => this.removeSelected(), !this.sels.size)));
     scrollBox.scrollTop = scroll;
+  }
+
+  // A drag on empty space in the list or the icons draws a box: every file it touches is selected
+  // (Shift or Ctrl adds to the selection).
+  boxSelect(box) {
+    box.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest("[data-media], button, input, select, .folder, thead")) return;
+      const r0 = box.getBoundingClientRect();
+      const add = e.shiftKey || e.ctrlKey || e.metaKey;
+      const d = { x: e.clientX - r0.left + box.scrollLeft, y: e.clientY - r0.top + box.scrollTop, base: add ? new Set(this.sels) : new Set(), moved: false, el: null };
+      const move = (ev) => {
+        const r = box.getBoundingClientRect();
+        const x = ev.clientX - r.left + box.scrollLeft, y = ev.clientY - r.top + box.scrollTop;
+        if (!d.moved && Math.hypot(x - d.x, y - d.y) < 4) return;
+        if (!d.moved) { d.moved = true; d.el = h("div", { class: "bin-box" }); box.append(d.el); box.setPointerCapture?.(ev.pointerId); }
+        const a = { l: Math.min(d.x, x), t: Math.min(d.y, y), r: Math.max(d.x, x), b: Math.max(d.y, y) };
+        Object.assign(d.el.style, { left: a.l + "px", top: a.t + "px", width: a.r - a.l + "px", height: a.b - a.t + "px" });
+        // the box in screen space, to compare with each file's place
+        const sl = { l: a.l + r.left - box.scrollLeft, t: a.t + r.top - box.scrollTop, r: a.r + r.left - box.scrollLeft, b: a.b + r.top - box.scrollTop };
+        const sels = new Set(d.base);
+        let last = null;
+        for (const it of box.querySelectorAll("[data-media]")) {
+          const q = it.getBoundingClientRect();
+          const hit = q.left < sl.r && q.right > sl.l && q.top < sl.b && q.bottom > sl.t;
+          if (hit) { sels.add(it.dataset.media); last = it.dataset.media; }
+          it.classList.toggle("sel", sels.has(it.dataset.media));
+        }
+        this.sels = sels;
+        if (last) this.sel = last;
+        // near the top or bottom edge the list scrolls
+        if (ev.clientY > r.bottom - 16) box.scrollTop += 12; else if (ev.clientY < r.top + 16) box.scrollTop -= 12;
+      };
+      const up = () => {
+        box.removeEventListener("pointermove", move);
+        box.removeEventListener("pointerup", up);
+        box.removeEventListener("pointercancel", up);
+        if (!d.moved) return;
+        d.el.remove();
+        this.boxEnded = true;
+        setTimeout(() => { this.boxEnded = false; }, 0);
+        if (!this.sels.size) this.sel = null;
+        this.render();
+      };
+      box.addEventListener("pointermove", move);
+      box.addEventListener("pointerup", up);
+      box.addEventListener("pointercancel", up);
+    });
   }
 
   // ---------- selection and the edit commands ----------
@@ -217,7 +268,7 @@ export class ProjectPanel {
   }
 
   row(m, fps) {
-    const thumb = m.kind === "audio" ? h("span", { html: icon("audio", 14) }) : m.kind === "model" ? modelPic(m, "thumb") : h("img", { class: "thumb", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
+    const thumb = m.pending ? h("span", { html: icon("nest", 14) }) : m.kind === "audio" ? h("span", { html: icon("audio", 14) }) : m.kind === "model" ? modelPic(m, "thumb") : h("img", { class: "thumb", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
     const dur = m.kind === "image" || m.kind === "model" ? "—" : fmtTC(m.duration || 0, Math.round(m.fps || fps));
     return this.common(h("tr", { class: "item" + (this.sels.has(m.id) ? " sel" : "") },
       h("td", {}, h("div", { class: "nm" }, h("span", { class: "lead" }), thumb, h("span", { dir: "ltr" }, m.name))),
@@ -227,7 +278,7 @@ export class ProjectPanel {
   }
 
   tile(m) {
-    const pic = m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : m.kind === "model" ? modelPic(m, "tile-pic") : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
+    const pic = m.pending ? h("div", { class: "tile-pic audio", html: icon("nest", 28) }) : m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : m.kind === "model" ? modelPic(m, "tile-pic") : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
     return this.common(h("div", { class: "tile" + (this.sels.has(m.id) ? " sel" : "") }, pic,
       h("div", { class: "tile-name", dir: "ltr" }, m.name),
       h("div", { class: "tile-dur", dir: "ltr" }, m.kind === "image" ? "" : m.kind === "model" ? "3D" : fmtTC(m.duration || 0, Math.round(m.fps || 25)))), m);

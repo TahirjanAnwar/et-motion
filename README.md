@@ -195,6 +195,32 @@ fonts, blue values):
   light (angle, height, strength, colour, room light), camera (lens, look down), a shadow on an
   invisible floor, and in / out animations. On the monitor, drag the centre to move it and the ring
   to turn it. It is drawn by the app's own WebGL engine, the same way in the preview and the export.
+- **Shapes and pen** (the Rectangle, Ellipse and Pen tools on the tool rail, or Edit → Add shape):
+  drag on the Program monitor to draw a rectangle or an ellipse; the **pen** sets points one by one
+  (click the first point to close the path, `Enter` to end it open). There is also a polygon. Fill
+  (colour or gradient), stroke, round corners, shadow, and size, place and turn with keyframes; drag the handles on the
+  monitor. They go on a free graphics track and export like titles.
+- **Box select**: press on empty space in the timeline or the Project panel and drag a box over
+  the clips or files you want (`Shift` adds to the selection).
+- **Nesting** (`Alt+N`, Edit menu or right-click): any mix of selected clips (pictures, sounds,
+  texts, shapes) becomes one clip. Double-click it (or **Open nest** in Effect Controls): it opens
+  in its own tab next to the Timeline tab, with its own zoom. Click the Timeline tab or close the
+  nest tab to go back. Pictures and sound are made into a file in the background; a nest of only
+  texts and shapes stays live, with its own opacity and level.
+- **Trim monitor** (`Shift+T`, View menu): the two sides of a cut next to each other; trim the
+  out side, the in side, or roll the cut, by a frame or by five.
+- **Keyboard shortcuts** (`Ctrl+Alt+K`, Edit menu): every command with its keys; click a command
+  and press new keys, see clashes, reset one or all. Kept with the app's settings.
+- **Project versions** (File menu): the app keeps a copy of the project every few minutes while it
+  changes (set the minutes and how many to keep in the dialog), and you can save one with a name.
+  Restore or delete any of them; `Ctrl+Z` undoes a restore.
+- **Timelines to other editors** (File → Export timeline as): **XML (Final Cut Pro 7)**, **FCPXML**,
+  **EDL (CMX 3600)** and **OpenTimelineIO**. The clips of the picture and sound tracks go across
+  (place, in point, length; speed in EDL, XML and OTIO). Texts, shapes, 3D and effects stay here.
+  **File → Import timeline** reads the same formats: the files are added to the project and the
+  clips go after the end of the timeline.
+- **Export frame as a picture** (`Ctrl+Shift+E`): PNG or JPEG at the full sequence size (for example
+  3840×2160) with the look, effects, titles and shapes, made by the export engine.
 - **Bug Reporter** (Help → Report a bug, or the red bug button that shows when an error happens):
   write what happened; computer, project and error details are added. **Save** keeps it in the
   app's `bug-reports` folder; **Send** opens it as a GitHub issue (with the `gh` tool, else the

@@ -13,6 +13,7 @@ const DEFAULTS = {
   lastProject: "",
   phone: { enabled: false, key: "" },
   recentFolders: [],
+  autosave: { on: true, minutes: 5, keep: 20 },   // project versions (see project.js)
 };
 
 export class Settings {
@@ -22,6 +23,7 @@ export class Settings {
     this.file = path.join(this.dataDir, "settings.json");
     this.values = { ...DEFAULTS, ...readJson(this.file, {}) };
     this.values.phone = { ...DEFAULTS.phone, ...(this.values.phone || {}) };
+    this.values.autosave = { ...DEFAULTS.autosave, ...(this.values.autosave || {}) };
     if (!this.values.phone.key) {
       this.values.phone.key = crypto.randomBytes(12).toString("base64url");
       this.save();
@@ -41,6 +43,14 @@ export class Settings {
     if (patch.lang && LANGS.includes(patch.lang)) this.values.lang = patch.lang;
     if (typeof patch.projectsDir === "string") this.values.projectsDir = patch.projectsDir.trim();
     if (typeof patch.lastProject === "string") this.values.lastProject = patch.lastProject;
+    if (patch.autosave && typeof patch.autosave === "object") {
+      const a = patch.autosave, cur = this.values.autosave;
+      this.values.autosave = {
+        on: typeof a.on === "boolean" ? a.on : cur.on,
+        minutes: Number.isFinite(+a.minutes) ? Math.max(1, Math.min(120, Math.round(+a.minutes))) : cur.minutes,
+        keep: Number.isFinite(+a.keep) ? Math.max(1, Math.min(200, Math.round(+a.keep))) : cur.keep,
+      };
+    }
     if (typeof patch.folder === "string" && patch.folder) {
       const list = [patch.folder, ...this.values.recentFolders.filter((f) => f !== patch.folder)];
       this.values.recentFolders = list.slice(0, 8);

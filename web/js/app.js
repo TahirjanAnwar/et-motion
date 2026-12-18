@@ -4,7 +4,7 @@ import { setLang, t, apply, pick } from "./i18n.js";
 import { Store, newClipId, overwrite, removeClips } from "./store.js";
 import { Viewer } from "./viewer.js";
 import { Timeline, fmtTC } from "./timeline.js";
-import { JobsBar, exportDialog, projectsDialog, phoneDialog, checkUpdate, startRender, uploadOverlays } from "./panels.js";
+import { JobsBar, exportDialog, projectsDialog, phoneDialog, checkUpdate, startRender, uploadOverlays, setNestJobs, ensureNests } from "./panels.js";
 import { h, modal, toast, browse, confirmBox, promptBox, contextMenu } from "./dialogs.js";
 import { lightDuration, TITLE_STYLES, overlayTrack } from "./fx.js";
 import { icon, fillIcons } from "./icons.js";
@@ -24,7 +24,7 @@ import { SourceMonitor, ScrubBar, Scopes, AudioMixer } from "./monitors.js";
 import { MeterPanel } from "./meter.js";
 import { PropertiesPanel, GraphicsPanel, SoundPanel } from "./sidepanels.js";
 import { CaptionsPanel } from "./captions.js";
-import { cutAt, removeRange, rippleDelete, rippleOpen, isVideoKind, transKey, videoTracks } from "./edit.js";
+import { cutAt, removeRange, rippleDelete, rippleOpen, isVideoKind, transKey, videoTracks, graphicsTrack, addTrack } from "./edit.js";
 import { bugReport, initBugButton } from "./bugs.js";
 import { syncDialog, syncCandidates } from "./syncui.js";
 import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
@@ -32,9 +32,19 @@ import { matteSelected, matteClip, eraseStart, eraseClip, EraseOverlay, skySelec
 import { Tracker } from "./tracker.js";
 import { use3dProject, on3dReady, O3_DEFAULT, MATERIALS, shapeDefaults } from "./obj3d.js";
 import { Obj3dOverlay } from "./obj3dui.js";
+import { commandFor, shortcutEditor, keyHint, cmdLabel } from "./keymap.js";
+import { versionsDialog } from "./versions.js";
+import { TrimMonitor, pointAt } from "./trimmon.js";
+import "./shapes.js";
+import { ShapeOverlay } from "./shapeui.js";
+import { Nesting } from "./nestui.js";
+import { exportTimeline as exportTimelineFile, parseTimeline, neededPaths, placeTimeline } from "./interchange.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
+let trimMon = null;            // the trim monitor (trimmon.js)
+let shapeUi = null;            // drawing and changing shapes on the Program monitor (shapeui.js)
+let nesting = null;            // nested sequences (nestui.js)
 let pageKeys = null;           // keys of the Color / Sound / VFX pages (set when they are made)
 let cmds;                      // Cut / Copy / Paste / Duplicate / Delete for the panel in use
 let colorPage;
@@ -92,10 +102,14 @@ function tcEntry(el, onTime) {
     if (!store.project) return;
     const inp = h("input", { class: "tc-edit", value: el.textContent, dir: "ltr" });
     el.replaceWith(inp); inp.focus(); inp.select();
+    let finished = false;
     const done = (ok) => {
-      if (!inp.isConnected) return;
-      if (ok) { const v = parseTC(inp.value, store.fps, viewer.t); if (v !== null) onTime(Math.max(0, v)); }
+      // once only: taking the box away blurs it, which would call this again in the middle
+      if (finished || !inp.isConnected) return;
+      finished = true;
+      const v = ok ? parseTC(inp.value, store.fps, viewer.t) : null;
       inp.replaceWith(el);
+      if (v !== null) onTime(Math.max(0, v));
     };
     inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); });
     inp.addEventListener("blur", () => done(true));
@@ -222,7 +236,7 @@ function addTitle(style = "text", at = viewer.t, preset = null) {
   if (style === "monogram") Object.assign(base, { text1: "A", text2: "B" });
   if (style === "end") Object.assign(base, { text1: "A & B", text2: "", text3: "", pos: "left", y: 175 });
   if (preset) Object.assign(base, preset, preset.text1 === "Title" ? { text1: t("yourTitle") } : {});
-  store.change((p) => overwrite(overlayTrack(p, "title"), base), { label: t("addTitle") });
+  store.change((p) => overwrite(graphicsTrack(p, base.start, base.start + base.dur), base), { label: t("addTitle") });
   store.select(id);
   layout.show("ec");
 }
@@ -234,7 +248,17 @@ function add3d(o3 = {}, at = viewer.t, dur = 5) {
   if (o.kind === "text" && !o.text) o.text = t("yourTitle");
   if (o.kind === "model" && o3.mat === undefined) Object.assign(o, { mat: "matte", ...MATERIALS.matte });
   if (o.kind === "shape" && o3.mat === undefined) Object.assign(o, shapeDefaults(o.shape), o3);
-  store.change((p) => overwrite(overlayTrack(p, "title"), { id, type: "3d", start: store.snapFrame(at), dur, o3: o }), { label: t("add3d") });
+  const st = store.snapFrame(at);
+  store.change((p) => overwrite(graphicsTrack(p, st, st + dur), { id, type: "3d", start: st, dur, o3: o }), { label: t("add3d") });
+  store.select(id);
+  layout.show("ec");
+}
+
+// A shape clip (shapes.js) at the playhead: from the Rectangle / Ellipse / Pen tools or the Edit menu.
+function addShape(kind = "rect", sh = {}, at = viewer.t, dur = 5) {
+  const id = newClipId();
+  const st = store.snapFrame(at);
+  store.change((p) => overwrite(graphicsTrack(p, st, st + dur), { id, type: "shape", start: st, dur, sh: { kind, ...sh } }), { label: t("addShape") });
   store.select(id);
   layout.show("ec");
 }
@@ -319,10 +343,63 @@ function matchFrame() {
   if (source.v.readyState >= 1) source.seek(at);
 }
 
+// Export Frame: the frame under the playhead at full size (everything the export shows), drawn by the
+// server like the export itself, saved as PNG or JPEG, and if wanted put in the project.
+let frameOpts = JSON.parse(localStorage.getItem("etm-frame") || "{}");
 async function exportFrame() {
   if (!store.project) return;
-  const tc = fmtTC(viewer.t, store.fps).replace(/:/g, "-");
-  await saveFile(`${store.project.name} ${tc}.png`, viewer.snapshot(), true);
+  const p = store.project;
+  const at = viewer.t;
+  const tc = fmtTC(at, store.fps).replace(/:/g, "-");
+  const m = modal(t("exportFrame"));
+  const name = h("input", { type: "text", value: `${p.name} ${tc}` });
+  const fmt = h("select", {}, h("option", { value: "png" }, "PNG"), h("option", { value: "jpg" }, "JPEG"));
+  fmt.value = frameOpts.format || "png";
+  const sizes = [[p.settings.height, `${p.settings.width} × ${p.settings.height} (${t("fullSize")})`]];
+  if (p.settings.height > 1080) sizes.push([1080, `${Math.round(p.settings.width * 1080 / p.settings.height / 2) * 2} × 1080`]);
+  const size = h("select", {}, ...sizes.map(([r, l]) => h("option", { value: r }, l)));
+  let dir = info.local ? frameOpts.dir || "" : "";
+  const dirText = h("span", { class: "dim small grow ellipsis", dir: "ltr" });
+  const showDir = async () => { dirText.textContent = dir || (await get(`/api/projects/${p.id}/export-dir`)).dir; };
+  showDir();
+  const addIt = h("input", { type: "checkbox" });
+  addIt.checked = !!frameOpts.add;
+  const go = h("button", { class: "primary" }, t("ok"));
+  const status = h("div", { class: "export-status" });
+  m.body.append(
+    h("div", { class: "form-grid" },
+      h("label", {}, t("fileName")), name,
+      h("label", {}, t("format")), fmt,
+      h("label", {}, t("size")), size,
+      ...(info.local ? [h("label", {}, t("location")), h("div", { class: "row" }, dirText,
+        h("button", { onclick: async () => { const r = await browse({ title: t("location"), mode: "folder", start: dir || undefined }); if (r?.folder) { dir = r.folder; showDir(); } } }, t("chooseFolder") + "…"))] : []),
+    ),
+    h("label", { class: "row" }, addIt, h("span", {}, t("importIntoProject"))),
+    h("div", { class: "row end" }, h("button", { onclick: () => m.close() }, t("cancel")), go), status);
+  name.select();
+  go.onclick = async () => {
+    go.disabled = true;
+    frameOpts = { format: fmt.value, dir, add: addIt.checked };
+    localStorage.setItem("etm-frame", JSON.stringify(frameOpts));
+    status.replaceChildren(h("div", { class: "dim" }, t("drawingFrame")));
+    try {
+      const res = Number(size.value);
+      const key = await uploadOverlays(store, res, null, null, null, at);
+      const r = await post(`/api/projects/${p.id}/render/still`, { res, ovKey: key, t: at, format: fmt.value, name: name.value, dir: dir || undefined });
+      jobsBar.track(r.job, t("exportFrame"));
+      const done = await waitJob(r.job);
+      if (addIt.checked) {
+        const { job } = await post(`/api/projects/${p.id}/import`, { paths: [done.file] });
+        await waitJob(job);
+      }
+      m.close();
+      toast(t("savedTo", { file: done.file }), "ok", 6000);
+    } catch (e) {
+      go.disabled = false;
+      status.replaceChildren(h("div", { class: "error" }, e.cancelled ? t("cancelled") : e.message));
+    }
+  };
+  name.onkeydown = (e) => { if (e.key === "Enter") go.click(); };
 }
 
 // ---------- J / K / L shuttle ----------
@@ -336,7 +413,6 @@ function shuttleKey(k, mon) {
 }
 
 // ---------- keyboard ----------
-const TOOL_KEYS = { v: "select", b: "ripple", n: "roll", r: "rate", c: "razor", y: "slip", u: "slide", h: "hand", t: "type" };
 
 function setTool(name) {
   timeline.setTool(name);
@@ -344,69 +420,108 @@ function setTool(name) {
   if (toolSlots[gi] !== name && TOOL_GROUPS[gi].length > 1) { toolSlots[gi] = name; localStorage.setItem("etm-tool-slots", JSON.stringify(toolSlots)); buildTools(); }
   document.querySelectorAll("#tools button[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === name));
   layout.setHint(t("hint_" + name));
+  shapeUi?.toolChanged();
 }
+
+// Every key goes through the keymap (keymap.js): the user can change them in Edit → Keyboard Shortcuts.
+const RUN = {
+  play: ({ srcMon }) => (srcMon ? source.toggle() : viewer.toggle()),
+  shuttleBack: ({ srcMon }) => shuttleKey("j", srcMon ? "source" : "program"),
+  stop: ({ srcMon }) => shuttleKey("k", srcMon ? "source" : "program"),
+  shuttleFwd: ({ srcMon }) => shuttleKey("l", srcMon ? "source" : "program"),
+  frameBack: ({ srcMon }) => (srcMon ? source.step(-1) : viewer.step(-1)),
+  frameFwd: ({ srcMon }) => (srcMon ? source.step(1) : viewer.step(1)),
+  back10: ({ srcMon }) => (srcMon ? source.step(-10) : viewer.step(-10)),
+  fwd10: ({ srcMon }) => (srcMon ? source.step(10) : viewer.step(10)),
+  prevEdit: () => jumpPoint(editPoints(), -1),
+  nextEdit: () => jumpPoint(editPoints(), 1),
+  goStart: ({ srcMon }) => (srcMon ? source.seek(0) : viewer.seek(0)),
+  goEnd: ({ srcMon }) => (srcMon ? source.seek(source.length()) : viewer.seek(store.end())),
+  nextMarker: () => jumpPoint(markTimes(), 1),
+  prevMarker: () => jumpPoint(markTimes(), -1),
+  markIn: ({ srcMon }) => (srcMon ? source.markIn() : setIO("in")),
+  markOut: ({ srcMon }) => (srcMon ? source.markOut() : setIO("out")),
+  markClip: () => markClip(),
+  clearInOut: ({ srcMon }) => (srcMon ? source.clearIO() : clearIO()),
+  goIn: () => { if (store.project.io) viewer.seek(store.project.io.in); },
+  goOut: () => { if (store.project.io) viewer.seek(store.project.io.out); },
+  addMarker: () => markers.add(),
+  matchFrame: () => matchFrame(),
+  insert: () => source.edit(true),
+  overwrite: () => source.edit(false),
+  lift: () => liftExtract(false),
+  extract: () => liftExtract(true),
+  addEdit: () => addEdit(false),
+  addEditAll: () => addEdit(true),
+  rippleTrimPrev: () => rippleTrim(false),
+  rippleTrimNext: () => rippleTrim(true),
+  delete: () => cmds.run("del", false),
+  rippleDelete: () => cmds.run("del", true),
+  defaultTransition: () => addTransition("crossDissolve"),
+  undo: () => store.undo(),
+  redo: () => store.redo(),
+  cut: () => cmds.run("cut"),
+  copy: () => cmds.run("copy"),
+  paste: () => cmds.run("paste"),
+  pasteInsert: () => cmds.run("pasteInsert"),
+  duplicate: () => cmds.run("duplicate"),
+  selectAll: () => cmds.run("selectAll"),
+  deselectAll: () => store.select([]),
+  nest: () => nestSelected(),
+  trimEdit: () => trimMon?.open(),
+  trimType: () => trimMon?.cycleType(),
+  trimBack1: () => trimMon?.trim(-1),
+  trimFwd1: () => trimMon?.trim(1),
+  trimBack5: () => trimMon?.trim(-5),
+  trimFwd5: () => trimMon?.trim(5),
+  playAround: () => trimMon?.isOpen ? trimMon.playAround() : (viewer.seek(Math.max(0, viewer.t - 2)), viewer.play()),
+  toolSelect: () => setTool("select"),
+  toolRipple: () => setTool("ripple"),
+  toolRoll: () => setTool("roll"),
+  toolRate: () => setTool("rate"),
+  toolRazor: () => setTool("razor"),
+  toolSlip: () => setTool("slip"),
+  toolSlide: () => setTool("slide"),
+  toolPen: () => setTool("pen"),
+  toolRect: () => setTool("rect"),
+  toolEllipse: () => setTool("ellipse"),
+  toolHand: () => setTool("hand"),
+  toolType: () => setTool("type"),
+  snap: () => toggleSnap(),
+  zoomIn: () => timeline.zoom(1.4),
+  zoomOut: () => timeline.zoom(1 / 1.4),
+  fit: () => timeline.fit(),
+  maximize: () => layout.maximize(),
+  escape: () => {
+    if (shapeUi?.cancel()) return;
+    if (trimMon?.isOpen) trimMon.close();
+    else if (document.querySelector(".pane.maxed")) layout.maximize();
+    else store.select([]);
+  },
+  pageEdit: () => layout.setPage("edit"),
+  pageVfx: () => layout.setPage("vfx"),
+  pageColor: () => layout.setPage("color"),
+  pageSound: () => layout.setPage("sound"),
+  pageExport: () => layout.setPage("export"),
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => ["ws" + n, () => { const ws = Object.keys(WORKSPACES)[n - 1]; if (ws) appApi.setWorkspace(ws); }])),
+  import: () => bin.importDialog(),
+  save: () => store.save().then(() => toast(t("saved"), "ok", 1200)),
+  quickExport: () => exportDialog(store, jobsBar, info),
+  exportFrame: () => exportFrame(),
+  versions: () => versionsDialog(store),
+  shortcuts: () => shortcutEditor(),
+};
+const markTimes = () => (store.project.marks || []).map((m) => m.t).sort((a, b) => a - b);
 
 function keys(e) {
   if (e.target.closest?.("input, select, textarea") || document.querySelector(".modal-back")) return;
   if (!store.project) return;
-  const k = e.key, lk = k.length === 1 ? k.toLowerCase() : k, ctrl = e.ctrlKey || e.metaKey, sh = e.shiftKey, alt = e.altKey;
-  const srcMon = layout.focusedPanel === "source" && source.media;
-  const did = () => e.preventDefault();
-  if (pageKeys?.(e)) { did(); return; }
-  // workspaces: Alt+Shift+1..6
-  if (alt && sh && /^Digit[1-6]$/.test(e.code)) { did(); const ws = Object.keys(WORKSPACES)[Number(e.code.slice(5)) - 1]; if (ws) appApi.setWorkspace(ws); return; }
-  // pages: Shift+4 Edit, Shift+5 VFX, Shift+6 Color, Shift+7 Sound (like a well-known finishing suite)
-  if (sh && !alt && !ctrl && /^Digit[4-8]$/.test(e.code)) { did(); layout.setPage({ 4: "edit", 5: "vfx", 6: "color", 7: "sound", 8: "export" }[e.code.slice(5)]); return; }
-  if (ctrl) {
-    if (lk === "z" && !sh) { did(); store.undo(); }
-    else if (lk === "y" || (lk === "z" && sh)) { did(); store.redo(); }
-    else if (lk === "a" && sh) { did(); store.select([]); }
-    else if (lk === "a") { did(); cmds.run("selectAll"); }
-    else if (lk === "c") { did(); cmds.run("copy"); }
-    else if (lk === "x" && !sh) { did(); cmds.run("cut"); }
-    else if (lk === "v" && sh) { did(); cmds.run("pasteInsert"); }
-    else if (lk === "v") { did(); cmds.run("paste"); }
-    else if (lk === "d" && sh) { did(); cmds.run("duplicate"); }
-    else if (lk === "s") { did(); store.save().then(() => toast(t("saved"), "ok", 1200)); }
-    else if (lk === "e" && sh) { did(); exportFrame(); }
-    else if (lk === "e") { did(); exportDialog(store, jobsBar, info); }
-    else if (lk === "i") { did(); bin.importDialog(); }
-    else if (lk === "k") { did(); addEdit(sh); }
-    else if (lk === "d") { did(); addTransition("crossDissolve"); }
-    else if (lk === "x" && sh) { did(); srcMon ? source.clearIO() : clearIO(); }
-    else if (lk === "m" && sh) { did(); jumpPoint((store.project.marks || []).map((m) => m.t).sort((a, b) => a - b), -1); }
-    return;
-  }
-  if (k === " ") { did(); srcMon ? source.toggle() : viewer.toggle(); }
-  else if (lk === "j" || lk === "k" || lk === "l") { did(); shuttleKey(lk, srcMon ? "source" : "program"); }
-  else if (k === "ArrowLeft" || k === "ArrowRight") { did(); const n = (k === "ArrowLeft" ? -1 : 1) * (sh ? 10 : 1); srcMon ? source.step(n) : viewer.step(n); }
-  else if (k === "ArrowUp") { did(); jumpPoint(editPoints(), -1); }
-  else if (k === "ArrowDown") { did(); jumpPoint(editPoints(), 1); }
-  else if (k === "Home") { did(); srcMon ? source.seek(0) : viewer.seek(0); }
-  else if (k === "End") { did(); srcMon ? source.seek(source.length()) : viewer.seek(store.end()); }
-  else if (lk === "i" && sh) { if (store.project.io) viewer.seek(store.project.io.in); }
-  else if (lk === "o" && sh) { if (store.project.io) viewer.seek(store.project.io.out); }
-  else if (lk === "i") srcMon ? source.markIn() : setIO("in");
-  else if (lk === "o") srcMon ? source.markOut() : setIO("out");
-  else if (lk === "x" && alt) { did(); srcMon ? source.clearIO() : clearIO(); }
-  else if (lk === "x") markClip();
-  else if (k === ",") source.edit(true);
-  else if (k === ".") source.edit(false);
-  else if (k === ";") liftExtract(false);
-  else if (k === "'") liftExtract(true);
-  else if (lk === "m" && sh) jumpPoint((store.project.marks || []).map((m) => m.t).sort((a, b) => a - b), 1);
-  else if (lk === "m") markers.add();
-  else if (lk === "q") rippleTrim(false);
-  else if (lk === "w") rippleTrim(true);
-  else if (lk === "f") matchFrame();
-  else if (lk === "s") toggleSnap();
-  else if (k === "Delete" || k === "Backspace") { did(); cmds.run("del", sh); }   // only what the panel in use has selected
-  else if (k === "+" || k === "=") timeline.zoom(1.4);
-  else if (k === "-") timeline.zoom(1 / 1.4);
-  else if (k === "\\") timeline.fit();
-  else if (k === "`") layout.maximize();
-  else if (k === "Escape") { if (document.querySelector(".pane.maxed")) layout.maximize(); else store.select([]); }
-  else if (TOOL_KEYS[lk] && !alt) setTool(TOOL_KEYS[lk]);
+  if (pageKeys?.(e)) { e.preventDefault(); return; }
+  if (shapeUi?.keys(e)) { e.preventDefault(); return; }
+  const id = commandFor(e);
+  if (!id || !RUN[id]) return;
+  e.preventDefault();
+  RUN[id]({ e, srcMon: layout.focusedPanel === "source" && source.media });
 }
 
 function toggleSnap() {
@@ -415,19 +530,60 @@ function toggleSnap() {
   layout.setHint(timeline.snapping ? t("snapOn") : t("snapOff"));
 }
 
-function shortcutsDialog() {
-  const m = modal(t("shortcuts"), { wide: true });
-  const groups = [
-    [t("k_playback"), [["Space", t("k_play")], ["J / K / L", t("k_shuttle")], ["← / →", t("k_frame")], ["Shift + ← / →", t("k_frame10")], ["↑ / ↓", t("k_cut")], ["Home / End", t("k_startEnd")], ["Shift + M / Ctrl + Shift + M", t("k_nextMarker")]]],
-    [t("k_marking"), [["I / O", t("markIn") + " / " + t("markOut")], ["X", t("markClip")], ["Alt + X", t("clearInOut")], ["Shift + I / O", t("k_goInOut")], ["M", t("addMarker")], ["F", t("k_matchFrame")]]],
-    [t("k_editing"), [[",", t("insert")], [".", t("overwrite")], [";", t("k_lift")], ["'", t("k_extract")], ["Ctrl + K", t("k_addEdit")], ["Ctrl + Shift + K", t("k_addEditAll")], ["Q / W", t("k_rippleTrim")],
-      ["Delete", t("delete")], ["Shift + Delete", t("k_ripple")], ["Ctrl + D", t("k_defaultTrans")], ["Ctrl + Z / Ctrl + Y", t("undo") + " / " + t("redo")]]],
-    [t("k_tools"), [["V", t("toolSelect")], ["B", t("toolRipple")], ["N", t("toolRoll")], ["R", t("toolRate")], ["C", t("toolRazor")], ["Y", t("toolSlip")], ["U", t("toolSlide")], ["H", t("toolHand")], ["T", t("toolType")]]],
-    [t("k_view"), [["S", t("snap")], ["+ / −", t("k_zoom")], ["\\", t("fit")], ["`", t("k_maximize")], ["Alt + Shift + 1…6", t("workspace")], ["Ctrl + " + t("k_wheel"), t("k_zoom")], ["Alt", t("k_nosnap")]]],
-    [t("k_file"), [["Ctrl + I", t("import")], ["Ctrl + S", t("k_save")], ["Ctrl + E", t("export")], ["Ctrl + Shift + E", t("exportFrame")]]],
-  ];
-  m.body.append(h("div", { class: "keys-grid" }, ...groups.map(([title, rows]) => h("div", {}, h("h4", {}, title),
-    h("table", { class: "keys" }, ...rows.map(([a, b]) => h("tr", {}, h("td", { dir: "ltr" }, h("kbd", {}, a)), h("td", {}, b))))))));
+// ---------- nesting ----------
+function nestSelected() { nesting?.nestSelected(); }
+// ---------- timelines from and to other editors (interchange.js) ----------
+// The shown sequence as EDL / XML / FCPXML / OTIO, saved in the project's exports folder.
+async function exportTimeline(kind) {
+  const p = store.project;
+  const name = p.stack?.length ? p.stack.at(-1).name : p.name;
+  try {
+    const f = exportTimelineFile({ ...p, name }, kind);
+    await saveFile(f.name, f.data);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// Reads a timeline file, adds its files to the project and puts its clips after the end of the shown sequence.
+async function importTimeline() {
+  let text, name;
+  try {
+    if (info.local) {
+      // starts in the folder used last time (first time: the project's exports folder)
+      const start = localStorage.getItem("etm-tl-dir") || (await get(`/api/projects/${store.project.id}/export-dir`)).dir;
+      const r = await browse({ title: t("importTimeline"), mode: "file", kinds: "timeline", start });
+      const f = r?.files?.[0];
+      if (!f) return;
+      if (r.folder) localStorage.setItem("etm-tl-dir", r.folder);
+      ({ text, name } = await post("/api/read-timeline", { path: f }));
+    } else {
+      const file = await new Promise((ok) => {
+        const inp = h("input", { type: "file", accept: ".xml,.fcpxml,.edl,.otio,.json" });
+        inp.onchange = () => ok(inp.files[0] || null);
+        inp.click();
+      });
+      if (!file) return;
+      text = await file.text(); name = file.name;
+    }
+    const parsed = parseTimeline(text, name, store.fps);
+    if (![...parsed.video, ...parsed.audio].flat().length) { toast(t("timelineEmpty"), "error"); return; }
+    const paths = neededPaths(parsed);
+    if (paths.length) {
+      const { job } = await post(`/api/projects/${store.project.id}/import`, { paths });
+      jobsBar.track(job, t("importing"));
+      await waitJob(job);
+      const fresh = await get(`/api/projects/${store.project.id}`);
+      store.change((pp) => { pp.media = { ...fresh.media, ...pp.media }; }, { undo: false });
+    }
+    const media = Object.values(store.project.media);
+    const norm = (x) => String(x).replace(/\\/g, "/").toLowerCase();
+    const byPath = (f) => media.find((m) => m.path && norm(m.path) === norm(f)) || null;
+    const byName = (n) => (n ? media.find((m) => m.name.toLowerCase() === String(n).toLowerCase()) || null : null);
+    const at = store.snapFrame(store.end());
+    let res = { placed: 0, skipped: 0 };
+    store.change((pp) => { res = placeTimeline(pp, parsed, { byPath, byName, newClipId, overwrite, addTrack, at }); }, { label: t("importTimeline") });
+    if (res.placed) { viewer.seek(at); timeline.fit(); }
+    toast(t("timelineImported", { n: res.placed }) + (res.skipped ? " " + t("timelineSkipped", { n: res.skipped }) : ""), res.placed ? "ok" : "error", 8000);
+  } catch (e) { toast(e.message, "error", 8000); }
 }
 
 // ---------- plugins ----------
@@ -489,10 +645,16 @@ const appApi = {
   selectAll: () => store.select(store.project.tracks.filter((x) => !x.lock).flatMap((x) => x.clips.map((c) => c.id))),
   addTitle: (s) => addTitle(s),
   add3d: (o3) => add3d(o3),
+  addShape: (kind) => addShape(kind),
   import3d: () => import3dModel(),
   addLight: () => addLight(),
   addCaption: () => captions.add(),
-  shortcuts: () => shortcutsDialog(),
+  shortcuts: () => shortcutEditor(),
+  versions: () => versionsDialog(store),
+  nest: () => nestSelected(),
+  trimEdit: () => trimMon?.open(),
+  importTimeline: () => importTimeline(),
+  exportTimeline: (kind) => exportTimeline(kind),
   phone: () => phoneDialog(),
   checkUpdate: () => checkUpdate(),
   reportBug: () => bugReport({ info, store, viewer, layout, jobs: jobsBar }),
@@ -526,20 +688,20 @@ async function toggleExact(on) {
 
 // The Tools panel: one slot per group; a slot shows the group's last used tool. A right click or a long
 // press opens the group, like FilmCraft's tool rail.
-const TOOL_GROUPS = [["select"], ["ripple", "roll", "rate"], ["razor"], ["slip", "slide"], ["hand"], ["type"]];
-const TOOL_ICON = { select: "select", ripple: "ripple", roll: "roll", rate: "rate", razor: "razor", slip: "slip", slide: "slide", hand: "hand", type: "text" };
-const TOOL_NAME = { select: "toolSelect", ripple: "toolRipple", roll: "toolRoll", rate: "toolRate", razor: "toolRazor", slip: "toolSlip", slide: "toolSlide", hand: "toolHand", type: "toolType" };
+const TOOL_GROUPS = [["select"], ["ripple", "roll", "rate"], ["razor"], ["slip", "slide"], ["pen", "rect", "ellipse"], ["hand"], ["type"]];
+const TOOL_ICON = { select: "select", ripple: "ripple", roll: "roll", rate: "rate", razor: "razor", slip: "slip", slide: "slide", hand: "hand", type: "text", pen: "pen", rect: "rect", ellipse: "ellipse" };
+const TOOL_NAME = { select: "toolSelect", ripple: "toolRipple", roll: "toolRoll", rate: "toolRate", razor: "toolRazor", slip: "toolSlip", slide: "toolSlide", hand: "toolHand", type: "toolType", pen: "toolPen", rect: "toolRect", ellipse: "toolEllipse" };
 let toolSlots = JSON.parse(localStorage.getItem("etm-tool-slots") || "{}");
 function buildTools() {
   const rail = $("#tools");
   rail.replaceChildren();
   TOOL_GROUPS.forEach((group, gi) => {
     const tool = group.includes(toolSlots[gi]) ? toolSlots[gi] : group[0];
-    const key = Object.keys(TOOL_KEYS).find((k) => TOOL_KEYS[k] === tool);
-    const b = h("button", { "data-tool": tool, "data-slot": gi, class: (group.length > 1 ? "grp" : "") + (timeline?.tool === tool ? " on" : ""), title: `${t(TOOL_NAME[tool])} (${key.toUpperCase()})`, html: icon(TOOL_ICON[tool], 18) });
+    const key = keyHint(TOOL_NAME[tool]);
+    const b = h("button", { "data-tool": tool, "data-slot": gi, class: (group.length > 1 ? "grp" : "") + (timeline?.tool === tool ? " on" : ""), title: cmdLabel(TOOL_NAME[tool]) + (key ? ` (${key})` : ""), html: icon(TOOL_ICON[tool], 18) });
     const flyout = () => {
       const r = b.getBoundingClientRect();
-      contextMenu(r.right + 2, r.top, group.map((x) => ({ label: t(TOOL_NAME[x]), hint: Object.keys(TOOL_KEYS).find((k) => TOOL_KEYS[k] === x).toUpperCase(), checked: x === tool, onClick: () => setTool(x) })));
+      contextMenu(r.right + 2, r.top, group.map((x) => ({ label: cmdLabel(TOOL_NAME[x]), hint: keyHint(TOOL_NAME[x]), checked: x === tool, onClick: () => setTool(x) })));
     };
     let hold = 0;
     b.onpointerdown = (e) => { if (group.length > 1 && e.button === 0) hold = setTimeout(() => { hold = -1; flyout(); }, 420); };
@@ -610,6 +772,11 @@ async function main() {
   progScrub = new ScrubBar($("#prog-scrub"), { duration: () => Math.max(1, store.end()), time: () => viewer.t, seek: (tm) => { viewer.pause(); viewer.seek(tm); }, io: () => store.project?.io, marks: () => store.project?.marks, fps: () => store.fps });
   new BarsOverlay(store, { viewer, layout });
   new Obj3dOverlay(store, { viewer, layout });
+  setNestJobs(jobsBar);
+  nesting = new Nesting(store, { viewer, layout, timeline });
+  ec.onOpenNest = (c) => nesting.open(c);
+  store.on("load", () => setTimeout(() => nesting.make(), 1500));
+  shapeUi = new ShapeOverlay(store, { viewer, layout, getTool: () => timeline.tool, setTool, add: (kind, sh) => addShape(kind, sh) });
   // the Color page
   colorPage = new ColorPage({ store, viewer, layout, cmds });
   // the Sound and VFX pages
@@ -624,7 +791,16 @@ async function main() {
 
   // timeline callbacks
   timeline.on((text) => layout.setHint(text));
+  trimMon = new TrimMonitor($("#viewer"), store, {
+    viewer, timeline, mediaUrl: (m) => `/api/media/${store.project.id}/${m.id}` + (m.nest ? `?k=${m.key}` : ""),
+    addTransition: (ep) => {
+      store.change(() => { const f = store.findClip(ep.b); if (f) f.clip[transKey("in")] = { type: "crossDissolve", dur: f.clip[transKey("in")]?.dur || 1 }; }, { label: t("tr_crossDissolve") });
+    },
+  });
+  timeline.onEdgeOpen = (track, x) => { const ep = pointAt(track, x); if (ep) trimMon.open(ep); };
+  store.on("load", () => trimMon.close());
   timeline.onOpen = (c) => {
+    if (nesting.isNest(c)) { nesting.open(c); return; }
     const m = store.project.media[c.media];
     if (m && c.type !== "title" && c.type !== "light" && c.type !== "caption") { source.open(m); const at = c.in || 0; source.v.addEventListener("loadedmetadata", () => source.seek(at), { once: true }); }
     else if (c.type === "caption") layout.show("text");

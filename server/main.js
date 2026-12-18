@@ -12,7 +12,8 @@ import { Jobs, Events } from "./jobs.js";
 import { Projects } from "./project.js";
 import { probe, scan, loadScan, levelAt, listMediaFiles, cacheDir } from "./media.js";
 import { analyzeMusic, fitMusic } from "./music.js";
-import { renderProject, overlayPlan, missingOverlayFrames, overlayDir, pruneCache, rangeFrames } from "./render.js";
+import { nestView, nestsIn, nestSig } from "../web/js/nest.js";
+import { renderProject, renderStill, overlayPlan, missingOverlayFrames, overlayDir, pruneCache, rangeFrames } from "./render.js";
 import { deliverOf, deliverExt } from "../web/js/deliver.js";
 import { loadPlugins, publicInfo, PLUGINS_DIR } from "./plugins.js";
 import { syncMedia } from "./sync.js";
@@ -199,7 +200,7 @@ route("GET", "/api/fs", (req, q) => {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) entries.push({ name: e.name, path: full, dir: true });
     else {
-      const k = mediaKindOf(full) || (e.name.toLowerCase().endsWith(".cube") ? "lut" : null);
+      const k = mediaKindOf(full) || (e.name.toLowerCase().endsWith(".cube") ? "lut" : /\.(xml|fcpxml|edl|otio)$/i.test(e.name) ? "timeline" : null);
       if (k && (want.includes(k))) entries.push({ name: e.name, path: full, dir: false, kind: k });
     }
   }
@@ -223,6 +224,15 @@ route("PUT", "/api/projects/:id", async (req, q, { id }) => {
   catch (e) { if (e.status === 409) return { conflict: true, current: e.current }; throw e; }
 });
 route("DELETE", "/api/projects/:id", (req, q, { id }) => { pcOnly(req); projects.remove(id); return { ok: true }; });
+
+// Project versions (File → Project versions)
+route("GET", "/api/projects/:id/versions", (req, q, { id }) => ({ versions: projects.listVersions(id), autosave: settings.values.autosave }));
+route("POST", "/api/projects/:id/versions", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  return { file: projects.keepVersion(id, projects.load(id), { force: true, label: b.label }) };
+});
+route("GET", "/api/projects/:id/versions/:file", (req, q, { id, file }) => projects.readVersion(id, file));
+route("DELETE", "/api/projects/:id/versions/:file", (req, q, { id, file }) => { projects.deleteVersion(id, file); return { ok: true }; });
 
 route("POST", "/api/projects/:id/import", async (req, q, { id }) => {
   const b = await readJsonBody(req);
@@ -254,7 +264,7 @@ route("GET", "/api/thumb/:key/:n", (req, q, { key, n }, res) => {
 route("GET", "/api/media/:pid/:mid", (req, q, { pid, mid }, res) => {
   const p = projects.load(pid);
   const m = p.media[mid];
-  if (!m) throw new HttpError(404, "No such media");
+  if (!m?.path) throw new HttpError(404, "No such media");      // (a nest still being made has no file yet)
   sendFile(req, res, m.path, { cache: "max-age=3600" });
 });
 
@@ -278,10 +288,12 @@ route("GET", "/api/lut", (req, q, params, res) => {
 // Rendering: 1) prepare (which overlay frames are missing) 2) upload them 3) start.
 route("POST", "/api/projects/:id/render/prepare", async (req, q, { id }) => {
   const b = await readJsonBody(req);
-  const p = projects.load(id);
+  const p0 = projects.load(id);
+  const p = Array.isArray(b.tracks) ? nestView(p0, b.tracks) : p0;   // a nested sequence's own overlays
   const plan = overlayPlan(p, b.res);
   const range = Array.isArray(b.range) && b.range.length === 2 ? b.range.map(Number) : null;
-  const { need } = rangeFrames(p, range);
+  let { need } = rangeFrames(p, range);
+  if (b.still !== undefined) { const Ft = Math.round(Number(b.still) * p.settings.fps); need = (f) => f === Ft; }   // Export Frame: one picture
   return { key: plan.key, W: plan.W, H: plan.H, fps: plan.fps, rev: p.rev, missing: missingOverlayFrames(projects.dir(id), plan).filter(need), total: plan.frames.length };
 });
 
@@ -321,6 +333,7 @@ route("POST", "/api/projects/:id/render/start", async (req, q, { id }) => {
   const kind = b.kind === "preview" ? "preview" : "export";
   if (jobs.busy("render", id)) throw new HttpError(409, "A render is already running");
   const p = projects.load(id);
+  if (p.stack?.length) throw new HttpError(409, NEST_OPEN);
   const dir = projects.dir(id);
   const clean = (n) => String(n || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/[. ]+$/, "").trim().slice(0, 120);
   const safe = clean(p.name) || "ET-MOTION";
@@ -349,6 +362,64 @@ route("POST", "/api/projects/:id/render/start", async (req, q, { id }) => {
   return { job: job.id, out };
 });
 
+// Export Frame: one frame at full size as a picture (the Export Frame window).
+route("POST", "/api/projects/:id/render/still", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const p = projects.load(id);
+  if (p.stack?.length) throw new HttpError(409, NEST_OPEN);
+  const dir = projects.dir(id);
+  const clean = (n) => String(n || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/[. ]+$/, "").trim().slice(0, 120);
+  const jpg = b.format === "jpg";
+  const res = Number(b.res) || p.settings.height;
+  const folder = b.dir && isLocal(req) ? path.resolve(String(b.dir)) : path.join(dir, "exports");
+  const base = clean(b.name) || clean(p.name) || "Frame";
+  const ext = jpg ? ".jpg" : ".png";
+  let out = path.join(folder, base + ext);
+  for (let i = 2; fs.existsSync(out) && i < 1000; i++) out = path.join(folder, `${base}_${i}${ext}`);
+  const job = jobs.start("render", `Frame ${path.basename(out)}`, async (j) => {
+    const r = await renderStill(ctx, p, dir, { res, ovKey: b.ovKey, t: Number(b.t) || 0, out, jpg }, j);
+    const rel = path.relative(path.join(dir, "exports"), r.file);
+    if (!rel.startsWith("..") && !path.isAbsolute(rel)) r.url = `/api/projects/${id}/exports/${encodeURIComponent(rel)}?v=${Date.now()}`;
+    return r;
+  }, { project: id });
+  return { job: job.id, out };
+});
+
+// ---------- nested sequences ----------
+const NEST_OPEN = "A nested sequence is open. Go back to the main sequence first (the bar above the timeline).";
+
+// Renders a nested sequence (its tracks come with the request) to <project>/nests/<nid>_<sig>.mp4.
+// The job's result is the media record for it (id b.media); the page puts it in the project, so the
+// server never changes the project while the page may be saving it.
+route("POST", "/api/projects/:id/nest/render", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const nid = String(b.nid || ""), mid = String(b.media || "");
+  if (!/^n[0-9a-f]{10}$/.test(nid) || !/^m[0-9a-z]{6,24}$/.test(mid)) throw new HttpError(400, "Bad nest id");
+  if (!Array.isArray(b.tracks) || !b.tracks.length) throw new HttpError(400, "No tracks");
+  if (jobs.busy("render", id)) throw new HttpError(409, "A render is already running");
+  const p = projects.load(id);
+  const dir = projects.dir(id);
+  // a nest cannot be inside itself (also not through other nests)
+  if (nestsIn(p, b.tracks).has(nid) || b.tracks.some((tr) => (tr.clips || []).some((c) => c.media === mid))) throw new HttpError(400, "A nested sequence cannot be put inside itself.");
+  const view = nestView(p, b.tracks);
+  const sig = nestSig(p, b.tracks);
+  const name = String(b.name || "Nest").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim().slice(0, 80) || "Nest";
+  const ndir = path.join(dir, "nests");
+  const out = path.join(ndir, `${nid}_${sig}.mp4`);
+  const job = jobs.start("render", `Nest: ${name}`, async (j) => {
+    if (!fs.existsSync(out)) {
+      await renderProject(ctx, view, dir, { res: p.settings.height, ovKey: b.ovKey, out, kind: "export", normalize: false }, j);
+      // older renders of this nest are not needed any more
+      for (const f of fs.readdirSync(ndir)) if (f.startsWith(nid + "_") && path.join(ndir, f) !== out) fs.rm(path.join(ndir, f), { force: true }, () => {});
+    }
+    j.progress(0.98, "media");
+    const rec = await probe(out);
+    await scan(settings.dataDir, rec, { signal: j.signal });
+    return { media: { ...rec, id: mid, name: name + ".mp4", nest: nid }, sig };
+  }, { project: id });
+  return { job: job.id };
+});
+
 // Where exports go when no folder is chosen.
 route("GET", "/api/projects/:id/export-dir", (req, q, { id }) => ({ dir: path.join(projects.dir(id), "exports"), local: isLocal(req) }));
 
@@ -370,11 +441,23 @@ route("GET", "/api/projects/:id/exports/:file", (req, q, { id, file }, res) => {
   sendFile(req, res, path.join(projects.dir(id), "exports", name));
 });
 
-// Saves a small file made in the page (a still frame PNG, a markers CSV) into the project's exports folder.
+// The text of a timeline file (XML, FCPXML, EDL, OTIO) picked in the file browser, for File → Import timeline.
+route("POST", "/api/read-timeline", async (req) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  const f = path.resolve(String(b.path || ""));
+  if (!/\.(xml|fcpxml|edl|otio|json)$/i.test(f)) throw new HttpError(400, "Not a timeline file");
+  let st;
+  try { st = fs.statSync(f); } catch { throw new HttpError(404, "File not found"); }
+  if (!st.isFile() || st.size > 50 * 1024 * 1024) throw new HttpError(400, "Not a timeline file");
+  return { name: path.basename(f), text: fs.readFileSync(f, "utf8") };
+});
+
+// Saves a small file made in the page (a still frame PNG, a markers CSV, a timeline) into the project's exports folder.
 route("POST", "/api/projects/:id/save-file", async (req, q, { id }) => {
   const b = await readJsonBody(req);
   const name = String(b.name || "").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
-  if (!name || name.startsWith(".") || !/\.(png|csv|txt)$/i.test(name)) throw new HttpError(400, "Bad name");
+  if (!name || name.startsWith(".") || !/\.(png|csv|txt|edl|xml|fcpxml|otio)$/i.test(name)) throw new HttpError(400, "Bad name");
   const dir = path.join(projects.dir(id), "exports");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, name);

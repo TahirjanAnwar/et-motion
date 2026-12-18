@@ -58,6 +58,7 @@ export class Layout {
     this.extra = [];               // plugin panels: {id, title, near}
     this.listeners = new Set();
     this.groups = [];              // {el, nav, body, node, path, tabs: [ids], active}
+    this.tabExtras = {};           // panel id → fn(tab button, active) → elements put right after that tab
     this.focused = null;           // the group element in use
     document.addEventListener("pointerdown", (e) => {
       const pane = e.target.closest(".pane");
@@ -197,6 +198,8 @@ export class Layout {
   }
 
   panel(id) { return document.querySelector(`.panel-c[data-panel="${id}"]`); }
+  // Draws the tabs of the group that holds panel id again.
+  refreshTabs(id) { const g = this.groupOf(id); if (g) this.renderTabs(g); }
   title(id) { const x = this.extra.find((e) => e.id === id); return x ? x.title : t(TITLES[id] || id); }
 
   renderTabs(g) {
@@ -225,6 +228,8 @@ export class Layout {
         b.append(x);
         b.onclick = () => this.show(id);
         g.nav.append(b);
+        // things that sit right after a tab (the timeline's nested-sequence tabs)
+        if (this.tabExtras[id]) g.nav.append(...this.tabExtras[id](b, id === g.active));
       }
     }
     for (const id of g.tabs) this.panel(id)?.classList.toggle("on", id === g.active);

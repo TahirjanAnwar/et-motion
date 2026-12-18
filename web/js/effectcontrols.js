@@ -1,6 +1,7 @@
 // Effect Controls: the settings of the selected clip (Motion, Opacity and blend mode, Time Remapping,
 // Volume, the title or light leak), of the selected transition, or of the sequence when nothing is
 // selected. Motion, Opacity and Volume can change over time: keyframes, shown on lanes at the right.
+import { sectionsShape } from "./shapeui.js";
 import { sections3d } from "./obj3dui.js";
 import { h, contextMenu, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
@@ -587,7 +588,7 @@ export class EffectControls {
     if (!p) return;
     const sel = this.store.selected();
     const trSel = this.store.selectedTransition();
-    const src = sel.length === 1 ? (p.media[sel[0].clip.media]?.name || (sel[0].clip.type === "title" ? t("title") : sel[0].clip.type === "3d" ? t("clip3d") : t("light"))) : trSel ? t("transition") : sel.length ? t("nClipsSelected", { n: sel.length }) : t("noClip");
+    const src = sel.length === 1 ? (p.media[sel[0].clip.media]?.name || (sel[0].clip.type === "title" ? t("title") : sel[0].clip.type === "3d" ? t("clip3d") : sel[0].clip.type === "shape" ? t("shapeClip") : sel[0].clip.type === "nest" ? (p.nests?.[sel[0].clip.nest]?.name || t("nestedSequence")) : t("light"))) : trSel ? t("transition") : sel.length ? t("nClipsSelected", { n: sel.length }) : t("noClip");
     el.append(h("div", { class: "prop-src" }, h("span", { class: "chip-sel", dir: "auto" }, t("source") + " · " + src), h("span", { class: "chip-sel", dir: "auto" }, p.name)));
     const box = h("div", { class: "props" });
     el.append(box);
@@ -701,6 +702,16 @@ export class EffectControls {
       box.append(P.section("text", t("textSec"), {}, ...rows));
     }
     if (track.kind === "overlay" && c.type === "3d") sections3d(this, P, c, ctx, upd, box, p);
+    if (track.kind === "overlay" && c.type === "shape") sectionsShape(this, P, c, ctx, upd, box);
+    const nest = p.nests?.[c.nest || p.media[c.media]?.nest];
+    if (nest) {
+      const rows = [h("div", { class: "dim small pad-x" }, t(nest.kind === "graphics" ? "nestGraphicsInfo" : "nestFileInfo"))];
+      if (c.type === "nest") rows.push(
+        P.num(t("opacity"), c.opacity ?? 100, [0, 100, 1], upd((cl, v) => { cl.opacity = v; }), { def: 100, fmt: (v) => v + "%" }),
+        P.num(t("level"), c.vol || 0, [-60, 12, 0.5], upd((cl, v) => { cl.vol = v; }), { def: 0, fmt: (v) => sign(v) + " dB" }));
+      rows.push(P.buttons(h("button", { class: "small", onclick: () => this.onOpenNest?.(c) }, t("openNest"))));
+      box.append(P.section("nest", "⧉ " + nest.name, { fx: false }, ...rows));
+    }
     for (const fn of this.sections) { try { fn(c, track, box); } catch (e) { console.error(e); } }
     box.append(P.buttons(h("button", { class: "small danger", onclick: () => this.onDelete?.() }, t("delete"))));
     el.scrollTop = scroll;

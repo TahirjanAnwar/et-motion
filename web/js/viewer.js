@@ -7,6 +7,7 @@ import { motionAt, opacityAt, volAt, motionKeyed } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
+import { nestSounds } from "./nest.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume, setClipFx, updateMix } from "./meter.js";
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf } from "./edit.js";
@@ -178,7 +179,8 @@ export class Viewer {
     return null;
   }
 
-  mediaUrl(m) { return `/api/media/${this.store.project.id}/${m.id}`; }
+  // a nest's file is made again when the nest changes (same media id): its key keeps old copies out of the cache
+  mediaUrl(m) { return `/api/media/${this.store.project.id}/${m.id}` + (m.nest ? `?k=${m.key}` : ""); }
 
   srcTime(c, t) {
     const m = this.store.project.media[c.media];
@@ -426,9 +428,12 @@ export class Viewer {
     updateMix(p);
     const want = new Set();
     const normal = (this.rate || 1) === 1;
-    for (const tr of p.tracks.filter((t) => t.kind === "music" || t.kind === "audio")) {
+    // the sound tracks' clips, then the sounds inside graphics nests (a stand-in track with their volume)
+    const groups = p.tracks.filter((t) => t.kind === "music" || t.kind === "audio").map((tr) => [tr, tr.clips]);
+    for (const { clip, db } of nestSounds(p)) groups.push([{ id: "nest-sounds", kind: "audio", vol: db }, [clip]]);
+    for (const [tr, clips] of groups) {
       const tg = trackGain(p, tr);
-      for (const c of tr.clips) {
+      for (const c of clips) {
         const m = p.media[c.media];
         if (!m || c.mute || !normal || tg <= 0) continue;
         const active = this.t >= c.start && this.t < c.start + c.dur;
