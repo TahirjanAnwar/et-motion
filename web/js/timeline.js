@@ -875,18 +875,24 @@ export class Timeline {
   seekTo(x, shift) {
     let tm = Math.max(0, this.time(Math.max(HEAD, x)));
     this.snapX = undefined;
-    if (shift) {
-      const p = this.store.project;
-      // (not the music's beat marks: they sit every half second and would crowd out the clip edges)
-      const pts = [0, ...(p.marks || []).flatMap((m) => (m.dur ? [m.t, m.t + m.dur] : [m.t]))];
-      if (p.io && p.io.out > p.io.in) pts.push(p.io.in, p.io.out);
-      for (const tr of p.tracks) if (!tr.hide) for (const c of tr.clips) pts.push(c.start, c.start + c.dur);
-      let best = null;
-      for (const pt of pts) { const d = Math.abs(this.x(pt) - x); if (d < 16 && (!best || d < best.d)) best = { pt, d }; }
-      if (best) { tm = best.pt; this.snapX = this.x(best.pt); }
-    }
+    if (shift) { const s2 = this.snapEdit(x); if (s2 !== null) tm = s2; }
     this.onSeek(tm);
     this.invalidate();
+  }
+
+  // Shift snapping (playhead, markers): the nearest clip start or end (visible tracks), marker, In/Out
+  // point or the playhead within 16 px of x, shown with the snap line; null when none is that near.
+  // Not the music's beat marks: they sit every half second and would crowd out the clip edges.
+  snapEdit(x, { skipMark = null, playhead = false } = {}) {
+    const p = this.store.project;
+    const pts = [0, ...(p.marks || []).filter((m) => m.id !== skipMark).flatMap((m) => (m.dur ? [m.t, m.t + m.dur] : [m.t]))];
+    if (p.io && p.io.out > p.io.in) pts.push(p.io.in, p.io.out);
+    if (playhead) pts.push(this.getTime());
+    for (const tr of p.tracks) if (!tr.hide) for (const c of tr.clips) pts.push(c.start, c.start + c.dur);
+    let best = null;
+    for (const pt of pts) { const d = Math.abs(this.x(pt) - x); if (d < 16 && (!best || d < best.d)) best = { pt, d }; }
+    this.snapX = best ? this.x(best.pt) : undefined;
+    return best ? best.pt : null;
   }
   snapT(tm) { const fps = this.store.fps; return Math.max(0, Math.round((tm + this.snap([tm], new Set(), false)) * fps) / fps); }
 
@@ -1186,7 +1192,16 @@ export class Timeline {
     if (!d.moved) return;
     const p = this.store.project, fps = this.store.fps;
     const fr = (v) => Math.round(v * fps) / fps;
-    if (d.mode === "mark") { this.preview = null; this.markPreview = { id: d.id, t: Math.max(0, fr(d.t0 + dt)) }; this.invalidate(); return; }
+    if (d.mode === "mark") {
+      this.preview = null;
+      // Shift: onto the nearest clip edge, other marker, In/Out or the playhead
+      let mt = Math.max(0, fr(d.t0 + dt));
+      this.snapX = undefined;
+      if (e.shiftKey) { const s2 = this.snapEdit(this.x(d.t0 + dt), { skipMark: d.id, playhead: true }); if (s2 !== null) mt = s2; }
+      this.markPreview = { id: d.id, t: mt };
+      this.invalidate();
+      return;
+    }
     const o = d.orig[d.id];
     const exclude = new Set(Object.keys(d.orig));
     const speed = o.speed || 1;
