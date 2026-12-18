@@ -200,6 +200,11 @@ export class Layout {
     this.groups = [];
     this.focused = null;
     this.tree = goodTree(st.tree) ? st.tree : clone(def.tree);
+    // a group whose panels were all closed (kept by older versions) goes away
+    const empty = (n) => (n.tabs ? (n.tabs.length && n.tabs.every((x) => this.closed.has(x)) && !this.extra.some((e) => n.tabs.includes(e.near) && !this.closed.has(e.id)) ? n : null) : empty(n.a) || empty(n.b));
+    let pruned = false;
+    for (let e; !this.tree.tabs && (e = empty(this.tree)); ) { this.prune(e); pruned = true; }
+    if (pruned) { this.sizes = {}; this.actives = {}; this.save({ tree: this.tree, sizes: {}, actives: {} }); }
     this.placed = treeTabs(this.tree);
     this.root.append(this.build(this.tree, "r"));
     for (const g of this.groups) this.renderTabs(g);
@@ -372,6 +377,15 @@ export class Layout {
     const el = this.panel(id);
     if (el) { el.classList.remove("on"); this.store.append(el); }
     this.closed.add(id);
+    // the group's last panel: the group goes away (like the big editors), its neighbours take the room;
+    // the Window menu brings the panel back
+    if (!g.tabs.length && g.node && this.tree !== g.node && !g.node.tabs.some((x) => !this.closed.has(x))) {
+      this.prune(g.node);
+      this.save({ tree: this.tree, sizes: {}, actives: {}, closed: [...this.closed] });
+      this.build_();
+      window.dispatchEvent(new Event("resize"));
+      return;
+    }
     if (g.active === id) g.active = g.tabs[Math.min(i, g.tabs.length - 1)] || null;
     this.actives[g.path] = g.active;
     this.save({ closed: [...this.closed], actives: this.actives });
