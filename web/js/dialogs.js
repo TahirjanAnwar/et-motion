@@ -114,15 +114,24 @@ export { apply };
 
 // A small right-click menu at (x, y). items: [{label, onClick, disabled, sep, checked, hint, sub}];
 // an item with `sub` (a list of items) opens a second menu beside it.
+// The point under a button where its menu opens: in right-to-left the menu's right edge lines up with
+// the button's right edge (contextMenu opens leftwards there).
+export function below(el) {
+  const r = el.getBoundingClientRect();
+  return [document.documentElement.dir === "rtl" ? r.right : r.left, r.bottom + 2];
+}
 export function contextMenu(x, y, items, opts = {}) {
   document.querySelectorAll(".ctx-menu").forEach((m) => m.remove());
   const closeAll = () => { document.querySelectorAll(".ctx-menu").forEach((m) => m.remove()); document.removeEventListener("pointerdown", close, true); };
+  // right-to-left (Uyghur, Arabic): a menu opens to the left of x, its right edge at x
+  // (left/right are set as such: inset-inline-end is the LEFT side there, and "auto" on it lost the place)
+  const rtl = document.documentElement.dir === "rtl";
   const place = (menu, px, py, up) => {
     document.body.append(menu);
     const r = menu.getBoundingClientRect();
     menu.style.top = Math.max(4, Math.min(up ? py - r.height : py, innerHeight - r.height - 4)) + "px";
-    menu.style.left = Math.max(4, Math.min(px, innerWidth - r.width - 4)) + "px";
-    menu.style.insetInlineEnd = "auto";
+    menu.style.left = Math.max(4, Math.min(rtl ? px - r.width : px, innerWidth - r.width - 4)) + "px";
+    menu.style.right = "auto";
   };
   const build = (list, sub) => {
     const menu = h("div", { class: "menu ctx-menu" + (sub ? " ctx-sub" : "") });
@@ -130,7 +139,7 @@ export function contextMenu(x, y, items, opts = {}) {
       if (it.sep) { menu.append(h("div", { class: "menu-sep" })); continue; }
       const b = h("button", { disabled: !!it.disabled, class: (it.checked ? "checked" : "") + (it.hint || it.sub ? " has-hint" : ""),
         onclick: (e) => { e.stopPropagation(); if (it.sub) { openSub(b, it.sub); return; } closeAll(); it.onClick?.(); } },
-      h("span", { class: "mi-label" }, it.label), it.sub ? h("span", { class: "mi-hint" }, "▸") : it.hint ? h("span", { class: "mi-hint", dir: "ltr" }, it.hint) : null);
+      h("span", { class: "mi-label" }, it.label), it.sub ? h("span", { class: "mi-hint" }, rtl ? "◂" : "▸") : it.hint ? h("span", { class: "mi-hint", dir: "ltr" }, it.hint) : null);
       b.onpointerenter = () => { if (it.sub) openSub(b, it.sub); else if (!sub) document.querySelectorAll(".ctx-sub").forEach((m) => m.remove()); };
       menu.append(b);
     }
@@ -140,8 +149,13 @@ export function contextMenu(x, y, items, opts = {}) {
     document.querySelectorAll(".ctx-sub").forEach((m) => m.remove());
     const r = btn.getBoundingClientRect();
     const sm = build(list, true);
-    place(sm, r.right - 2, r.top - 4);
-    if (sm.getBoundingClientRect().left < r.right - 10) sm.style.left = Math.max(4, r.left - sm.getBoundingClientRect().width + 2) + "px";
+    if (rtl) {
+      place(sm, r.left + 2, r.top - 4);
+      if (sm.getBoundingClientRect().right > r.left + 10) sm.style.left = Math.min(innerWidth - sm.getBoundingClientRect().width - 4, r.right - 2) + "px";
+    } else {
+      place(sm, r.right - 2, r.top - 4);
+      if (sm.getBoundingClientRect().left < r.right - 10) sm.style.left = Math.max(4, r.left - sm.getBoundingClientRect().width + 2) + "px";
+    }
   };
   const menu = build(items, false);
   place(menu, x, y, opts.up);

@@ -7,7 +7,7 @@
 // can be saved as a workspace of your own (Window menu), to load, rename, update or delete later.
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
-import { contextMenu, promptBox, confirmBox } from "./dialogs.js";
+import { contextMenu, promptBox, confirmBox, below } from "./dialogs.js";
 
 const T = (tabs, active = 0) => ({ tabs, active });
 const H = (size, a, b) => ({ dir: "row", size, a, b });   // side by side
@@ -347,8 +347,7 @@ export class Layout {
   }
 
   panelMenu(g, anchor) {
-    const r = anchor.getBoundingClientRect();
-    contextMenu(r.left, r.bottom + 2, [
+    contextMenu(...below(anchor), [
       { label: g.el.classList.contains("maxed") ? t("restoreFrame") : t("maximizeFrame"), onClick: () => this.maximize(g.el) },
       { label: t("closePanel"), disabled: !g.active, onClick: () => this.close(g.active) },
       { label: t("resetWorkspace"), onClick: () => this.resetWorkspace() },

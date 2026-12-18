@@ -2,7 +2,7 @@
 // nodes between MediaIn and MediaOut: text, background, picture, mask, chroma key and the picture
 // effects (blur, glow ...). The Inspector shows the chosen node; text, pictures and masks can be dragged
 // on the monitor and the key colour picked there. Nodes can be cut, copied, pasted, duplicated, deleted.
-import { h, contextMenu, promptBox, toast } from "./dialogs.js";
+import { h, contextMenu, promptBox, toast, below } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
 import { clipboard } from "./editcmds.js";
@@ -109,7 +109,7 @@ export class VfxPage {
     const c = this.cur(), ns = this.nodes(c?.clip);
     const n = this.node(c?.clip);
     const bar = h("div", { class: "cn-bar" },
-      h("button", { class: "small", disabled: !c, title: t("addToolHelp"), onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); this.addMenu(r.left, r.bottom + 2); } }, "＋ " + t("addTool") + " ▾"),
+      h("button", { class: "small", disabled: !c, title: t("addToolHelp"), onclick: (e) => this.addMenu(...below(e.currentTarget)) }, "＋ " + t("addTool") + " ▾"),
       h("button", { class: "small", disabled: !n, title: t("nodeOnOff") + " (Ctrl+D)", onclick: () => this.toggle() }, t("onOff")),
       h("button", { class: "small", disabled: !this.selIds().length, onclick: () => this.del() }, t("delete")));
     el.append(bar);

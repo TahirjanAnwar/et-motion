@@ -3,13 +3,12 @@
 // progress, search, volume, full screen). Also the Program monitor's drop-downs and its button editor.
 import { keyHint as K } from "./keymap.js";
 import { t, LANG_NAMES, getLang } from "./i18n.js";
-import { h, contextMenu } from "./dialogs.js";
+import { h, contextMenu, below } from "./dialogs.js";
 import { setMasterVolume, masterVolume } from "./meter.js";
 import { icon } from "./icons.js";
 import { UI_SIZES, UI_FONTS, UI_FONT_NAMES, UG_FONTS, uiState, applyUi } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
-const below = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.bottom + 2]; };
 const mod = navigator.platform?.startsWith("Mac") ? "⌘" : "Ctrl+";
 
 // The panels the Window menu lists, in FilmCraft's order.
@@ -198,7 +197,7 @@ export function initTopBar(app) {
     const pop = h("div", { class: "menu ctx-menu pop-volume" }, h("div", { class: "pop-row" }, h("span", {}, t("masterVolume")), val), range);
     document.body.append(pop);
     const r = pop.getBoundingClientRect();
-    pop.style.top = y + "px"; pop.style.left = Math.max(4, Math.min(x - r.width / 2, innerWidth - r.width - 4)) + "px"; pop.style.insetInlineEnd = "auto";
+    pop.style.top = y + "px"; pop.style.left = Math.max(4, Math.min(x - r.width / 2, innerWidth - r.width - 4)) + "px"; pop.style.right = "auto";
     const close = (ev) => { if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener("pointerdown", close, true); } };
     setTimeout(() => document.addEventListener("pointerdown", close, true));
     show();

@@ -6,7 +6,7 @@
 // - Essential Sound: tag the selected sound clips as Dialogue, Music, SFX or Ambience; each tag has
 //   its simple controls (loudness, clarity, ducking ...), done by audio clip effects.
 import { TEMPLATES_3D, draw3dThumb } from "./obj3d.js";
-import { h, contextMenu } from "./dialogs.js";
+import { h, contextMenu, below } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { Props } from "./controls.js";
@@ -113,8 +113,7 @@ export class PropertiesPanel {
       const speed = Math.round((c.speed || 1) * 100);
       const btn = h("button", { class: "pp-speed" }, `${t("speed")} ${speed}%`);
       btn.onclick = () => {
-        const r = btn.getBoundingClientRect();
-        contextMenu(r.left, r.bottom + 2, [25, 50, 75, 100, 150, 200, 400].map((v) => ({ label: v + "%", checked: v === speed, onClick: () => store.change(() => {
+        contextMenu(...below(btn), [25, 50, 75, 100, 150, 200, 400].map((v) => ({ label: v + "%", checked: v === speed, onClick: () => store.change(() => {
           const f = store.findClip(c.id); if (!f) return;
           f.clip.speed = v / 100;
           const lim = media.duration || Infinity;

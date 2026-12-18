@@ -7,7 +7,7 @@ import { Timeline, fmtTC } from "./timeline.js";
 import { openHome } from "./home.js";
 import { applyUi } from "./ui.js";
 import { JobsBar, exportDialog, phoneDialog, checkUpdate, startRender, uploadOverlays, setNestJobs, ensureNests } from "./panels.js";
-import { h, modal, toast, browse, confirmBox, promptBox, contextMenu } from "./dialogs.js";
+import { h, modal, toast, browse, confirmBox, promptBox, contextMenu, below } from "./dialogs.js";
 import { lightDuration, TITLE_STYLES, overlayTrack, BARS_DEFAULT } from "./fx.js";
 import { icon, fillIcons } from "./icons.js";
 import { Layout, WORKSPACES } from "./layout.js";
@@ -983,7 +983,7 @@ async function main() {
   $("#tl-snap").onclick = toggleSnap;
   $("#tl-marker").onclick = () => markers.add();
   $("#tl-caps").onclick = () => captions.toggleTrack();
-  $("#tl-set").onclick = (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); timeline.displayMenu(r.left, r.bottom + 2); };
+  $("#tl-set").onclick = (e) => { e.stopPropagation(); timeline.displayMenu(...below(e.currentTarget)); };
   store.on("change", () => $("#tl-caps").classList.toggle("on", !!store.project?.tracks.some((x) => x.kind === "caption")));
   document.addEventListener("keydown", keys);
   window.addEventListener("beforeunload", () => { if (store.dirty) store.save(); });
