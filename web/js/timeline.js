@@ -817,6 +817,24 @@ export class Timeline {
     if (best === null) this.snapX = undefined;
     return best ?? 0;
   }
+  // The playhead from the ruler. With Shift held it jumps to the nearest clip start or end, marker or
+  // In/Out point (like the big editors), shown with the snap line.
+  seekTo(x, shift) {
+    let tm = Math.max(0, this.time(Math.max(HEAD, x)));
+    this.snapX = undefined;
+    if (shift) {
+      const p = this.store.project;
+      // (not the music's beat marks: they sit every half second and would crowd out the clip edges)
+      const pts = [0, ...(p.marks || []).flatMap((m) => (m.dur ? [m.t, m.t + m.dur] : [m.t]))];
+      if (p.io && p.io.out > p.io.in) pts.push(p.io.in, p.io.out);
+      for (const tr of p.tracks) if (!tr.hide) for (const c of tr.clips) pts.push(c.start, c.start + c.dur);
+      let best = null;
+      for (const pt of pts) { const d = Math.abs(this.x(pt) - x); if (d < 16 && (!best || d < best.d)) best = { pt, d }; }
+      if (best) { tm = best.pt; this.snapX = this.x(best.pt); }
+    }
+    this.onSeek(tm);
+    this.invalidate();
+  }
   snapT(tm) { const fps = this.store.fps; return Math.max(0, Math.round((tm + this.snap([tm], new Set(), false)) * fps) / fps); }
 
   // ---------- header clicks ----------
@@ -938,7 +956,7 @@ export class Timeline {
     if (h.head) { if (h.y < RULER) this.drag = { mode: "seek" }; else this.headClick(h); return; }
     if (h.ruler) {
       if (h.mark) { this.drag = { mode: "mark", id: h.mark.id, x0: h.x, t0: h.mark.t, moved: false }; this.onSeek(h.mark.t); return; }
-      this.drag = { mode: "seek" }; this.onSeek(Math.max(0, this.time(Math.max(HEAD, h.x)))); return;
+      this.drag = { mode: "seek" }; this.seekTo(h.x, e.shiftKey); return;
     }
     if (tool === "hand" || (touch && !h.clip)) { this.drag = { mode: "pan", x0: h.x, s0: this.scroll, moved: false }; return; }
     if (tool === "type") { this.onTypeAt?.(this.snapT(h.t)); return; }
@@ -1003,7 +1021,7 @@ export class Timeline {
       return;
     }
     const d = this.drag;
-    if (d.mode === "seek") { this.onSeek(Math.max(0, this.time(Math.max(HEAD, h.x)))); return; }
+    if (d.mode === "seek") { this.seekTo(h.x, e.shiftKey); return; }
     if (d.mode === "box") {
       if (!d.moved && Math.hypot(h.x - d.x0, h.y - d.y0) < 4) return;
       d.moved = true;
