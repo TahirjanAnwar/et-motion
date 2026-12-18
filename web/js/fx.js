@@ -264,12 +264,26 @@ function drawText(ctx, W, H, c, t) {
   ctx.fillStyle = c.color || "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = 16 * s; ctx.shadowOffsetY = 2 * s;
   const fx = (fonts[c.font] || fonts.sans);
-  const x = ((c.x ?? 50) / 100) * W, y = ((c.y ?? 50) / 100) * H;
+  const pa = pathAt(c.path, t);                      // a title that follows a track (Tracker)
+  const x = ((pa ? pa[0] : c.x ?? 50) / 100) * W, y = ((pa ? pa[1] : c.y ?? 50) / 100) * H;
   ctx.font = fx.replace("{s}", size.toFixed(1));
   if (c.font === "uyghur") ctx.direction = "rtl";
   ctx.fillText(c.text1 || "", x, c.text2 ? y - size * 0.45 : y);
   if (c.text2) { ctx.font = fx.replace("{s}", (size * 0.5).toFixed(1)); ctx.fillText(c.text2, x, y + size * 0.45); }
   ctx.restore();
+}
+
+// A title's place at time lt (seconds into the title) when it follows a track: [x %, y %].
+// path: [[lt, x %, y %], ...] made by the Tracker.
+export function pathAt(path, lt) {
+  if (!path?.length) return null;
+  if (lt <= path[0][0]) return [path[0][1], path[0][2]];
+  const last = path[path.length - 1];
+  if (lt >= last[0]) return [last[1], last[2]];
+  let lo = 0, hi = path.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (path[mid][0] <= lt) lo = mid; else hi = mid; }
+  const a = path[lo], b = path[hi], u = (lt - a[0]) / (b[0] - a[0] || 1);
+  return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
 }
 
 export function drawTitle(ctx, W, H, clip, t) {

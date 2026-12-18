@@ -109,7 +109,25 @@ fonts, blue values):
 - **Export**: 4K (HEVC 10-bit), 1080p or 720p MP4, loudness set to −14 LUFS for YouTube.
 - **📱 Use from my phone**: shows a QR code. Scan it with the phone on the same Wi-Fi to watch
   and edit from the phone. The heavy work stays on the PC.
-- **Help → Check for updates**: pulls the newest version from GitHub and restarts.
+- **Help → Check for updates**: pulls the newest version from GitHub and restarts. When a new
+  version is out, a blue **Update** button shows in the top bar by itself (checked every 6 hours).
+- **Synchronize by sound** (Edit menu or right-click a clip): select the clips of the same moment
+  — cameras with cameras, cameras with a sound recorder, or sound with sound — pick the reference
+  and the others are moved to line up with it (to a free track when they would cover another
+  clip). It can turn off the cameras' own sound when a recorder is used.
+- **Stabilize** (Edit menu, right-click a clip, or Effects → Transform): the clip is analysed on the
+  PC (about 40 frames a second for 4K), then Effect Controls → Stabilize sets smoothness, smooth
+  motion or no motion, position only or with rotation, and the auto zoom that hides the edges.
+  The preview and the export use the same numbers.
+- **Motion blur**: a switch in Effect Controls → Motion with the shutter angle (180° like a film
+  camera) and samples. It shows when Position, Scale or Rotation has keyframes.
+- **Tracker** panel (Window → Tracker, Effects workspace): select a video clip, put the box on a
+  detail, track forward or backward (or one frame at a time). With two boxes it also follows scale
+  and rotation. **Apply** makes a clip above it (as keyframes) or a title (as a path) follow it.
+- **Bug Reporter** (Help → Report a bug, or the red bug button that shows when an error happens):
+  write what happened; computer, project and error details are added. **Save** keeps it in the
+  app's `bug-reports` folder; **Send** opens it as a GitHub issue (with the `gh` tool, else the
+  report is copied and the GitHub page opens). Videos and file contents are never sent.
 
 ## Wedding Teaser plugin
 

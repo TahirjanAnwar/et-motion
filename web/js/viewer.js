@@ -2,7 +2,8 @@
 // or plays the rendered preview file ("exact preview") when it is up to date.
 import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS } from "./grade.js";
-import { motionAt, opacityAt, volAt } from "./keyframes.js";
+import { motionAt, opacityAt, volAt, motionKeyed } from "./keyframes.js";
+import { stabOf, stabBox, stabAt } from "./stab.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume, setClipFx } from "./meter.js";
@@ -40,6 +41,7 @@ export class Viewer {
       this.pool.push({ v, clip: null, src: "" });
     }
     this.images = new Map();
+    this.stabs = new Map();
     this.audios = new Map();
     this.userLuts = new Map();
     this.exactInfo = null; this.useExact = false;
@@ -300,7 +302,36 @@ export class Viewer {
     const lut = key ? this.gl.lut(key, () => bakeLut(stack, (x) => this.getLut(x))) : null;
     const sp = spatial(stack);
     const zoom = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (this.t - c.start) / c.dur)) : 1;
-    return { source, sw, sh, fit: fitOf(c, track), lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: this.store.project.settings.height, pfx: picFx(c) };
+    const fit = fitOf(c, track), ps = this.store.project.settings;
+    // Stabilize: the correction of this frame (once the analysis is loaded)
+    let stab = null;
+    const st = stabOf(c);
+    if (st && m?.kind === "video") {
+      const an = this.stabData(m, st.key);
+      if (an) stab = stabAt(an, st, stabBox(ps.width, ps.height, sw, sh, fit), this.srcTime(c, this.t));
+    }
+    // motion blur: how Motion changes across the shutter (keyframed Motion only)
+    let mb = null;
+    if (c.mblur?.on && motionKeyed(c)) {
+      const half = ((c.mblur.angle ?? 180) / 360 / this.store.fps) / 2;
+      const a = motionAt(c, this.t - half), b = motionAt(c, this.t + half);
+      const d = { x: b.x - a.x, y: b.y - a.y, scale: b.scale - a.scale, rot: b.rot - a.rot };
+      if (Math.abs(d.x) + Math.abs(d.y) + Math.abs(d.scale) * 5 + Math.abs(d.rot) * 5 > 0.3) mb = { d, n: Math.max(2, Math.min(16, c.mblur.samples || 8)) };
+    }
+    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb };
+  }
+
+  // A Stabilize analysis (loaded once from the server).
+  stabData(m, key) {
+    const v = this.stabs.get(key);
+    if (v && v !== "loading" && v !== "bad") return v;
+    if (!v) {
+      this.stabs.set(key, "loading");
+      fetch(`/api/projects/${this.store.project.id}/stab/${m.id}/${key}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))))
+        .then((an) => { this.stabs.set(key, an); this.requestDraw(); })
+        .catch(() => { this.stabs.set(key, "bad"); setTimeout(() => this.stabs.delete(key), 3000); });
+    }
+    return null;
   }
 
   syncSound(force = false) {

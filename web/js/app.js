@@ -19,10 +19,14 @@ import { MeterPanel } from "./meter.js";
 import { PropertiesPanel, GraphicsPanel, SoundPanel } from "./sidepanels.js";
 import { CaptionsPanel } from "./captions.js";
 import { cutAt, removeRange, rippleDelete, isVideoKind, transKey, videoTracks } from "./edit.js";
+import { bugReport, initBugButton } from "./bugs.js";
+import { syncDialog, syncCandidates } from "./syncui.js";
+import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
+import { Tracker } from "./tracker.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
-let info, layout, viewer, timeline, ec, lumetri, effects, bin, infoPanel, markers, historyPanel, source, scopes, mixer, jobsBar, progScrub, props, graphics, captions, sound;
+let info, layout, viewer, timeline, ec, tracker, lumetri, effects, bin, infoPanel, markers, historyPanel, source, scopes, mixer, jobsBar, progScrub, props, graphics, captions, sound;
 const EPS = 1e-6;
 
 async function openProject(id) {
@@ -395,6 +399,12 @@ const appApi = {
   shortcuts: () => shortcutsDialog(),
   phone: () => phoneDialog(),
   checkUpdate: () => checkUpdate(),
+  reportBug: () => bugReport({ info, store, viewer, layout, jobs: jobsBar }),
+  get local() { return !!info?.local; },
+  syncSound: () => syncDialog(store),
+  stabilize: () => stabilizeSelected(appApi),
+  trackMotion: () => layout.show("tracker"),
+  motionBlur: (on) => toggleMotionBlur(store, on),
   about: () => toast(`ET-MOTION ${info.version} · FFmpeg ${info.tools.ffmpeg ? "✓" : "✗"} · GPU ${info.tools.nvenc ? "✓" : "✗"}`, "info", 6000),
   setLang: async (l) => { await post("/api/settings", { lang: l }); location.reload(); },
   toggleSnap: () => toggleSnap(),
@@ -455,8 +465,11 @@ async function main() {
   ec = new EffectControls($("#effect-controls"), store, { getTime: () => viewer.t, seek: (tm) => { viewer.pause(); viewer.seek(Math.round(tm * store.fps) / store.fps); } });
   ec.onDelete = () => deleteSelected(false);
   ec.onOpenLumetri = () => layout.show("color");
+  ec.onStabilize = (id) => stabilizeClip(appApi, id);
+  tracker = new Tracker($("#tracker"), store, { viewer, layout });
   lumetri = new Lumetri($("#lumetri"), store);
-  effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), openLumetri: () => layout.show("color") });
+  effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), openLumetri: () => layout.show("color"),
+    stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion() });
   source = new SourceMonitor($("#source"), store, { getTime: () => viewer.t, seekProgram: (tm) => viewer.seek(tm) });
   source.onOpen = () => layout.show("source");
   bin = new ProjectPanel($("#panel-media"), store, { getTime: () => viewer.t, jobs: jobsBar, onOpenSource: (m) => source.open(m),
@@ -485,6 +498,24 @@ async function main() {
     if (m && c.type !== "title" && c.type !== "light" && c.type !== "caption") { source.open(m); const at = c.in || 0; source.v.addEventListener("loadedmetadata", () => source.seek(at), { once: true }); }
     else if (c.type === "caption") layout.show("text");
     else layout.show("ec");
+  };
+  // right-click on a clip: its own items, then the track's
+  timeline.onClipMenu = (x, y, clip, track, trackItems) => {
+    const vids = videoClips(store);
+    const isVid = isVideoKind(track.kind);
+    contextMenu(x, y, [
+      { label: t("syncSound") + "…", disabled: !info.local || syncCandidates(store).length < 2, onClick: appApi.syncSound },
+      ...(isVid ? [
+        { label: t("stabilize"), disabled: !info.local || !vids.length, onClick: appApi.stabilize },
+        { label: t("trackMotion"), disabled: vids.length !== 1, onClick: appApi.trackMotion },
+        { label: t("motionBlur"), checked: !!clip.mblur?.on, onClick: () => appApi.motionBlur() },
+      ] : []),
+      { sep: true },
+      { label: t("delete"), hint: "Del", onClick: () => deleteSelected(false) },
+      { label: t("k_ripple"), hint: "Shift+Del", onClick: () => deleteSelected(true) },
+      { sep: true },
+      ...trackItems,
+    ]);
   };
   timeline.onMarkOpen = () => showLeft("markers");
   timeline.onTransition = () => layout.show("ec");
@@ -557,6 +588,13 @@ async function main() {
   document.addEventListener("keydown", keys);
   window.addEventListener("beforeunload", () => { if (store.dirty) store.save(); });
   if (!info.tools.ffmpeg) toast(t("noFfmpeg"), "error", 15000);
+  if (info.local) {
+    initBugButton($("#btn-bug"), appApi.reportBug);
+    // the Update button shows when a newer version is waiting (checked now and every 6 hours)
+    const lookForUpdate = () => get("/api/update").then((r) => { $("#btn-update").hidden = !r.available; }).catch(() => {});
+    setTimeout(lookForUpdate, 4000);
+    setInterval(lookForUpdate, 6 * 3600 * 1000);
+  }
   apply();
   setTool("select");
 

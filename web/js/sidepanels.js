@@ -141,7 +141,8 @@ function titleSection(P, c, upd, key) {
     P.num(t("size"), c.size || 90, [10, 400, 1], upd((cl, v) => { cl.size = v; }), { def: 90 }),
     P.color(t("color"), c.color || "#ffffff", upd((cl, v) => { cl.color = v; })),
     P.num(t("positionX"), c.x ?? 50, [0, 100, 0.5], upd((cl, v) => { cl.x = v; }), { def: 50, fmt: (v) => v + "%" }),
-    P.num(t("positionY"), c.y ?? 50, [0, 100, 0.5], upd((cl, v) => { cl.y = v; }), { def: 50, fmt: (v) => v + "%" }));
+    P.num(t("positionY"), c.y ?? 50, [0, 100, 0.5], upd((cl, v) => { cl.y = v; }), { def: 50, fmt: (v) => v + "%" }),
+    c.path ? h("div", { class: "prop" }, h("span"), h("span", { class: "name dim" }, t("followsTrack")), h("span", { class: "ctl" }, h("button", { class: "small", onclick: () => P.store.change(() => { const f = P.store.findClip(c.id); if (f) delete f.clip.path; }, { label: t("stopFollowing") }) }, t("stopFollowing")))) : null);
   return P.section(key, t("textSec"), { fx: false }, ...rows);
 }
 

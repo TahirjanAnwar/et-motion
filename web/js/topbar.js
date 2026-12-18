@@ -13,7 +13,7 @@ const mod = navigator.platform?.startsWith("Mac") ? "⌘" : "Ctrl+";
 
 // The panels the Window menu lists, in FilmCraft's order.
 const WINDOW_PANELS = ["color", "scopes", "mixer", "effectControls:ec", "effects", "essentialGraphics:graphics", "essentialSound:sound", "history", "info",
-  "markers", "program", "project", "properties", "source", "textPanel:text", "timeline"];
+  "markers", "program", "project", "properties", "source", "textPanel:text", "timeline", "tracker"];
 
 export function initTopBar(app) {
   const { layout, store } = app;
@@ -62,6 +62,11 @@ export function initTopBar(app) {
       { label: t("addCaption"), onClick: () => app.addCaption() },
       { label: t("addTrack") + "…", onClick: () => { const [x, y] = below($("#menubar [data-menu=edit]")); app.timeline.addTrackMenu(x, y); } },
       { sep: true },
+      { label: t("syncSound") + "…", disabled: !app.local, onClick: app.syncSound },
+      { label: t("stabilize"), disabled: !app.local, onClick: app.stabilize },
+      { label: t("trackMotion"), onClick: app.trackMotion },
+      { label: t("motionBlur"), onClick: () => app.motionBlur() },
+      { sep: true },
       { label: t("shortcuts"), onClick: app.shortcuts },
     ],
     view: () => [
@@ -89,6 +94,8 @@ export function initTopBar(app) {
       { label: t("shortcuts"), onClick: app.shortcuts },
       { label: t("usePhone") + "…", onClick: app.phone },
       { label: t("checkUpdates"), onClick: app.checkUpdate, disabled: !app.info.local },
+      { sep: true },
+      { label: t("reportBug") + "…", onClick: app.reportBug, disabled: !app.info.local },
       { sep: true },
       { label: t("about"), onClick: app.about },
     ],
@@ -137,6 +144,7 @@ export function initTopBar(app) {
   const saved = localStorage.getItem("etm-volume");
   if (saved !== null) setMasterVolume(Number(saved) / 100);
   $("#btn-full").onclick = fullScreen;
+  $("#btn-update").onclick = app.checkUpdate;
   $("#btn-phone").onclick = app.phone;
   $("#btn-home").onclick = app.projects;
   $("#btn-project").onclick = app.projects;

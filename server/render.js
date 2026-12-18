@@ -19,10 +19,12 @@ import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
 import { afxFfmpeg } from "../web/js/audiofx.js";
 import { overlayClips } from "../web/js/fx.js";
+import { stabOf, stabBox, stabAt } from "../web/js/stab.js";
+import { loadStab } from "./track.js";
 
 export { soundRanges, duckGain };
 
-export const RENDER_VERSION = 4;
+export const RENDER_VERSION = 5;
 export const PUSH_ZOOM = 0.07;
 
 export function outputSize(project, res) {
@@ -202,6 +204,31 @@ function noiseMask(projectDir, W, H) {
 const inputCount = (args) => args.filter((a) => a === "-i").length;
 const fx = (v) => Number(v.toFixed(6));
 
+// Stabilize (web/js/stab.js): per frame a turn (rotate) and a shift (crop of a padded frame), both set
+// frame by frame with sendcmd, then one zoom for the whole clip. Returns filters, or null.
+function stabChain(o, clip, track, media, f0, N, out, alpha) {
+  const st = stabOf(clip);
+  if (!st || !o.dataDir) return null;
+  const { W, H, fps } = o;
+  o.stabs = o.stabs || new Map();
+  if (!o.stabs.has(st.key)) o.stabs.set(st.key, loadStab(o.dataDir, media, st.key));
+  const an = o.stabs.get(st.key);
+  if (!an) return null;
+  const box = stabBox(W, H, media.width || W, media.height || H, fitOf(clip, track));
+  const speed = clip.speed || 1;
+  const cs = [];
+  for (let n = 0; n < N; n++) cs.push(stabAt(an, st, box, clip.in + ((f0 + n) / fps - clip.start) * speed));
+  const M = Math.ceil(Math.max(2, ...cs.map((c) => Math.max(Math.abs(c.x), Math.abs(c.y)) * H))) + 2;
+  const lines = cs.map((c, n) => `${(Math.max(0, n - 0.5) / fps).toFixed(5)} rotate@${out}sr a ${c.rot.toFixed(6)}, crop@${out}sc x ${M - Math.round(c.x * H)}, crop@${out}sc y ${M - Math.round(c.y * H)};`);
+  const cmd = cacheText(o.projectDir, "cmd", lines.join("\n") + "\n", ".txt");
+  const col = alpha ? "black@0" : "black";
+  const f = [alpha ? "format=yuva444p10le" : "format=yuv444p10le", `sendcmd=f=${cmd}`, `rotate@${out}sr=a=0:c=${col}`,
+    `pad=${W + 2 * M}:${H + 2 * M}:${M}:${M}:color=${col}`, `crop@${out}sc=w=${W}:h=${H}:x=${M}:y=${M}`];
+  const z = cs[0]?.z || 1;
+  if (z > 1.0005) f.push(`scale=${Math.round((W * z) / 2) * 2}:${Math.round((H * z) / 2) * 2}:flags=bicubic`, `crop=${W}:${H}`);
+  return f;
+}
+
 // Filters for one clip from timeline frame f0, N frames long. Adds its inputs to args and returns the
 // filter text ending in [out]. flat (V1): the picture over black, yuv444p10le. Otherwise (upper tracks):
 // yuva444p10le with the picture's cover in the alpha.
@@ -245,6 +272,8 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
     const t0 = (f0 / fps - clip.start).toFixed(4);
     parts.push(`scale=w='2*trunc(${W}*(1+${PUSH_ZOOM}*clip((t+${t0})/${clip.dur.toFixed(4)},0,1))/2)':h=-2:eval=frame:flags=bicubic`, `crop=${W}:${H}`);
   }
+  const stab = !image && stabChain(o, clip, track, media, f0, N, out, alpha);
+  if (stab) parts.push(...stab);
   if (alpha) parts.push("format=yuva444p10le");
   parts.push(`tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`, `trim=end_frame=${N}`, "setpts=PTS-STARTPTS");
   // colour (on the picture without its alpha)
@@ -283,8 +312,13 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
     graph += `[${out}m];color=c=black@0:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p10le[${out}k];` +
       `[${out}k][${out}m]overlay=x='(W-w)/2+${(m.x * k).toFixed(2)}':y='(H-h)/2+${(m.y * k).toFixed(2)}':format=yuv444p10:eof_action=pass,format=yuva444p10le`;
   } else if (keyed) {
-    // keyframed Motion: the four corners follow the keys frame by frame (the same maths as the preview)
-    const st = `(${fx(clip.in + (f0 / fps - clip.start) * speed)}+in*${fx(speed / fps)})`;
+    // keyframed Motion: the four corners follow the keys frame by frame (the same maths as the preview).
+    // Motion blur: every frame is drawn S times across the shutter and the S pictures are averaged.
+    const MB = clip.mblur?.on ? Math.max(2, Math.min(16, clip.mblur.samples || 8)) : 1;
+    const shut = (clip.mblur?.angle ?? 180) / 360;
+    const base = fx(clip.in + (f0 / fps - clip.start) * speed);
+    const st = MB > 1 ? `(${base}+(floor(in/${MB})+(mod(in,${MB})+0.5)/${MB}*${fx(shut)}-${fx(shut / 2)})*${fx(speed / fps)})`
+      : `(${base}+in*${fx(speed / fps)})`;
     const X = propExpr(clip, "x", st), Y = propExpr(clip, "y", st), S = propExpr(clip, "scale", st), R = propExpr(clip, "rot", st);
     const hw = W / 2 + 1, hh = H / 2 + 1;
     const cs = `cos((${R})*PI/180)`, sn = `sin((${R})*PI/180)`, sc = `((${S})/100)`;
@@ -294,7 +328,12 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
     ];
     const c4 = [corner(-hw, -hh), corner(hw, -hh), corner(-hw, hh), corner(hw, hh)];
     const opts = c4.flatMap(([x, y], i) => [`x${i}='${x}'`, `y${i}='${y}'`]).join(":");
-    graph += `,pad=${W + 2}:${H + 2}:1:1:color=black@0,perspective=${opts}:sense=destination:eval=frame:interpolation=cubic,crop=${W}:${H}:1:1`;
+    if (MB > 1) graph += `,fps=${fps * MB}`;
+    graph += `,pad=${W + 2}:${H + 2}:1:1:color=black@0,perspective=${opts}:sense=destination:eval=frame:interpolation=${MB > 1 ? "linear" : "cubic"},crop=${W}:${H}:1:1`;
+    if (MB > 1) {
+      graph += `,format=gbrap10le,premultiply=inplace=1,tmix=frames=${MB}:weights='${Array(MB).fill(1).join(" ")}',unpremultiply=inplace=1` +
+        `,select='eq(mod(n,${MB}),${MB - 1})',setpts=N/(${fps}*TB),tpad=stop_mode=clone:stop=2,trim=end_frame=${N},format=yuva444p10le`;
+    }
   }
   // Opacity
   if (opKeys) {
@@ -369,7 +408,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "" } : null;
+  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null } : null;
   const layers = (seg.layers || []).map((u) => ({
     c: desc(u.clip), a: u.a, b: u.b, track: u.track.id,
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,
@@ -576,7 +615,7 @@ export async function renderProject(ctx, project, projectDir, { res, ovKey, out,
   }
   const segs = videoSegments(project);
   const total = segs.reduce((s, x) => s + x.f1 - x.f0, 0) || 1;
-  const o = { project, projectDir, W, H, fps, master, ovDir, ovHave, look: project.settings.look, bars: project.settings.bars };
+  const o = { project, projectDir, dataDir: ctx.dataDir, W, H, fps, master, ovDir, ovHave, look: project.settings.look, bars: project.settings.bars };
   const files = [];
   let doneFrames = 0;
   for (const seg of segs) {

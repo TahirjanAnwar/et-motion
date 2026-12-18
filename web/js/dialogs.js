@@ -21,6 +21,7 @@ export function toast(msg, kind = "info", ms = 3500) {
   let box = document.getElementById("toasts");
   if (!box) { box = h("div", { id: "toasts" }); document.body.append(box); }
   const el = h("div", { class: `toast ${kind}` }, msg);
+  if (kind === "error") window.dispatchEvent(new CustomEvent("etm-error", { detail: String(msg) }));   // for the Bug Reporter
   box.append(el);
   setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 400); }, ms);
 }

@@ -581,14 +581,21 @@ export class Timeline {
     if (Math.abs(x - 130) < 10) return flip("solo", t("hSolo"));
   }
 
-  // Right-click: add or remove tracks.
+  // Right-click: on a clip the clip menu (sync, stabilize, track ...), else add or remove tracks.
   trackMenu(e) {
     const h = this.hit(e);
     const tr = h.row?.track;
+    if (h.clip && this.onClipMenu) {
+      if (!this.store.selection.has(h.clip.id)) this.store.select([h.clip.id]);
+      this.onClipMenu(e.clientX, e.clientY, h.clip, tr, this.trackItems(tr));
+      return;
+    }
     this.addTrackMenu(e.clientX, e.clientY, tr);
   }
 
-  addTrackMenu(x, y, tr = null) {
+  addTrackMenu(x, y, tr = null) { contextMenu(x, y, this.trackItems(tr)); }
+
+  trackItems(tr = null) {
     const add = (kind) => this.store.change((p) => addTrack(p, kind), { label: t("addTrack") });
     const items = [{ label: t("addVideoTrack"), onClick: () => add("layer") }, { label: t("addAudioTrack"), onClick: () => add("audio") }];
     if (tr) {
@@ -598,7 +605,7 @@ export class Timeline {
         onClick: () => this.store.change((p) => deleteTrack(p, tr.id), { label: t("deleteTrack", { name }) }),
       });
     }
-    contextMenu(x, y, items);
+    return items;
   }
 
   // ---------- pointer ----------

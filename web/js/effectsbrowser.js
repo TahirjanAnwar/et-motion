@@ -37,7 +37,10 @@ export class EffectsBrowser {
         { name: t("vignette"), run: () => this.toClips(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
         { name: t("fadedFilm"), run: () => this.toClips(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
       ],
-      transform: [{ name: t("pushIn"), run: () => this.toClips(t("pushIn"), (c) => { c.push = true; }) }],
+      transform: [{ name: t("pushIn"), run: () => this.toClips(t("pushIn"), (c) => { c.push = true; }) },
+        { name: t("stabilize"), run: () => this.a.stabilize?.() },
+        { name: t("motionBlur"), run: () => this.a.motionBlur?.(true) },
+        { name: t("tracker"), run: () => this.a.trackMotion?.() }],
     };
     return [
       { id: "presets", name: t("fxPresets"), items: [

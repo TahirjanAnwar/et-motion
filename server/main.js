@@ -3,8 +3,10 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { spawn, execFileSync } from "node:child_process";
 import { APP_DIR, VERSION, findTools, hasNvenc, readJson, mediaKindOf, lanAddresses, run } from "./util.js";
+import { recentLog, saveBugReport, sendBugReport } from "./bugs.js";   // first: it keeps the error log
 import { Settings, LANGS } from "./settings.js";
 import { Jobs, Events } from "./jobs.js";
 import { Projects } from "./project.js";
@@ -12,6 +14,8 @@ import { probe, scan, loadScan, levelAt, listMediaFiles, cacheDir } from "./medi
 import { analyzeMusic, fitMusic } from "./music.js";
 import { renderProject, overlayPlan, missingOverlayFrames, overlayDir, pruneCache } from "./render.js";
 import { loadPlugins, publicInfo, PLUGINS_DIR } from "./plugins.js";
+import { syncMedia } from "./sync.js";
+import { analyzeShake, loadStab, stabKey, trackPoints } from "./track.js";
 import * as util from "./util.js";
 
 // ---------- options ----------
@@ -158,6 +162,7 @@ const route = (method, pattern, handler) => {
 route("GET", "/api/info", (req) => ({
   app: "ET-MOTION", version: VERSION, local: isLocal(req), langs: LANGS, settings: settings.public(),
   plugins: plugins.map(publicInfo), tools: { ffmpeg: !!findTools().ffmpeg, nvenc: hasNvenc() },
+  system: { os: `${os.type()} ${os.release()}`, arch: os.arch(), node: process.version, cpus: os.cpus().length, memGB: Math.round(os.totalmem() / 2 ** 30) },
 }));
 
 route("POST", "/api/settings", async (req) => {
@@ -314,6 +319,68 @@ route("POST", "/api/projects/:id/save-file", async (req, q, { id }) => {
 route("POST", "/api/projects/:id/reveal", (req, q, { id }) => {
   pcOnly(req);
   const dir = path.join(projects.dir(id), "exports");
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") spawn("explorer.exe", [dir], { detached: true, stdio: "ignore" }).unref();
+  return { ok: true };
+});
+
+// Sync by sound: finds where each file sits on the reference file's clock (the page then moves the clips).
+route("POST", "/api/projects/:id/sync", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const p = projects.load(id);
+  const ids = [...new Set((b.media || []).filter((m) => p.media[m]))];
+  if (!p.media[b.ref] || !ids.length) throw new HttpError(400, "Nothing to sync");
+  const job = jobs.start("sync", "Sync", (j) => syncMedia(settings.dataDir, p, b.ref, ids, j), { project: id });
+  return { job: job.id };
+});
+
+// Stabilize: measures the camera shake of a source range (the page smooths it and sets the clip).
+route("POST", "/api/projects/:id/stabilize", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const p = projects.load(id);
+  const m = p.media[b.media];
+  if (!m || m.kind !== "video") throw new HttpError(400, "Not a video");
+  const a = Math.max(0, Number(b.a) || 0), e = Math.min(m.duration || Infinity, Number(b.b) || 0);
+  if (!(e > a)) throw new HttpError(400, "Bad range");
+  const key = stabKey(m, a, e);
+  if (loadStab(settings.dataDir, m, key)) return { key, ready: true };
+  const job = jobs.start("stabilize", "Stabilize", async (j) => { await analyzeShake(settings.dataDir, m, a, e, j); return { key }; }, { project: id });
+  return { key, job: job.id };
+});
+route("GET", "/api/projects/:id/stab/:mid/:key", (req, q, { id, mid, key }) => {
+  if (!/^[0-9a-f]{16}$/.test(key)) throw new HttpError(400, "Bad key");
+  const m = projects.load(id).media[mid];
+  const an = m && loadStab(settings.dataDir, m, key);
+  if (!an) throw new HttpError(404, "Not analysed");
+  return an;
+});
+
+// Tracker: follows one or two boxes through a clip's source, forwards or backwards.
+route("POST", "/api/projects/:id/track", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const p = projects.load(id);
+  const m = p.media[b.media];
+  if (!m || m.kind !== "video") throw new HttpError(400, "Not a video");
+  const pts = (b.points || []).slice(0, 2).map((x) => ({ x: +x.x, y: +x.y, w: +x.w, h: +x.h, sw: +x.sw, sh: +x.sh }));
+  if (!pts.length || pts.some((x) => !(x.w > 2 && x.h > 2 && x.sw >= x.w && x.sh >= x.h))) throw new HttpError(400, "Bad points");
+  const from = Math.max(0, Math.min(m.duration, Number(b.from) || 0)), to = Math.max(0, Math.min(m.duration, Number(b.to) || 0));
+  if (Math.abs(to - from) < 0.5 / (m.fps || 25)) throw new HttpError(400, "Nothing to track");
+  const job = jobs.start("track", "Track", (j) => trackPoints(m, pts, from, to, j), { project: id });
+  return { job: job.id };
+});
+
+// Bug Reporter: the server's recent errors, and saving / sending a report.
+route("GET", "/api/logs", () => ({ lines: recentLog() }));
+route("POST", "/api/bugs", async (req) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  const { _file, ...saved } = saveBugReport(settings.dataDir, b);
+  if (!b.send) return saved;
+  return { ...saved, ...(await sendBugReport({ ...saved, _file })) };
+});
+route("POST", "/api/bugs/reveal", (req) => {
+  pcOnly(req);
+  const dir = path.join(settings.dataDir, "bug-reports");
   fs.mkdirSync(dir, { recursive: true });
   if (process.platform === "win32") spawn("explorer.exe", [dir], { detached: true, stdio: "ignore" }).unref();
   return { ok: true };

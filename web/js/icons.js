@@ -78,6 +78,12 @@ const P = {
   insert: '<path d="M4 15v4h16v-4"/><path d="M12 4v10M8 10l4 4 4-4"/><path d="M7 15h2M15 15h2"/>',
   overwrite: '<path d="M4 15v4h16v-4"/><path d="M12 4v10M8 10l4 4 4-4"/>',
   scope: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M5 16c2-6 3-8 5-3s3 2 4-2 3-3 5 1"/>',
+  bug: '<rect x="8" y="7" width="8" height="12" rx="4"/><path d="M9.5 7.5a2.5 2.5 0 0 1 5 0M12 11v8M4 13h4M16 13h4M5 8l3 2M19 8l-3 2M5 19l3-2M19 19l-3-2"/>',
+  send: '<path d="M21 3 10 14"/><path d="M21 3 14 21l-4-7-7-4z"/>',
+  update: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  stabilize: '<rect x="6" y="7" width="12" height="10" rx="1.5"/><path d="M3 9v6M21 9v6M9 3h6M9 21h6"/>',
+  track: '<rect x="8" y="8" width="8" height="8"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
+  blur: '<circle cx="15" cy="12" r="4"/><path d="M3 9h6M2 12h7M3 15h6"/>',
 };
 
 export function icon(name, size = 16) {

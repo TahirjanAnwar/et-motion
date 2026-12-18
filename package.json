@@ -1,9 +1,12 @@
 {
   "name": "et-motion",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "ET-MOTION: a simple video editor with plugins (first plugin: Wedding Teaser)",
+  "bugs": {
+    "url": "https://github.com/TahirjanAnwar/et-motion/issues"
+  },
   "main": "server/main.js",
   "scripts": {
     "start": "node server/main.js",

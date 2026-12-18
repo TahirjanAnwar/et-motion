@@ -20,7 +20,7 @@ export const WORKSPACES = {
   assembly: () => V(0.52, H(0.46, T(["project", "info", "effects", "markers", "history"]), H(0.5, T(["source", "ec", "mixer"]), T(["program"]))), bottom()),
   color: () => H(0.79, V(0.58, H(0.42, T(["scopes", "source", "ec"]), T(["program"])), H(0.3, T(["project", "info", "markers", "history"]), bottom())),
     T(["color", "effects"])),
-  effects: () => H(0.8, V(0.5, H(0.5, T(["source", "ec", "mixer"], 1), T(["program"])), H(0.3, T(["project", "info", "markers", "history"]), bottom())),
+  effects: () => H(0.8, V(0.5, H(0.5, T(["source", "ec", "tracker", "mixer"], 1), T(["program"])), H(0.3, T(["project", "info", "markers", "history"]), bottom())),
     V(0.5, T(["effects"]), T(["graphics"]))),
   audio: () => H(0.8, V(0.5, H(0.5, T(["mixer", "source", "ec"]), T(["program"])), H(0.3, T(["project", "effects", "markers", "history"]), bottom())),
     T(["sound"])),
@@ -32,7 +32,7 @@ export const WORKSPACES = {
 const TITLES = {
   source: "source", ec: "effectControls", mixer: "audioMixer", scopes: "scopes", program: "program", project: "project", info: "info",
   markers: "markers", history: "history", effects: "effects", color: "lumetri", properties: "properties", graphics: "essentialGraphics",
-  text: "textPanel", sound: "essentialSound", timeline: "timeline", tools: "tools", meters: "meters",
+  text: "textPanel", sound: "essentialSound", timeline: "timeline", tools: "tools", meters: "meters", tracker: "tracker",
 };
 const RAILS = new Set(["tools", "meters"]);   // groups drawn without tabs, only a grip
 

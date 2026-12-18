@@ -11,6 +11,10 @@ import { LIGHTS, PALETTES, TITLE_STYLES, END_POS } from "./fx.js";
 import { TRANSITIONS, TRANSITION_GROUPS } from "./grade.js";
 import { FX, FX_GROUPS, FX_IDS, newFx, fxDefaults, fxParams } from "./effects.js";
 import { transKey } from "./edit.js";
+import { motionKeyed } from "./keyframes.js";
+import { stabRuns, onStabRun } from "./motion.js";
+import { stabStale, STAB_DEFAULT } from "./stab.js";
+import { icon } from "./icons.js";
 import { fmtTC } from "./timeline.js";
 
 const sign = (v) => (v > 0 ? "+" : "") + v;
@@ -27,6 +31,13 @@ export class EffectControls {
     this.props = new Props(store, this);
     store.on("select", () => { this.kfSel = null; this.render(); });
     store.on("change", () => { if (!this.editing) this.render(); });
+    // Stabilize analyses: show their progress on the selected clip
+    onStabRun(() => {
+      const st = this.el.querySelector(".stab-status");
+      const id = st?.dataset.clip, run = id && stabRuns.get(id);
+      if (st && run && !run.error) { st.textContent = t("analysing", { p: Math.round(run.p * 100) }); return; }
+      if (!this.editing) this.render();
+    });
     new ResizeObserver(() => { const w = this.el.clientWidth; this.el.classList.toggle("wide", w >= 470); this.onTime(); }).observe(el);
   }
 
@@ -324,6 +335,26 @@ export class EffectControls {
 
   addSection(fn) { this.sections.push(fn); this.render(); }
 
+  // Stabilize: status (analysing / ready / needs a new analysis), then how it smooths and frames.
+  stabSection(c, upd) {
+    const P = this.props, st = { ...STAB_DEFAULT, ...c.stab }, run = stabRuns.get(c.id);
+    const status = h("div", { class: "stab-status hint small pad-x", "data-clip": c.id },
+      run ? (run.error ? run.error : t("analysing", { p: Math.round(run.p * 100) })) : stabStale(c) ? t("stabStale") : t("stabReady"));
+    if (run?.error || (!run && stabStale(c))) status.classList.add("warn");
+    const again = h("button", { class: "small", disabled: !!run && !run.error, onclick: () => this.onStabilize?.(c.id) }, t("analyseAgain"));
+    return P.section("stabilize", t("stabilize"), {
+      on: st.on, onToggle: upd((cl, v) => { cl.stab = { ...cl.stab, on: v }; }),
+      onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.stab; },
+    },
+      status,
+      P.num(t("smoothness"), st.smooth, [0, 100, 1], upd((cl, v) => { cl.stab = { ...cl.stab, smooth: v }; }), { def: 50, fmt: (v) => v + "%", slider: true }),
+      P.select(t("stabResult"), st.result, [["smooth", t("stabSmooth")], ["still", t("stabStill")]], upd((cl, v) => { cl.stab = { ...cl.stab, result: v }; })),
+      P.select(t("stabMethod"), st.method, [["rot", t("stabPosRot")], ["pos", t("stabPos")]], upd((cl, v) => { cl.stab = { ...cl.stab, method: v }; })),
+      P.select(t("stabFraming"), st.framing, [["crop", t("stabCrop")], ["none", t("stabOnly")]], upd((cl, v) => { cl.stab = { ...cl.stab, framing: v }; })),
+      st.framing === "crop" ? P.num(t("stabMax"), st.max, [100, 200, 1], upd((cl, v) => { cl.stab = { ...cl.stab, max: v }; }), { def: 150, fmt: (v) => v + "%" }) : null,
+      P.buttons(again));
+  }
+
   render() {
     const el = this.el, p = this.store.project, P = this.props;
     const scroll = el.scrollTop;
@@ -368,7 +399,11 @@ export class EffectControls {
         P.keyed(t("positionY"), ctx, "y", [-8000, 8000, 1], { def: 0 }),
         P.keyed(t("scale"), ctx, "scale", [1, 1000, 0.5], { def: 100, fmt: (v) => v + "%" }),
         P.keyed(t("rotation"), ctx, "rot", [-3600, 3600, 0.5], { def: 0, fmt: (v) => v + "°" }),
-        P.toggle(t("pushIn"), c.push, upd((cl, v) => { cl.push = v; }))));
+        P.toggle(t("pushIn"), c.push, upd((cl, v) => { cl.push = v; })),
+        P.toggle(t("motionBlur"), c.mblur?.on, upd((cl, v) => { cl.mblur = { angle: 180, samples: 8, ...(cl.mblur || {}), on: v }; })),
+        c.mblur?.on ? P.num(t("shutterAngle"), c.mblur.angle ?? 180, [0, 720, 1], upd((cl, v) => { cl.mblur = { ...cl.mblur, angle: v }; }), { def: 180, fmt: (v) => v + "°" }) : null,
+        c.mblur?.on ? P.select(t("blurSamples"), String(c.mblur.samples || 8), [["4", "4"], ["8", "8"], ["16", "16"]], upd((cl, v) => { cl.mblur = { ...cl.mblur, samples: Number(v) }; })) : null,
+        c.mblur?.on && !motionKeyed(c) ? h("div", { class: "hint small pad-x" }, t("motionBlurHint")) : null));
       const blendOpts = BLEND_GROUPS.map((grp) => ({ group: true, items: grp.map((k) => [k, t("bm_" + k)]) }));
       box.append(P.section("opacity", t("opacity"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
         P.keyed(t("opacity"), ctx, "opacity", [0, 100, 1], { def: 100, fmt: (v) => v + "%" }),
@@ -387,6 +422,7 @@ export class EffectControls {
       }, { label: t("speed") }) }, Math.round(sp * 100) + "%")));
       const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
       box.append(P.section("timeremap", t("timeRemap"), { onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
+      if (c.stab) box.append(this.stabSection(c, upd));
       box.append(P.section("lumetri-link", t("lumetri"), {
         on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },
@@ -430,7 +466,8 @@ export class EffectControls {
         P.select(t("font"), c.font || "sans", [["sans", "Oswald"], ["serif", "Cormorant"], ["script", "Great Vibes"], ["uyghur", "ئۇيغۇرچە"]], upd((cl, v) => { cl.font = v; })),
         P.num(t("size"), c.size || 90, [10, 400, 1], upd((cl, v) => { cl.size = v; }), { def: 90 }),
         P.num(t("positionX"), c.x ?? 50, [0, 100, 0.5], upd((cl, v) => { cl.x = v; }), { def: 50, fmt: (v) => v + "%" }),
-        P.num(t("positionY"), c.y ?? 50, [0, 100, 0.5], upd((cl, v) => { cl.y = v; }), { def: 50, fmt: (v) => v + "%" }));
+        P.num(t("positionY"), c.y ?? 50, [0, 100, 0.5], upd((cl, v) => { cl.y = v; }), { def: 50, fmt: (v) => v + "%" }),
+        c.path ? h("div", { class: "prop" }, h("span"), h("span", { class: "name dim" }, t("followsTrack")), h("span", { class: "ctl" }, h("button", { class: "small", onclick: () => this.store.change(() => { const f = this.store.findClip(c.id); if (f) delete f.clip.path; }, { label: t("stopFollowing") }) }, t("stopFollowing")))) : null);
       rows.push(P.num(t("lengthSeconds"), Math.round(c.dur * 10) / 10, [0.2, 60, 0.1], upd((cl, v) => { cl.dur = v; }), { fmt: (v) => v + " s" }));
       box.append(P.section("text", t("textSec"), {}, ...rows));
     }
