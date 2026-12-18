@@ -42,6 +42,7 @@ import { TrimMonitor, pointAt } from "./trimmon.js";
 import "./shapes.js";
 import { ShapeOverlay } from "./shapeui.js";
 import { MaskOverlay, maskState } from "./maskui.js";
+import { pickClipAt } from "./monitorpick.js";
 import { Nesting } from "./nestui.js";
 import { exportTimeline as exportTimelineFile, parseTimeline, neededPaths, placeTimeline } from "./interchange.js";
 import { srcTimeOf } from "./keyframes.js";
@@ -853,6 +854,19 @@ async function main() {
   shapeUi = new ShapeOverlay(store, { viewer, layout, getTool: () => timeline.tool, setTool, add: (kind, sh) => addShape(kind, sh) });
   maskUi = new MaskOverlay(store, { viewer, layout });
   maskState.on(() => ec.render());          // the active mask and the pen show in Effect Controls too
+  // A click on the Program monitor (Selection tool) selects the clip under it, like the big editors;
+  // a shape can be dragged on in the same press. Handles of a selected shape / mask come first.
+  viewer.el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.defaultPrevented || layout.page !== "edit" || timeline.tool !== "select" || !store.project) return;
+    const r = viewer.wrap.getBoundingClientRect();
+    const id = pickClipAt(viewer, store, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    if (!id) { store.select([]); return; }
+    store.select(id);
+    if (store.findClip(id)?.clip.type === "shape") {
+      const frame = shapeUi?.svg.querySelector("rect.trk-move");
+      frame?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, button: 0, pointerId: e.pointerId }));
+    }
+  });
   // the Color page
   colorPage = new ColorPage({ store, viewer, layout, cmds });
   // the Sound and VFX pages

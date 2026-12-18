@@ -72,7 +72,7 @@ export function maskRows(P, ctx, c, store) {
 }
 
 // The clip's frame (parts of it, before Motion) ↔ the monitor (picture pixels), through its Motion.
-function motionMap(c, tl, W, H) {
+export function motionMap(c, tl, W, H) {
   const m = c.off?.motion ? { x: 0, y: 0, scale: 100, rot: 0, sx: 100, ax: 0, ay: 0 } : motionAt(c, tl);
   const a = W / H, sc = Math.max(0.001, (m.scale ?? 100) / 100), sxr = m.scale ? (m.sx ?? m.scale) / m.scale : 1;
   const r = ((m.rot || 0) * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
