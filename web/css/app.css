@@ -447,8 +447,8 @@ button.big { padding: 8px 14px; font-size: calc(13px * var(--fs)); width: 100%; 
 /* ---------- round 2: keyframes, upper tracks, blend modes ---------- */
 .prop.kf-row, .prop.kf-head { grid-template-columns: 18px minmax(84px, 40%) 1fr auto; }
 #effect-controls { --kfpx: 200px; }
-#effect-controls.wide .prop { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 84px var(--kfpx); }
-#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 84px var(--kfpx); }
+#effect-controls.wide .prop { grid-template-columns: 18px minmax(50px, 18%) minmax(40px, 1fr) 84px var(--kfpx); }
+#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(50px, 18%) minmax(40px, 1fr) 84px var(--kfpx); }
 /* the keyframe timeline: its ruler with the line you drag to resize it, summary keys on section heads */
 .kf-rwrap { position: relative; display: none; }
 #effect-controls.wide .kf-rwrap { display: block; }
@@ -1120,9 +1120,16 @@ body.dock-dragging, body.dock-dragging * { user-select: none !important; cursor:
 .kf-btn.kf-reset { color: #8a8a8a; font-size: calc(12px * var(--fs)); min-width: 16px; }
 .kf-btn.kf-reset:hover { color: #fff; }
 .prop.kf-pair .ctl { gap: 8px; }
-.prop.kf-pair .val { min-width: 0; }
+.prop.kf-pair .val { min-width: 0; flex: none; }
+.prop.kf-pair .ctl { overflow: hidden; }
 .prop.dis .ctl, .prop.dis .name, .prop.dis .stopwatch { opacity: .4; pointer-events: none; }
 .ec-check { display: inline-flex; align-items: center; gap: 6px; color: #c8c8c8; cursor: pointer; }
 .ec-foot { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; padding: 5px 10px; background: var(--panel, #232323); border-top: 1px solid #2a2a2a; }
 .ec-time { color: #4f97f2; font-family: var(--mono, monospace); font-size: calc(12px * var(--fs)); }
 
+/* Uyghur / Arabic: windows, panels and menus stay where they are in English (left-to-right);
+   each text reads in its own direction (plaintext), and start-aligned text stays on the left */
+html.rtl-text body { text-align: left; }
+html.rtl-text body *:not(svg, svg *, canvas) { unicode-bidi: plaintext; }
+html.rtl-text :is(.mi-label, .bin-table th, .sky-tile span, .ver-table th, .home-table th, .xp-link, .imp-place) { text-align: left; }
+html.rtl-text :is(.lum-row .val, .slider .val, .menu button .mi-hint, .sync-res, .ver-act, .tm-head .tm-name:last-child) { text-align: right; }

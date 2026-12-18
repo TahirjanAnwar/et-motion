@@ -21,7 +21,10 @@ export async function setLang(l, plugins = []) {
     }
   }
   document.documentElement.lang = l;
-  document.documentElement.dir = RTL.has(l) ? "rtl" : "ltr";
+  // the layout is the same in every language (as in English); Uyghur / Arabic texts read right-to-left
+  // inside their own boxes (css: html.rtl-text)
+  document.documentElement.dir = "ltr";
+  document.documentElement.classList.toggle("rtl-text", RTL.has(l));
   document.documentElement.classList.toggle("lang-ug", l === "ug");
   apply();
 }

@@ -81,7 +81,7 @@ export class EffectControls {
   fitWide() {
     const w = this.el.clientWidth, on = this.tlOn && w >= 320;
     this.el.classList.toggle("wide", on);
-    if (on) this.el.style.setProperty("--kfpx", Math.round(Math.max(70, Math.min(w - 280, (w * this.kfw) / 100))) + "px");
+    if (on) this.el.style.setProperty("--kfpx", Math.round(Math.max(70, Math.min(w - 340, (w * this.kfw) / 100))) + "px");
     this.onTime();
   }
 
