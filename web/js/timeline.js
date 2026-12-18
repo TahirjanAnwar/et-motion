@@ -1,6 +1,7 @@
 // The timeline, drawn on a canvas. Tracks (top to bottom): titles, light leaks, the upper video tracks,
 // V1 video, A1 sound (and more audio tracks), the music. Clips can be dragged between video tracks. Track headers have lock, show/mute and solo. Tools: select, ripple, roll, rate stretch,
 // razor, slip, slide, hand and type. Markers, In/Out range, transitions and drops from the Project panel.
+import { cf } from "./ui.js";
 import { label3d } from "./obj3d.js";
 import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
@@ -318,7 +319,7 @@ export class Timeline {
     g.beginPath(); g.rect(HEAD, 0, this.W - HEAD, RULER); g.clip();
     g.fillStyle = "#7a7a7a";
     if (minor * this.pps >= 5) for (let s = Math.floor(t0 / minor) * minor; s <= t1; s += minor) { const x = Math.round(this.x(s)); if (x >= HEAD) g.fillRect(x, base - 4, 1, 4); }
-    g.font = `11px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+    g.font = cf(`11px ${FONT}`); g.textBaseline = "middle"; g.textAlign = "left";
     for (let s = Math.floor(t0 / step) * step; s <= t1 + step; s += step) {
       const x = Math.round(this.x(s));
       g.fillStyle = "#9a9a9a"; g.fillRect(x, base - 9, 1, 9);
@@ -359,13 +360,13 @@ export class Timeline {
       // source patch (V1 / A1): where the Source monitor's insert goes
       if (tr.kind === "video" || tr.id === "a1") {
         g.fillStyle = patch; rr(g, 6, by, 26, bh, R); g.fill();
-        g.fillStyle = "#fff"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillStyle = "#fff"; g.font = cf(`600 11px ${FONT}`); g.textAlign = "center"; g.textBaseline = "middle";
         g.fillText(tr.kind === "video" ? "V1" : "A1", 19, y + h / 2);
       }
       this.iconLock(g, 49, y + h / 2, tr.lock);
       // target: the track's name box
       g.fillStyle = tr.kind === "caption" ? "#6b4fb0" : patch; rr(g, 64, by, 26, bh, R); g.fill();
-      g.fillStyle = "#fff"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillStyle = "#fff"; g.font = cf(`600 11px ${FONT}`); g.textAlign = "center"; g.textBaseline = "middle";
       g.fillText(name, 77, y + h / 2);
       // switches and name
       const two = h >= 44;
@@ -373,11 +374,11 @@ export class Timeline {
       let ix = 108;
       if (!isSoundKind(tr.kind)) { this.iconEye(g, ix, iy, !tr.hide); ix += 26; }
       else { this.iconBox(g, ix, iy, "M", tr.mute, "#60b555", R); this.iconBox(g, ix + 22, iy, "S", tr.solo, "#e5c94b", R); ix += 48; }
-      g.fillStyle = COL.name; g.font = `13px ${FONT}`; g.textAlign = "left"; g.textBaseline = "middle";
+      g.fillStyle = COL.name; g.font = cf(`13px ${FONT}`); g.textAlign = "left"; g.textBaseline = "middle";
       const label = this.trackName(tr);
       if (two) g.fillText(label, 100, y + h / 2 + 11, HEAD - 106);
       else g.fillText(label, ix - 4, iy, HEAD - ix);
-      if (tr.vol && two) { g.textAlign = "right"; g.fillStyle = "#5c9fff"; g.font = `11px ${FONT}`; g.fillText(`${tr.vol > 0 ? "+" : ""}${tr.vol} dB`, HEAD - 8, iy); }
+      if (tr.vol && two) { g.textAlign = "right"; g.fillStyle = "#5c9fff"; g.font = cf(`11px ${FONT}`); g.fillText(`${tr.vol > 0 ? "+" : ""}${tr.vol} dB`, HEAD - 8, iy); }
     }
     g.fillStyle = "#000"; g.fillRect(HEAD - 1, this.top, 1, this.bottom - this.top);
   }
@@ -399,7 +400,7 @@ export class Timeline {
     const y = this.bottom;
     g.fillStyle = this.classic ? CL.head : COL.head; g.fillRect(0, y, this.W, MIX);
     g.fillStyle = COL.line; g.fillRect(0, y, this.W, 1);
-    g.font = `13px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = COL.name;
+    g.font = cf(`13px ${FONT}`); g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = COL.name;
     g.fillText(t("mix"), 62, y + MIX / 2);
     const v = p.settings.mix || 0;
     g.textAlign = "right"; g.fillStyle = "#5c9fff";
@@ -439,7 +440,7 @@ export class Timeline {
   }
   iconBox(g, x, y, letter, onn, col, R = 3) {
     g.fillStyle = onn ? col : "#2e2e2e"; rr(g, x - 9, y - 9, 18, 18, R); g.fill();
-    g.fillStyle = onn ? "#111" : "#d0d0d0"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = onn ? "#111" : "#d0d0d0"; g.font = cf(`600 11px ${FONT}`); g.textAlign = "center"; g.textBaseline = "middle";
     g.fillText(letter, x, y + 0.5);
   }
 
@@ -502,7 +503,7 @@ export class Timeline {
     if (isVideoKind(kind) && media && !nest && mode !== "off" && h > 30) this.drawThumbs(g, c, media, x0, y + 15, w, h - 15, mode, false);
     if (sound && media && this.disp.wave) this.drawWave(g, c, media, x0, y + 14, w, h - 15, label);
     if (kind === "caption") {
-      g.fillStyle = CL.text; g.font = `11px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      g.fillStyle = CL.text; g.font = cf(`11px ${FONT}`); g.textBaseline = "middle"; g.textAlign = "left";
       if (w > 14) g.fillText(String(c.text || "").replace(/\s+/g, " "), x0 + 5, y + h / 2, w - 8);
     } else if (w > 14 && (sound ? this.disp.anames : this.disp.vnames)) {
       // fx badge, then the name (a speed change follows it in brackets)
@@ -511,7 +512,7 @@ export class Timeline {
       if (w > 34 && kind !== "overlay" || c.afx?.length || c.fx?.length) {
         const [bg, fg] = FX_BADGE[st];
         g.fillStyle = bg; rr(g, x, y + 2, 15, 11, 2); g.fill();
-        g.fillStyle = fg; g.font = `italic 700 9px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillStyle = fg; g.font = cf(`italic 700 9px ${FONT}`); g.textAlign = "center"; g.textBaseline = "middle";
         g.fillText("fx", x + 7.5, y + 8);
         x += 19;
       }
@@ -521,7 +522,7 @@ export class Timeline {
       if (c.type === "adjust") name = t("adjustLayer");
       if (c.sound) name = "♪ " + name;
       if (c.speed && c.speed !== 1) name += ` [${Math.round(c.speed * 100)}%]`;
-      g.fillStyle = sound ? "#e4e4e4" : CL.text; g.font = `11px ${FONT}`; g.textAlign = "left"; g.textBaseline = "middle";
+      g.fillStyle = sound ? "#e4e4e4" : CL.text; g.font = cf(`11px ${FONT}`); g.textAlign = "left"; g.textBaseline = "middle";
       g.fillText(name, x, y + 8, Math.max(0, x0 + w - x - 3));
     }
     if (kind === "overlay" && c.type === "light" && h > 16) {
@@ -571,7 +572,7 @@ export class Timeline {
       g.globalAlpha = 0.45; g.fillStyle = gr; g.fillRect(x0, y + 13, w, h - 13); g.globalAlpha = 1;
     }
     if (kind === "caption") {
-      g.fillStyle = "#f2f2f2"; g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      g.fillStyle = "#f2f2f2"; g.font = cf(`12px ${FONT}`); g.textBaseline = "middle"; g.textAlign = "left";
       if (w > 14) g.fillText(String(c.text || "").replace(/\s+/g, " "), x0 + 5, y + h / 2, w - 8);
       g.restore();
       if (sel) { g.strokeStyle = COL.sel; g.lineWidth = 2; g.strokeRect(x0 + 1, y + 1, w - 2, h - 2); }
@@ -591,11 +592,11 @@ export class Timeline {
       if (c.type === "adjust") label = t("adjustLayer");
       if (c.afx?.length) tags.push("fx");
       let x = x0 + 5;
-      g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      g.font = cf(`12px ${FONT}`); g.textBaseline = "middle"; g.textAlign = "left";
       const rest = tags.filter((s) => s !== "fx");
       g.fillStyle = "#f2f2f2";
       g.fillText((rest.length ? rest.join(" ") + "  " : "") + label, x, y + 9, Math.max(0, x0 + w - x - (tags.includes("fx") ? 22 : 4)));
-      if (tags.includes("fx") && w > 40) { g.fillStyle = "#e3c43c"; g.font = `italic 600 11px ${FONT}`; g.textAlign = "right"; g.fillText("fx", x0 + w - 5, y + 9); }
+      if (tags.includes("fx") && w > 40) { g.fillStyle = "#e3c43c"; g.font = cf(`italic 600 11px ${FONT}`); g.textAlign = "right"; g.fillText("fx", x0 + w - 5, y + 9); }
     }
     if (c.keys) {
       const ky = y + h - 6;
@@ -634,7 +635,7 @@ export class Timeline {
       g.beginPath();
       if (wdw.side === "out") { g.moveTo(xa, y); g.lineTo(xb, y + h); } else { g.moveTo(xa, y + h); g.lineTo(xb, y); }
       g.strokeStyle = "rgba(0,0,0,.35)"; g.stroke();
-      if (xb - xa > 40) { g.fillStyle = "#111"; g.font = "9px 'Segoe UI', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(t("tr_" + wdw.type), (xa + xb) / 2, y + h / 2, xb - xa - 4); }
+      if (xb - xa > 40) { g.fillStyle = "#111"; g.font = cf("9px 'Segoe UI', sans-serif"); g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(t("tr_" + wdw.type), (xa + xb) / 2, y + h / 2, xb - xa - 4); }
     }
   }
 

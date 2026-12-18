@@ -1358,5 +1358,13 @@
  "idea_sunset": "الساعة الذهبية",
  "ideaTxt_sunset": "خطط لـ20 دقيقة من الصور قبل الغروب مباشرة: الضوء الدافئ يحتاج تصحيحًا خفيفًا فقط.",
  "idea_bigEnd": "نهاية قوية",
- "ideaTxt_bigEnd": "انتهِ بأفضل لحظة في اليوم، ثم الأسماء والتاريخ على خلفية سوداء."
+ "ideaTxt_bigEnd": "انتهِ بأفضل لحظة في اليوم، ثم الأسماء والتاريخ على خلفية سوداء.",
+ "uiTextSize": "حجم النص",
+ "uiFont": "خط الواجهة",
+ "uiFontDefault": "Inter (الافتراضي)",
+ "uiFontSystem": "خط النظام",
+ "uiFontUg": "الحروف الأويغورية",
+ "ugFont_msuighur": "Microsoft Uighur",
+ "ugFont_ukij": "UKIJ Tuz (مدمج)",
+ "ugFont_same": "مثل خط الواجهة"
 }

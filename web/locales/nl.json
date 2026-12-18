@@ -1358,5 +1358,13 @@
  "idea_sunset": "Gouden uur",
  "ideaTxt_sunset": "Plan 20 minuten portretten vlak voor zonsondergang: warm licht heeft maar weinig kleurcorrectie nodig.",
  "idea_bigEnd": "Een sterk einde",
- "ideaTxt_bigEnd": "Eindig met het beste moment van de dag, daarna de namen en de datum op zwart."
+ "ideaTxt_bigEnd": "Eindig met het beste moment van de dag, daarna de namen en de datum op zwart.",
+ "uiTextSize": "Tekstgrootte",
+ "uiFont": "Lettertype van de interface",
+ "uiFontDefault": "Inter (standaard)",
+ "uiFontSystem": "Systeemlettertype",
+ "uiFontUg": "Oeigoerse letters",
+ "ugFont_msuighur": "Microsoft Uighur",
+ "ugFont_ukij": "UKIJ Tuz (ingebouwd)",
+ "ugFont_same": "Hetzelfde als de interface"
 }

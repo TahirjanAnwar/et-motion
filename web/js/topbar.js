@@ -6,6 +6,7 @@ import { t, LANG_NAMES, getLang } from "./i18n.js";
 import { h, contextMenu } from "./dialogs.js";
 import { setMasterVolume, masterVolume } from "./meter.js";
 import { icon } from "./icons.js";
+import { UI_SIZES, UI_FONTS, UI_FONT_NAMES, UG_FONTS, uiState, applyUi } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
 const below = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.bottom + 2]; };
@@ -29,6 +30,17 @@ export function initTopBar(app) {
     contextMenu(x, y, layout.wsItems("", app.setWorkspace));
   };
   showWs();
+
+  // the interface fonts (and, in Uyghur, the font of the Uyghur letters)
+  const fontItems = () => {
+    const st = uiState();
+    return [
+      ...Object.keys(UI_FONTS).map((k) => ({ label: k === "default" ? t("uiFontDefault") : k === "system" ? t("uiFontSystem") : UI_FONT_NAMES[k],
+        checked: st.font === k, onClick: () => applyUi({ font: k }) })),
+      ...(getLang() === "ug" ? [{ sep: true }, { label: t("uiFontUg"), disabled: true },
+        ...Object.keys(UG_FONTS).map((k) => ({ label: "   " + t("ugFont_" + k), checked: st.ug === k, onClick: () => applyUi({ ug: k }) }))] : []),
+    ];
+  };
 
   // ---------- menus ----------
   const MENUS = {
@@ -103,6 +115,8 @@ export function initTopBar(app) {
       { label: t("fit"), hint: K("fit"), onClick: () => app.timeline.fit() },
       { sep: true },
       { label: t("tlLook"), sub: app.timeline.lookItems() },
+      { label: t("uiTextSize"), sub: UI_SIZES.map((n) => ({ label: n + "%", checked: uiState().size === n, onClick: () => applyUi({ size: n }) })) },
+      { label: t("uiFont"), sub: fontItems() },
       { label: t("snap"), hint: K("snap"), checked: app.timeline.snapping, onClick: app.toggleSnap },
       { label: t("exactPreview"), checked: app.viewer.useExact, onClick: () => app.toggleExact(!app.viewer.useExact) },
       { label: t("safeMargins"), checked: app.viewer.el.classList.contains("safe"), onClick: app.toggleSafe },

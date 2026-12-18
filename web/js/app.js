@@ -5,6 +5,7 @@ import { Store, newClipId, overwrite, removeClips } from "./store.js";
 import { Viewer } from "./viewer.js";
 import { Timeline, fmtTC } from "./timeline.js";
 import { openHome } from "./home.js";
+import { applyUi } from "./ui.js";
 import { JobsBar, exportDialog, phoneDialog, checkUpdate, startRender, uploadOverlays, setNestJobs, ensureNests } from "./panels.js";
 import { h, modal, toast, browse, confirmBox, promptBox, contextMenu } from "./dialogs.js";
 import { lightDuration, TITLE_STYLES, overlayTrack, BARS_DEFAULT } from "./fx.js";
@@ -745,6 +746,7 @@ function buildTools() {
 }
 
 async function main() {
+  applyUi();   // the interface text size and font (View menu)
   info = await get("/api/info");
   document.body.classList.toggle("phone", !info.local);
   await setLang(info.settings.lang || "en", info.plugins);
@@ -948,6 +950,8 @@ async function main() {
   }
   apply();
   setTool("select");
+  // a new text size or font (View menu): the canvases that draw only when asked draw again
+  window.addEventListener("etm-ui", () => { timeline.layoutRows(); timeline.invalidate(); ec.render(); });
 
   await loadPlugins();
   const last = info.settings.lastProject;

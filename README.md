@@ -32,6 +32,11 @@ fonts, blue values):
   the project name in the middle ("- Edited" until it is saved),
   then the **workspace** switcher, language, 📱 use from my phone, quick export, progress (the jobs
   that run), search (opens Effects), listening volume and full screen.
+- **Text size and font** (View menu): **Text size** 80–140 % for every text of the window (menus,
+  panels, timeline, meters) and **Interface font** (Inter, system font, Arial, Verdana, Tahoma,
+  Trebuchet MS, Georgia, JetBrains Mono; in Uyghur also the font of the Uyghur letters:
+  Microsoft Uighur, the built-in UKIJ Tuz, or the interface font). Kept on each computer or phone;
+  titles in the video don't change.
 - **Home** (the house button, File → Projects): a window over the editor with **New project**, the
   recent projects (each with how far its plan is), **Inspiration** (your board of notes, links to
   videos you like, pictures and colour palettes, plus ideas to try; "+ Plan" puts any of them in

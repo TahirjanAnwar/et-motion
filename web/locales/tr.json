@@ -1358,5 +1358,13 @@
  "idea_sunset": "Altın saat",
  "ideaTxt_sunset": "Gün batımından hemen önce 20 dakikalık portre çekimi planlayın: sıcak ışık az renk düzenlemesi ister.",
  "idea_bigEnd": "Güçlü bir final",
- "ideaTxt_bigEnd": "Günün en iyi anıyla bitirin, ardından siyah üzerinde isimler ve tarih."
+ "ideaTxt_bigEnd": "Günün en iyi anıyla bitirin, ardından siyah üzerinde isimler ve tarih.",
+ "uiTextSize": "Yazı boyutu",
+ "uiFont": "Arayüz yazı tipi",
+ "uiFontDefault": "Inter (varsayılan)",
+ "uiFontSystem": "Sistem yazı tipi",
+ "uiFontUg": "Uygurca harfler",
+ "ugFont_msuighur": "Microsoft Uighur",
+ "ugFont_ukij": "UKIJ Tuz (yerleşik)",
+ "ugFont_same": "Arayüz yazı tipiyle aynı"
 }

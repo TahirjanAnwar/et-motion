@@ -1,6 +1,7 @@
 // The Sound page: a mixing console (one channel strip per track: EQ, dynamics, pan, mute/solo, fader
 // and meter, and the master) and the Track processing panel (the EQ curve with handles to drag, gate,
 // compressor and limiter). Copy / Paste / Delete work on a track's processing.
+import { cf } from "./ui.js";
 import { h, contextMenu, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
@@ -264,7 +265,7 @@ export class SoundPage {
     const g = c.getContext("2d");
     g.setTransform(d, 0, 0, d, 0, 0);
     g.fillStyle = "#141414"; g.fillRect(0, 0, W, H);
-    g.font = "10px Inter, 'Segoe UI', sans-serif"; g.textBaseline = "top";
+    g.font = cf("10px Inter, 'Segoe UI', sans-serif"); g.textBaseline = "top";
     for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
       const x = Math.round(logX(f, W)) + 0.5;
       g.strokeStyle = "#262626"; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
@@ -293,9 +294,9 @@ export class SoundPage {
       const x = logX(hd.f, W), yy = y(hd.g);
       g.beginPath(); g.arc(x, yy, 7, 0, Math.PI * 2);
       g.fillStyle = hd.on ? hd.col : "#555"; g.fill();
-      g.fillStyle = "#111"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = "bold 9px Inter, sans-serif";
+      g.fillStyle = "#111"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = cf("bold 9px Inter, sans-serif");
       g.fillText(typeof hd.i === "number" ? String(hd.i + 1) : hd.i.toUpperCase(), x, yy + 0.5);
-      g.textAlign = "left"; g.textBaseline = "top"; g.font = "10px Inter, 'Segoe UI', sans-serif";
+      g.textAlign = "left"; g.textBaseline = "top"; g.font = cf("10px Inter, 'Segoe UI', sans-serif");
     }
   }
   eqDrag(c) {

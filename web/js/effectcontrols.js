@@ -1,6 +1,7 @@
 // Effect Controls: the settings of the selected clip (Motion, Opacity and blend mode, Time Remapping,
 // Volume, the title or light leak), of the selected transition, or of the sequence when nothing is
 // selected. Motion, Opacity and Volume can change over time: keyframes, shown on lanes at the right.
+import { cf } from "./ui.js";
 import { sectionsShape } from "./shapeui.js";
 import { sections3d } from "./obj3dui.js";
 import { h, contextMenu, toast } from "./dialogs.js";
@@ -317,7 +318,7 @@ export class EffectControls {
       g.clearRect(0, 0, G.w, G.hh);
       g.fillStyle = "rgba(255,255,255,.05)";
       for (let i = 1; i < 4; i++) g.fillRect(0, Math.round(PAD + (i / 4) * (G.hh - 2 * PAD)), G.w, 1);
-      g.fillStyle = "#8a8a8a"; g.font = "9px 'Segoe UI', sans-serif"; g.textBaseline = "top";
+      g.fillStyle = "#8a8a8a"; g.font = cf("9px 'Segoe UI', sans-serif"); g.textBaseline = "top";
       const r2 = (x) => String(Math.round(x * 100) / 100);
       g.fillText(r2(G.v.hi), 3, 1); g.textBaseline = "bottom"; g.fillText(r2(G.v.lo), 3, G.hh - 1);
       g.strokeStyle = "#5aa2f5"; g.lineWidth = 1.5; g.beginPath();
@@ -732,7 +733,7 @@ export class EffectControls {
       const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, hh);
       g.fillStyle = "#2a2a2a"; g.fillRect(0, 0, w, hh);
       const step = [1 / fps, 5 / fps, 0.5, 1, 2, 5, 10, 30, 60].find((s) => (s / c.dur) * w >= 40) || 120;
-      g.fillStyle = "#777"; g.font = "9px 'Segoe UI', sans-serif"; g.textBaseline = "top";
+      g.fillStyle = "#777"; g.font = cf("9px 'Segoe UI', sans-serif"); g.textBaseline = "top";
       for (let s = 0; s <= c.dur + 1e-6; s += step) { const x = Math.round((s / c.dur) * w); g.fillRect(x, hh - 5, 1, 5); if (x < w - 30) g.fillText(fmtTC(c.start + s, fps).slice(3), x + 2, 1); }
       const px = ((this.getTime() - c.start) / c.dur) * w;
       if (px >= 0 && px <= w) { g.fillStyle = "#4f97f2"; g.fillRect(Math.round(px) - 1, 0, 3, hh); }

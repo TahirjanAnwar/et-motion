@@ -4,6 +4,7 @@
 // Routing: a clip's sound → its clip effects → its track's bus (Sound page processing, fader, pan,
 // the track's meter) → the master (its processing) → the master volume → the speakers and meters.
 // Sound that is already mixed (the exact preview file, the Source monitor) goes straight to the end.
+import { cf } from "./ui.js";
 import { afxNodes, afxSig } from "./audiofx.js";
 import { stripNodes, stripSig, stripOf, panGains } from "./strip.js";
 import { trackGain } from "./edit.js";
@@ -232,7 +233,7 @@ export class MeterPanel {
     const bx = 12, bw = Math.max(8, Math.min(26, (W - 52) / 2)), gap = 4;
     const sx = bx + bw * 2 + gap + 8;
     const step = h > 300 ? 3 : h > 150 ? 6 : 12;
-    g.font = "10px Inter, 'Segoe UI', sans-serif"; g.textAlign = "left"; g.textBaseline = "middle";
+    g.font = cf("10px Inter, 'Segoe UI', sans-serif"); g.textAlign = "left"; g.textBaseline = "middle";
     for (let db = 0; db >= -57; db -= step) {
       g.fillStyle = "#5a5a5a"; g.fillRect(sx - 5, Math.round(y(db)), 3, 1);
       g.fillStyle = "#a8a8a8"; g.fillText(String(db), sx, y(db));
@@ -250,16 +251,16 @@ export class MeterPanel {
     }
     // the channel labels (FilmCraft has solo buttons there) and the unit
     let yy = top + h + 12;
-    g.textAlign = "center"; g.fillStyle = "#c8c8c8"; g.font = "10px Inter, 'Segoe UI', sans-serif";
+    g.textAlign = "center"; g.fillStyle = "#c8c8c8"; g.font = cf("10px Inter, 'Segoe UI', sans-serif");
     g.fillText("L", bx + bw / 2, yy); g.fillText("R", bx + bw + gap + bw / 2, yy);
     g.textAlign = "left"; g.fillStyle = "#a8a8a8"; g.fillText("dB", sx, yy);
     const f = (v) => (v === null || v === undefined || v < -69 ? "–" : v.toFixed(1));
     yy += 18;
-    g.font = "11px Inter, 'Segoe UI', sans-serif";
+    g.font = cf("11px Inter, 'Segoe UI', sans-serif");
     for (const [k, v, col] of rows) {
       g.textAlign = "left"; g.fillStyle = "#a8a8a8"; g.fillText(k, 8, yy);
-      g.textAlign = "right"; g.fillStyle = col; g.font = "11px 'JetBrains Mono', Consolas, monospace"; g.fillText(f(v), W - 8, yy);
-      g.font = "11px Inter, 'Segoe UI', sans-serif";
+      g.textAlign = "right"; g.fillStyle = col; g.font = cf("11px 'JetBrains Mono', Consolas, monospace"); g.fillText(f(v), W - 8, yy);
+      g.font = cf("11px Inter, 'Segoe UI', sans-serif");
       yy += 15;
     }
   }

@@ -1,6 +1,7 @@
 // Source monitor (mark In/Out on a file, then insert or overwrite it into the sequence), the Program
 // monitor's scrub bar, Lumetri Scopes (waveform, RGB parade, vectorscope, histogram) and the Audio
 // Track Mixer.
+import { cf } from "./ui.js";
 import { h } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
@@ -168,7 +169,7 @@ export class Scopes {
   }
   grid(g, W, H, lines) {
     g.fillStyle = "#0b0b0b"; g.fillRect(0, 0, W, H);
-    g.strokeStyle = "#262626"; g.lineWidth = 1; g.font = "9px 'Segoe UI', sans-serif"; g.fillStyle = "#555";
+    g.strokeStyle = "#262626"; g.lineWidth = 1; g.font = cf("9px 'Segoe UI', sans-serif"); g.fillStyle = "#555";
     for (const v of lines) { const y = H - (v / 100) * H; g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke(); g.fillText(String(v), 2, Math.max(9, y - 2)); }
   }
   waveform(d, parade) {
@@ -189,7 +190,7 @@ export class Scopes {
     g.strokeStyle = "#2a2a2a"; g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
     // targets for the 75% colour bars, and the skin tone line
     const uv = (r, gg, b) => [-0.1146 * r - 0.3854 * gg + 0.5 * b, 0.5 * r - 0.4542 * gg - 0.0458 * b];
-    g.font = "9px 'Segoe UI', sans-serif"; g.fillStyle = "#666";
+    g.font = cf("9px 'Segoe UI', sans-serif"); g.fillStyle = "#666";
     for (const [n, col] of [["R", [0.75, 0, 0]], ["Mg", [0.75, 0, 0.75]], ["B", [0, 0, 0.75]], ["Cy", [0, 0.75, 0.75]], ["G", [0, 0.75, 0]], ["Yl", [0.75, 0.75, 0]]]) {
       const [u, v] = uv(...col); const x = cx + u * 2 * R, y = cy - v * 2 * R; g.strokeStyle = "#555"; g.strokeRect(x - 4, y - 4, 8, 8); g.fillText(n, x + 6, y + 3);
     }

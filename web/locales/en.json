@@ -1358,5 +1358,13 @@
  "idea_sunset": "Golden hour",
  "ideaTxt_sunset": "Plan 20 minutes of portraits just before sunset: warm light needs only a light grade.",
  "idea_bigEnd": "A strong ending",
- "ideaTxt_bigEnd": "End on the best moment of the day, then the names and the date on black."
+ "ideaTxt_bigEnd": "End on the best moment of the day, then the names and the date on black.",
+ "uiTextSize": "Text size",
+ "uiFont": "Interface font",
+ "uiFontDefault": "Inter (default)",
+ "uiFontSystem": "System font",
+ "uiFontUg": "Uyghur letters",
+ "ugFont_msuighur": "Microsoft Uighur",
+ "ugFont_ukij": "UKIJ Tuz (built in)",
+ "ugFont_same": "Same as the interface font"
 }
