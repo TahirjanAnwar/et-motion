@@ -17,6 +17,7 @@ import { BarsOverlay } from "./barsui.js";
 import { SoundPage } from "./soundpage.js";
 import { VfxPage } from "./vfxpage.js";
 import { ExportPage } from "./exportpage.js";
+import { ImportPage } from "./importpage.js";
 import { initTopBar } from "./topbar.js";
 import { EffectControls } from "./effectcontrols.js";
 import { Lumetri } from "./lumetri.js";
@@ -51,7 +52,7 @@ let nesting = null;            // nested sequences (nestui.js)
 let pageKeys = null;           // keys of the Color / Sound / VFX pages (set when they are made)
 let cmds;                      // Cut / Copy / Paste / Duplicate / Delete for the panel in use
 let colorPage;
-let info, layout, viewer, timeline, ec, tracker, lumetri, effects, bin, infoPanel, markers, historyPanel, source, scopes, mixer, jobsBar, progScrub, props, graphics, captions, sound;
+let importPage, info, layout, viewer, timeline, ec, tracker, lumetri, effects, bin, infoPanel, markers, historyPanel, source, scopes, mixer, jobsBar, progScrub, props, graphics, captions, sound;
 const EPS = 1e-6;
 
 // Home (home.js): new / open project, the Inspiration board and the plans.
@@ -563,7 +564,7 @@ const RUN = {
   pageSound: () => layout.setPage("sound"),
   pageExport: () => layout.setPage("export"),
   ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => ["ws" + n, () => { const ws = Object.keys(WORKSPACES)[n - 1]; if (ws) appApi.setWorkspace(ws); }])),
-  import: () => bin.importDialog(),
+  import: () => importPage.open(),
   save: () => store.save().then(() => toast(t("saved"), "ok", 1200)),
   saveAs: () => saveAs(),
   quickExport: () => exportDialog(store, jobsBar, info),
@@ -688,11 +689,12 @@ async function loadPlugins() {
 // ---------- start ----------
 // What the top bar's menus and buttons call.
 const appApi = {
+  get importPage() { return importPage; },
   get layout() { return layout; }, store, get viewer() { return viewer; }, get timeline() { return timeline; }, get jobs() { return jobsBar; }, get info() { return info; },
   pluginItems: [],                 // the plugins' items in the Edit menu
   projects: () => openHome(homeOpts()),
   home: (to) => openHome(homeOpts(), to),
-  importMedia: () => bin.importDialog(),
+  importMedia: () => importPage.open(),
   importCaptions: () => captions.importFile(),
   exportCaptions: () => captions.exportFile(),
   save: () => store.save().then(() => toast(t("saved"), "ok", 1200)),
@@ -850,6 +852,10 @@ async function main() {
   new SoundPage({ store, viewer, layout, cmds });
   const vfxPage = new VfxPage({ store, viewer, layout, cmds, colorPage });
   new ExportPage({ store, layout, jobsBar, cmds, info });
+  // the Import page (top bar → Import, Ctrl+I, File → Import): after importing, the Edit page with
+  // the Project panel
+  importPage = new ImportPage({ store, layout, jobs: jobsBar, onDone: () => { if (layout.page !== "edit") layout.setPage("edit"); layout.show("project"); } });
+  layout.onPage(() => { if (importPage.isOpen()) importPage.close(); });
   pageKeys = (e) => colorPage.keys(e) || vfxPage.keys(e);
   layout.onTab(panelShown);
   layout.apply(layout.ws, false);

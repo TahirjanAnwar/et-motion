@@ -212,6 +212,14 @@ fonts, blue values):
   picture effects (blur, glow and more). The Inspector changes the chosen node; text, pictures and
   masks can be dragged on the monitor. Nodes can be turned off, renamed, moved, cut, copied,
   pasted and deleted. The VFX work comes before the colour; preview and export match.
+- **Import page** (top bar → Import, `Ctrl+I`; laid out like the big editors' import screen): at the
+  left your starred folders, recent folders, Home / Desktop / Documents / Downloads / Videos / Music /
+  Pictures, the drives and cloud folders; in the middle the folder with a clickable path bar (☆ stars
+  it), Select all, picture size, tiles or a list, sort, show only video / sound / pictures, search, and
+  tiles with a picture and the length; tick files or whole folders. At the right the Import settings:
+  **Put them in a new bin** (named after the folder), **Copy media** (copy them to a folder first and
+  use the copies), **Add them to the timeline** (at the end: video and pictures on V1, sound on A1).
+  At the bottom the picked files, **Cancel** and **Import**.
 - **Export page** (laid out like the big editors' export screen): at the left the **Source** and the
   **Destinations** (Media File) with its **Settings**: file name, location (click it to choose a
   folder), **Preset** (Custom, H.264 Master, H.265 Master, ProRes 422 HQ, YouTube 1080p, Vimeo

@@ -210,9 +210,11 @@ export function initTopBar(app) {
   $("#btn-phone").onclick = app.phone;
   $("#btn-home").onclick = app.projects;
   $("#btn-project").onclick = app.projects;
-  $("#page-import").onclick = () => { app.setWorkspace("assembly"); layout.show("project"); app.importMedia(); };
-  $("#page-edit").onclick = () => { if (layout.page !== "edit") layout.setPage("edit"); else if (layout.ws === "assembly") app.setWorkspace("editing"); };
-  for (const pg of ["color", "sound", "vfx", "export"]) $("#page-" + pg).onclick = () => layout.setPage(pg);
+  // Import: its own page (like the big editors'); a page button closes it again
+  $("#page-import").onclick = () => app.importMedia();
+  const leaveImport = () => { if (app.importPage?.isOpen()) app.importPage.close(); };
+  $("#page-edit").onclick = () => { leaveImport(); if (layout.page !== "edit") layout.setPage("edit"); else if (layout.ws === "assembly") app.setWorkspace("editing"); };
+  for (const pg of ["color", "sound", "vfx", "export"]) $("#page-" + pg).onclick = () => { leaveImport(); layout.setPage(pg); };
   const showPage = () => { document.querySelectorAll("#pages [data-page]").forEach((b) => b.classList.toggle("on", b.dataset.page === layout.page)); showWs(); };
   layout.onPage(showPage);
   showPage();

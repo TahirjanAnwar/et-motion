@@ -26,6 +26,7 @@ import { makeDepth, depthKey } from "./depth.js";
 import { skyPreset, pictureInfo, SKY_IDS } from "./skies.js";
 import * as util from "./util.js";
 import { checkUpdate, installUpdate, afterUpdate } from "./updater.js";
+import { places, fileThumb, fileLength, copyMedia } from "./importer.js";
 
 // ---------- options ----------
 const argv = process.argv.slice(2);
@@ -199,10 +200,12 @@ route("GET", "/api/fs", (req, q) => {
   for (const e of list) {
     if (e.name.startsWith(".") || e.name.startsWith("$")) continue;
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) entries.push({ name: e.name, path: full, dir: true });
+    let st = null;
+    try { st = fs.statSync(full); } catch { /* gone or no access */ }
+    if (e.isDirectory()) entries.push({ name: e.name, path: full, dir: true, mtime: st?.mtimeMs || 0 });
     else {
       const k = mediaKindOf(full) || (e.name.toLowerCase().endsWith(".cube") ? "lut" : /\.(xml|fcpxml|edl|otio)$/i.test(e.name) ? "timeline" : null);
-      if (k && (want.includes(k))) entries.push({ name: e.name, path: full, dir: false, kind: k });
+      if (k && (want.includes(k))) entries.push({ name: e.name, path: full, dir: false, kind: k, size: st?.size || 0, mtime: st?.mtimeMs || 0 });
     }
   }
   entries.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, undefined, { numeric: true })));
@@ -243,18 +246,41 @@ route("DELETE", "/api/projects/:id/versions/:file", (req, q, { id, file }) => { 
 
 route("POST", "/api/projects/:id/import", async (req, q, { id }) => {
   const b = await readJsonBody(req);
+  const kinds = ["video", "audio", "image", "model"];
+  const list = (dir) => listMediaFiles(dir, kinds);
   const paths = [];
   for (const p of b.paths || []) {
     try {
-      if (fs.statSync(p).isDirectory()) paths.push(...listMediaFiles(p, ["video", "audio", "image", "model"]));
+      if (fs.statSync(p).isDirectory()) paths.push(...list(p));
       else paths.push(p);
     } catch { /* skip */ }
   }
   if (b.folder) settings.update({ folder: b.folder });
   if (!paths.length) throw new HttpError(400, "No usable files");
-  const job = jobs.start("import", `Import ${paths.length}`, (j) => importFiles(id, paths, j).then((ms) => ({ media: ms.map((m) => m.id) })), { project: id });
+  // Import page → Copy media: the files go to that folder first and the copies are imported
+  const copyTo = typeof b.copyTo === "string" && b.copyTo && isLocal(req) ? path.resolve(b.copyTo) : null;
+  const job = jobs.start("import", `Import ${paths.length}`, async (j) => {
+    let files = paths;
+    if (copyTo) files = await copyMedia((b.paths || []).filter((p) => fs.existsSync(p)), copyTo, list, j, { from: 0, upto: 0.5 });
+    const ms = await importFiles(id, files, j, copyTo ? { from: 0.5, to: 1 } : undefined);
+    return { media: ms.map((m) => m.id) };
+  }, { project: id });
   return { job: job.id };
 });
+
+// The Import page: places at the left, starred folders, a small picture and the length of a file.
+route("GET", "/api/places", () => ({ ...places(), favorites: settings.values.importFavorites || [], recent: settings.values.recentFolders }));
+route("POST", "/api/places/favorites", async (req) => {
+  const b = await readJsonBody(req);
+  settings.update({ importFavorites: Array.isArray(b.favorites) ? b.favorites : [] });
+  return { favorites: settings.values.importFavorites || [] };
+});
+route("GET", "/api/fs-thumb", async (req, q, params, res) => {
+  const f = await fileThumb(settings.dataDir, q.get("path") || "").catch(() => null);
+  if (!f) throw new HttpError(404, "No picture");
+  sendFile(req, res, f, { cache: "max-age=86400" });
+});
+route("GET", "/api/fs-length", async (req, q) => ({ duration: await fileLength(q.get("path") || "").catch(() => null) }));
 
 route("GET", "/api/scan/:key", (req, q, { key }) => {
   if (!/^[0-9a-f]{16}$/.test(key)) throw new HttpError(400, "Bad key");

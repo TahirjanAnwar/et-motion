@@ -52,6 +52,8 @@ export class Settings {
         keep: Number.isFinite(+a.keep) ? Math.max(1, Math.min(200, Math.round(+a.keep))) : cur.keep,
       };
     }
+    // the Import page's starred folders
+    if (Array.isArray(patch.importFavorites)) this.values.importFavorites = patch.importFavorites.filter((f) => typeof f === "string" && f).slice(0, 40);
     if (typeof patch.folder === "string" && patch.folder) {
       const list = [patch.folder, ...this.values.recentFolders.filter((f) => f !== patch.folder)];
       this.values.recentFolders = list.slice(0, 8);
