@@ -1441,5 +1441,7 @@
  "saveAs": "Opslaan als",
  "copyOfName": "{name} kopie",
  "savedAs": "Opgeslagen als “{name}”. Je werkt er nu in.",
- "fxOnOff": "Effect aan / uit (klik)"
+ "fxOnOff": "Effect aan / uit (klik)",
+ "updatePageQ": "Dit is ET-MOTION {v}. Nieuwe versies staan op de downloadpagina: download het nieuwste installatieprogramma en start het (je projecten blijven). Pagina openen?",
+ "openDownloadPage": "Downloadpagina openen"
 }

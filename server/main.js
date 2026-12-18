@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawn, execFileSync } from "node:child_process";
-import { APP_DIR, VERSION, findTools, hasNvenc, readJson, mediaKindOf, lanAddresses, run } from "./util.js";
+import { APP_DIR, VERSION, PACKAGED, RELEASES_URL, openUrl, findTools, hasNvenc, readJson, mediaKindOf, lanAddresses, run } from "./util.js";
 import { recentLog, saveBugReport, sendBugReport } from "./bugs.js";   // first: it keeps the error log
 import { Settings, LANGS } from "./settings.js";
 import { Jobs, Events } from "./jobs.js";
@@ -722,9 +722,12 @@ route("POST", "/api/phone", async (req) => {
   return { enabled: settings.values.phone.enabled };
 });
 
-// Updates: the app folder is a git copy; pushing to main ships an update.
+// Updates: the app folder is a git copy; pushing to main ships an update. An installed copy (Windows
+// installer, Mac app) gets a new version from the download page (the repository is private, so the
+// page opens in the user's own browser, where they are signed in).
 route("GET", "/api/update", async (req) => {
   pcOnly(req);
+  if (PACKAGED) return { available: false, page: RELEASES_URL, version: VERSION };
   if (!fs.existsSync(path.join(APP_DIR, ".git"))) return { available: false, reason: "not a git copy" };
   try {
     await run("git", ["fetch", "--quiet"], { cwd: APP_DIR });
@@ -734,8 +737,10 @@ route("GET", "/api/update", async (req) => {
     return { available: head !== up && behind > 0, behind };
   } catch (e) { return { available: false, reason: e.message }; }
 });
+route("POST", "/api/open-releases", (req) => { pcOnly(req); openUrl(RELEASES_URL); return { ok: true }; });
 route("POST", "/api/update", async (req) => {
   pcOnly(req);
+  if (PACKAGED) throw new HttpError(400, "An installed copy is updated with a new installer.");
   const before = fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8");
   await run("git", ["pull", "--ff-only", "--quiet"], { cwd: APP_DIR });
   if (fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8") !== before) {
@@ -837,7 +842,15 @@ server.on("error", (e) => {
 });
 
 function findBrowser() {
-  const env = process.env;
+  const env = process.env, home = os.homedir();
+  if (process.platform === "darwin") {
+    const apps = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"];
+    return apps.flatMap((a) => [`/Applications/${a}.app/Contents/MacOS/${a}`, path.join(home, "Applications", `${a}.app/Contents/MacOS/${a}`)]).find((c) => fs.existsSync(c)) || null;
+  }
+  if (process.platform !== "win32") {
+    for (const d of (env.PATH || "").split(path.delimiter)) for (const n of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"]) if (fs.existsSync(path.join(d, n))) return path.join(d, n);
+    return null;
+  }
   const cands = [
     path.join(env["ProgramFiles"] || "C:\\Program Files", "Google/Chrome/Application/chrome.exe"),
     path.join(env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Google/Chrome/Application/chrome.exe"),
@@ -852,7 +865,8 @@ function findBrowser() {
 function openWindow() {
   const browser = findBrowser();
   const url = `http://127.0.0.1:${PORT}/`;
-  if (!browser) { console.log("Open " + url + " in a browser."); return; }
+  // no Chrome or Edge (a Mac with Safari only): the default browser opens the page
+  if (!browser) { console.log("Open " + url + " in a browser."); openUrl(url); return; }
   const profile = path.join(settings.dataDir, "window");
   spawn(browser, [`--app=${url}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
     "--window-size=1600,960", "--autoplay-policy=no-user-gesture-required"], { detached: true, stdio: "ignore" }).unref();

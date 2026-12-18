@@ -5,3 +5,4 @@ settings.json
 *.log
 test-out/
 tools/ffmpeg-*/
+dist/

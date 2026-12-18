@@ -1,0 +1,153 @@
+# Builds the installers: Windows (Inno Setup, x64) and Mac (dmg for Apple chips and for Intel), each
+# with its own Node.js and FFmpeg 8.0.1. Start it from the Actions tab or:
+#   gh workflow run build.yml -R TahirjanAnwar/et-motion -f release=v0.13.2
+# With a release tag the files go into a DRAFT release (check it, then publish); without, they are
+# only kept as run artifacts for two days.
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag (v1.2.3) for a draft release; empty = artifacts only"
+        required: false
+        default: ""
+      mac_arm64_runner:
+        description: "Runner for the Apple-chip Mac build"
+        required: false
+        default: "macos-26"
+      mac_intel_runner:
+        description: "Runner for the Intel Mac build"
+        required: false
+        default: "macos-26-intel"
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: "26"
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: FFmpeg 8.0.1 (gyan.dev essentials, the same files as on the developer's PC)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip" -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ff
+          $bin = (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          $want = @{ "ffmpeg.exe" = "5af82a0d4fe2b9eae211b967332ea97edfc51c6b328ca35b827e73eac560dc0d"; "ffprobe.exe" = "192a1d6899059765ac8c39764fc3148d4e6049955956dc2029f81f4bd6a8972d" }
+          foreach ($k in $want.Keys) { $h = (Get-FileHash (Join-Path $bin $k) -Algorithm SHA256).Hash.ToLower(); if ($h -ne $want[$k]) { throw "$k has hash $h" } }
+          "FF=$bin" >> $env:GITHUB_ENV
+      - name: App folder
+        run: node tools/build.mjs --ffmpeg "$env:FF"
+      - name: Quick start of the app folder
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "etm-data"
+          $p = Start-Process dist\stage\runtime\node.exe -ArgumentList "server\main.js","--no-window","--port","7899","--data","`"$d`"" -WorkingDirectory dist\stage -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\etm.log" -NoNewWindow
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) { Start-Sleep 1; try { Invoke-RestMethod http://127.0.0.1:7899/api/info | Out-Null; $ok = $true } catch {} }
+          Invoke-RestMethod http://127.0.0.1:7899/api/update | ConvertTo-Json
+          Stop-Process -Id $p.Id -Force
+          Get-Content "$env:RUNNER_TEMP\etm.log"
+          if (-not $ok) { throw "The server did not start" }
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\etm.log" -Pattern "ffmpeg-8.0.1" -Quiet)) { throw "FFmpeg 8.0.1 inside the app was not used" }
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          & $iscc "/DAppVersion=$v" "/DSourceDir=$pwd\dist\stage" "/DOutDir=$pwd\dist" tools\installer\et-motion.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+          Get-ChildItem dist\*.exe
+      - name: Install, start and remove it again
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\ET-MOTION-Setup-*.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "etm-install"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/TASKS=`"`"" -Wait
+          if (-not (Test-Path "$dir\runtime\node.exe")) { throw "Not installed" }
+          $d = Join-Path $env:RUNNER_TEMP "etm-data2"
+          $p = Start-Process "$dir\runtime\node.exe" -ArgumentList "server\main.js","--no-window","--port","7898","--data","`"$d`"" -WorkingDirectory $dir -PassThru -NoNewWindow
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) { Start-Sleep 1; try { Invoke-RestMethod http://127.0.0.1:7898/api/info | Out-Null; $ok = $true } catch {} }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { throw "The installed app did not start" }
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/ET-MOTION-Setup-*.exe
+          retention-days: 2
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ${{ inputs.mac_arm64_runner || 'macos-26' }}
+            ffmpeg: arm64/1766430132_8.0.1
+          - arch: x64
+            runner: ${{ inputs.mac_intel_runner || 'macos-26-intel' }}
+            ffmpeg: amd64/1766437297_8.0.1
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: node -p "process.platform + '-' + process.arch + ' ' + process.version"
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: FFmpeg 8.0.1 (static build from ffmpeg.martin-riedl.de)
+        run: |
+          mkdir -p ffbin
+          for n in ffmpeg ffprobe; do
+            curl -fsSL -o "$n.zip" "https://ffmpeg.martin-riedl.de/download/macos/${{ matrix.ffmpeg }}/$n.zip"
+            want="$(curl -fsSL "https://ffmpeg.martin-riedl.de/download/macos/${{ matrix.ffmpeg }}/$n.zip.sha256" | awk '{print $1}')"
+            got="$(shasum -a 256 "$n.zip" | awk '{print $1}')"
+            [ "$want" = "$got" ] || { echo "$n.zip has hash $got, expected $want"; exit 1; }
+            unzip -o "$n.zip" -d ffbin
+          done
+          chmod 755 ffbin/ffmpeg ffbin/ffprobe
+          file ffbin/ffmpeg
+          ffbin/ffmpeg -hide_banner -version | head -1
+      - name: App folder
+        run: node tools/build.mjs --ffmpeg ffbin
+      - name: App and dmg
+        run: bash tools/build_mac.sh dist/stage "$(node -p "require('./package.json').version")" ${{ matrix.arch }} dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: dist/*.dmg
+          retention-days: 2
+
+  release:
+    needs: [windows, mac]
+    if: inputs.release != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber -R "$REPO"
+          else
+            gh release create "$TAG" out/* --draft --target "$GITHUB_SHA" -R "$REPO" --title "ET-MOTION ${TAG#v}" \
+              --notes "Windows: run ET-MOTION-Setup-…-win-x64.exe (no admin needed). Mac: open the dmg for your Mac (arm64 = Apple chip, x64 = Intel) and drag ET-MOTION to Applications; the first time right-click it -> Open. macOS 13.5 or newer. Google Chrome gives the best window (it plays HEVC); without it the app opens in the default browser. FFmpeg 8.0.1 (GPL) is inside."
+          fi

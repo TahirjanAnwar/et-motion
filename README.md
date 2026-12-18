@@ -8,7 +8,24 @@ on the graphics card (NVENC). New tools come as **plugins**. The first plugin is
 
 Languages: English, ئۇيغۇرچە, Türkçe, العربية, Nederlands.
 
-## Install (once)
+## Install with the installer (Windows and Mac)
+
+Download from the [Releases page](https://github.com/TahirjanAnwar/et-motion/releases):
+
+- **Windows** (10 or 11, 64-bit): `ET-MOTION-Setup-…-win-x64.exe`. Run it; no admin rights needed.
+  It installs for you only, with a Start menu and (if you want) a desktop shortcut.
+- **Mac** (macOS 13.5 or newer): `ET-MOTION-…-mac-arm64.dmg` for Apple chips (M1…M5),
+  `…-mac-x64.dmg` for Intel. Open it and drag ET-MOTION to Applications. The app is not signed by
+  Apple, so the first time right-click it → **Open** (or System Settings → Privacy & Security →
+  **Open Anyway**). Exports use the processor on a Mac (no NVIDIA card).
+
+Both have their own Node.js and **FFmpeg 8.0.1** inside: nothing else to install. Google Chrome
+(or Edge) gives the app its own window and plays HEVC camera files; without it the app opens in
+your default browser. Projects and settings are kept in `%LOCALAPPDATA%\ET-MOTION` (Windows) or
+`~/Library/Application Support/ET-MOTION` (Mac), so they stay when you install a newer version.
+**Help → Check for updates** opens the download page.
+
+## Install from the source (Windows, once)
 
 1. Double-click `setup.cmd`. It installs Node.js and FFmpeg (with winget) if they are missing,
    installs the app's packages and puts an **ET-MOTION** shortcut on the desktop.
@@ -309,6 +326,15 @@ plugins/<id>/
 `ui` (page) gives `addPanel` (a Project panel tab and a top-bar page), `addToolbarButton`, `addInspectorSection` (a section in Effect Controls), `store` (the open project,
 with undo), `viewer`, `timeline`, `api`, `waitJob`, `browse`, `modal`, `toast` and `t` (the plugin's texts).
 A new plugin only needs a new folder; ET-MOTION finds it at start.
+
+## Making the installers
+
+`.github/workflows/build.yml` makes all three on GitHub (Actions → build → Run workflow, or
+`gh workflow run build.yml -R TahirjanAnwar/et-motion -f release=v1.2.3` for a draft release).
+`node tools/build.mjs` makes the app folder (`dist/stage`: the app, its packages, its own Node.js and
+FFmpeg 8.0.1); `tools/installer/et-motion.iss` (Inno Setup) and `tools/build_mac.sh` make the
+Windows installer and the Mac app + dmg from it. An app folder with `packaged.json` keeps its data in
+the user's own folder.
 
 ## For development
 

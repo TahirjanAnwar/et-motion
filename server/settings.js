@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { APP_DIR, readJson, writeJson } from "./util.js";
+import { APP_DIR, PACKAGED, userDataDir, readJson, writeJson } from "./util.js";
 
 export const LANGS = ["en", "ug", "tr", "ar", "nl"];
 
@@ -18,7 +18,8 @@ const DEFAULTS = {
 
 export class Settings {
   constructor(dataDir) {
-    this.dataDir = path.resolve(dataDir || process.env.ET_MOTION_HOME || path.join(APP_DIR, "data"));
+    // a git copy keeps its data next to the app; an installed copy in the user's own folder
+    this.dataDir = path.resolve(dataDir || process.env.ET_MOTION_HOME || (PACKAGED ? userDataDir() : path.join(APP_DIR, "data")));
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.file = path.join(this.dataDir, "settings.json");
     this.values = { ...DEFAULTS, ...readJson(this.file, {}) };

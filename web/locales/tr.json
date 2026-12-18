@@ -1441,5 +1441,7 @@
  "saveAs": "Farklı kaydet",
  "copyOfName": "{name} kopyası",
  "savedAs": "“{name}” olarak kaydedildi. Artık onunla çalışıyorsunuz.",
- "fxOnOff": "Efekt açık / kapalı (tıklayın)"
+ "fxOnOff": "Efekt açık / kapalı (tıklayın)",
+ "updatePageQ": "Bu ET-MOTION {v}. Yeni sürümler indirme sayfasında: en yeni yükleyiciyi indirip çalıştırın (projeleriniz kalır). Sayfa açılsın mı?",
+ "openDownloadPage": "İndirme sayfasını aç"
 }

@@ -8,6 +8,22 @@ import { fileURLToPath } from "node:url";
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const VERSION = JSON.parse(fs.readFileSync(path.join(APP_DIR, "package.json"), "utf8")).version;
+// An installed copy (made by tools/build.mjs: Windows installer, Mac app) has packaged.json in its folder.
+// Its data then lives in the user's own folder, not next to the app.
+export const PACKAGED = fs.existsSync(path.join(APP_DIR, "packaged.json"));
+export function userDataDir() {
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "ET-MOTION");
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Application Support", "ET-MOTION");
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "et-motion");
+}
+export const RELEASES_URL = "https://github.com/TahirjanAnwar/et-motion/releases";
+
+// Opens a web page in the user's own browser.
+export function openUrl(url) {
+  if (!/^https?:\/\//.test(url)) return;
+  if (process.platform === "win32") spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+  else spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+}
 
 let tools = null;
 

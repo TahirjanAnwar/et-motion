@@ -222,6 +222,8 @@ export async function phoneDialog() {
 export async function checkUpdate(button) {
   try {
     const r = await get("/api/update");
+    // an installed copy: new versions are on the download page (opened in the user's own browser)
+    if (r.page) { if (await confirmBox(t("updatePageQ", { v: r.version }), t("openDownloadPage"))) await post("/api/open-releases"); return; }
     if (!r.available) { toast(t("upToDate"), "ok"); return; }
     if (!(await confirmBox(t("updateQ", { n: r.behind }), t("update")))) return;
     await post("/api/update");

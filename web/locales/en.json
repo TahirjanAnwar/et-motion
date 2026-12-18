@@ -1441,5 +1441,7 @@
  "saveAs": "Save as",
  "copyOfName": "{name} copy",
  "savedAs": "Saved as “{name}”. You are now working in it.",
- "fxOnOff": "Effect on / off (click)"
+ "fxOnOff": "Effect on / off (click)",
+ "updatePageQ": "This is ET-MOTION {v}. New versions are on the download page: download the newest installer and run it (your projects stay). Open the page?",
+ "openDownloadPage": "Open the download page"
 }

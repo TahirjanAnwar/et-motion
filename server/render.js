@@ -688,6 +688,7 @@ async function renderSegment(ctx, seg, o, signal) {
     tail.push(still.jpg ? "format=yuvj444p" : "format=rgb24");
   } else tail.push(master && H >= 1440 ? "format=yuv420p10le" : "format=yuv420p");
   graph += `;[${last}]${tail.join(",")}[v]`;
+  if (still) fs.mkdirSync(path.join(projectDir, "cache"), { recursive: true });   // a new project has no cache yet
   const script = (still ? path.join(projectDir, "cache", `still_${Date.now()}`) : out) + ".filter.txt";
   fs.writeFileSync(script, graph);
   const part = still ? still.part : out + ".part.mp4";
