@@ -1440,5 +1440,6 @@
  "defaultTransition": "Varsayılan geçiş",
  "saveAs": "Farklı kaydet",
  "copyOfName": "{name} kopyası",
- "savedAs": "“{name}” olarak kaydedildi. Artık onunla çalışıyorsunuz."
+ "savedAs": "“{name}” olarak kaydedildi. Artık onunla çalışıyorsunuz.",
+ "fxOnOff": "Efekt açık / kapalı (tıklayın)"
 }

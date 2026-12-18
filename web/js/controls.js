@@ -21,15 +21,24 @@ export class Props {
   end() {
     if (this.snap) { this.store.endEdit(this.snap, this.snapLabel); this.snap = null; }
     this.panel.editing = false;
+    this.panel.onEditEnd?.();            // the panel draws again (a new key, new values)
   }
-  live(fn) { this.store.change(fn, { undo: false }); }
+  // while dragging: the change, then the panel's keys and values follow (not the dragged number)
+  live(fn) { this.store.change(fn, { undo: false }); this.panel.onLive?.(); }
 
   // A section with a chevron, an optional on/off switch and a reset button.
-  section(key, title, { on, onToggle, onReset, fx = true, defaultOpen = true } = {}, ...body) {
+  // The "fx" badge switches the effect on and off too (onFx, or the same as its switch).
+  section(key, title, { on, onToggle, onReset, fx = true, defaultOpen = true, fxOn, onFx } = {}, ...body) {
     const open = openState.has(key) ? openState.get(key) : defaultOpen;
-    const head = h("div", { class: "fx-head" + (open ? " open" : "") },
+    const fxFn = onFx || onToggle, isOn = (fxOn ?? on) !== false;
+    let badge = null;
+    if (fx) {
+      badge = h("span", { class: "fx" + (fxFn ? " fx-btn" : "") + (isOn ? "" : " off"), title: fxFn ? t("fxOnOff") : "" }, "fx");
+      if (fxFn) badge.addEventListener("click", (e) => { e.stopPropagation(); this.store.change((p) => fxFn(p, !isOn), { label: title }); });
+    }
+    const head = h("div", { class: "fx-head" + (open ? " open" : "") + (isOn ? "" : " fx-off") },
       h("span", { class: "chev", html: icon("chevron", 12) }),
-      fx ? h("span", { class: "fx" }, "fx") : null,
+      badge,
       h("span", { class: "fx-title" }, title));
     if (onToggle) {
       const cb = h("input", { type: "checkbox", checked: on !== false });

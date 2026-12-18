@@ -1440,5 +1440,6 @@
  "defaultTransition": "Default transition",
  "saveAs": "Save as",
  "copyOfName": "{name} copy",
- "savedAs": "Saved as “{name}”. You are now working in it."
+ "savedAs": "Saved as “{name}”. You are now working in it.",
+ "fxOnOff": "Effect on / off (click)"
 }

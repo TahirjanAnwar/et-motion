@@ -76,13 +76,15 @@ fonts, blue values):
 - **Effect Controls**: Motion (position, scale, rotation, push-in, fill or fit the frame), Opacity
   and **blend mode**, Time Remapping (speed), the clip's **video effects**, its transition in and
   out, Volume, the title or light leak. **＋ Add effect** puts an effect on the clip; each effect
-  has an on/off switch, reset, ▲ ▼ to change the order and ✕ to remove it. With nothing
+  has an on/off switch, reset, ▲ ▼ to change the order and ✕ to remove it. Click the **fx** badge
+  in front of an effect's name to switch it off or on (Motion and Opacity too: their settings stay). With nothing
   selected: the sequence settings. Blue numbers can be dragged or
   clicked to type; double-click resets.
 - **Keyframes**: click the ⏱ stopwatch of Position, Scale, Rotation, Opacity, Volume or any number
   of a video effect (blur amount, hue, crop …) to animate it; turning it off again asks first and
   deletes the keys. Changing the value at another time adds a key there; ◀ ◆ ▶ go to the previous
-  key, add or remove a key, go to the next. The **keyframe timeline** on the right of Effect
+  key, add or remove a key, go to the next. Once a value has a key, changing it anywhere else (type
+  or drag the number) adds a new key at the playhead by itself. The **keyframe timeline** on the right of Effect
   Controls (◆ button at the top shows or hides it; drag its left edge to make it wider) has a lane
   per value and the keys of a whole effect together on its title row. Click a key to select it
   (`Shift` / `Ctrl` + click adds more), or drag a box around keys, also over several lanes; drag
@@ -121,7 +123,8 @@ fonts, blue values):
   to the playhead on the selected clip (or on any unlocked video track). Between two touching clips it is a
   cut transition; at a clip start or end with nothing next to it, the clip fades or wipes in from
   (or out to) the tracks below, or black on V1. Select a transition in the timeline to change its
-  type and length or delete it. `Ctrl+D`, or right-click the cut between two clips → **Apply default
+  type and length or delete it; drag its left or right edge in the timeline to make it shorter or
+  longer. `Ctrl+D`, or right-click the cut between two clips → **Apply default
   transition**, adds the default transition (Cross Dissolve; right-click another one in Effects →
   **Set as default transition** to change it, it gets a blue mark). Right-click a transition to
   remove it.

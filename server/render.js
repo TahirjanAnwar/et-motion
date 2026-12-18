@@ -13,7 +13,7 @@ import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parse
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf, timelineNodes } from "../web/js/edit.js";
 import { colorFx, picFx } from "../web/js/effects.js";
 import { picFxGraph } from "./fxrender.js";
-import { motionKeyed, propExpr, keysOf, valueAt, fxKeyed, fxAt } from "../web/js/keyframes.js";
+import { motionKeyed, propExpr, keysOf, valueAt, fxKeyed, fxAt, liveParts } from "../web/js/keyframes.js";
 import { blendKind, lut2Expr } from "../web/js/blend.js";
 import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
@@ -142,7 +142,16 @@ export function videoSegments(project) {
     for (const x of [...pts, sg.f1]) { segs.push({ ...sg, f0: s0, f1: x }); s0 = x; }
   }
   for (const sg of segs) sg.layers = upper.filter((u) => u.a < sg.f1 && u.b > sg.f0).map((u) => ({ ...u, a: Math.max(u.a, sg.f0), b: Math.min(u.b, sg.f1) }));
-  return splitKeyedFx(segs, fps);
+  return splitKeyedFx(segs.map(liveSeg), fps);
+}
+
+// Motion / Opacity switched off (the fx badge): the clips of a piece as they play.
+function liveSeg(sg) {
+  const L = (c) => (c ? liveParts(c) : c);
+  return {
+    ...sg, clip: L(sg.clip), next: L(sg.next),
+    layers: (sg.layers || []).map((u) => ({ ...u, clip: L(u.clip), win: u.win ? { ...u.win, A: L(u.win.A), B: L(u.win.B) } : u.win })),
+  };
 }
 
 // Effects with keys: one piece of the export has still settings, so a piece is cut where a keyed

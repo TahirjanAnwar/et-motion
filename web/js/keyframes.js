@@ -115,6 +115,22 @@ export function fxAt(clip, tl) {
   if (Object.keys(keys).length) out.keys = keys; else delete out.keys;
   return out;
 }
+// Motion or Opacity switched off with the "fx" badge in Effect Controls (clip.off = {motion, opacity}):
+// the clip as it plays, with those at their defaults (its settings stay, to switch them on again).
+export function liveParts(clip) {
+  const off = clip?.off;
+  if (!off?.motion && !off?.opacity) return clip;
+  const out = { ...clip }, drop = [];
+  if (off.motion) { delete out.motion; out.push = false; delete out.mblur; drop.push("x", "y", "scale", "rot"); }
+  if (off.opacity) { delete out.opacity; delete out.blend; drop.push("opacity"); }
+  if (out.keys) {
+    out.keys = { ...out.keys };
+    for (const p of drop) delete out.keys[p];
+    if (!Object.keys(out.keys).length) delete out.keys;
+  }
+  return out;
+}
+
 // The keys of one effect (props "fx:<id>:..."), e.g. to drop them with the effect.
 export const fxKeyProps = (clip, id) => Object.keys(clip?.keys || {}).filter((p) => p.startsWith("fx:" + id + ":"));
 

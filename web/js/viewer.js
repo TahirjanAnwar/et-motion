@@ -3,7 +3,7 @@
 import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, colorStages } from "./grade.js";
 import { windowPass, lutPass, vignettePass } from "./fxgl.js";
-import { motionAt, opacityAt, volAt, motionKeyed, fxAt } from "./keyframes.js";
+import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
@@ -298,7 +298,8 @@ export class Viewer {
 
   layerFor(l) {
     if (l.empty) return { empty: true };
-    const { clip: c, media: m, slot, track } = l;
+    const { media: m, slot, track } = l;
+    const c = liveParts(l.clip);              // Motion / Opacity may be switched off (fx badge)
     let source = null, sw = 0, sh = 0;
     // an adjustment layer: its picture is what the tracks below make (gl.js reads it from the frame buffer)
     if (c.type === "adjust") { if (track.kind === "video") return { empty: true }; source = "below"; sw = this.gl.canvas.width; sh = this.gl.canvas.height; }

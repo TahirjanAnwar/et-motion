@@ -87,6 +87,9 @@ export class EffectControls {
 
   // The playhead moved: values, ◆ and lanes follow.
   onTime() { for (const r of this.rows) r.update(); }
+  // a number is being dragged (keys appear as it changes) / was let go
+  onLive() { this.onTime(); }
+  onEditEnd() { this.render(); }
 
   // An effect's head selects it (Delete / Backspace then removes it); its arrow, or a double click,
   // opens and closes it.
@@ -775,6 +778,8 @@ export class EffectControls {
     };
     this.ctx = ctx;
     const sum = (sec, props) => this.summary(sec, c, props);
+    // the fx badge of Motion / Opacity: clip.off = {motion, opacity}
+    const setOff = (cl, k, off) => { cl.off = { ...(cl.off || {}) }; if (off) cl.off[k] = true; else delete cl.off[k]; if (!Object.keys(cl.off).length) delete cl.off; };
     const dropKeys = (cl, props) => { if (!cl.keys) return; for (const k of props) delete cl.keys[k]; if (!Object.keys(cl.keys).length) delete cl.keys; };
     const adj = c.type === "adjust";       // an adjustment layer: what it changes is everything below it
     box.append(h("div", { class: "prop-cat" }, adj ? t("adjustLayer") : isVideoKind(track.kind) ? t("video") : track.kind === "overlay" ? t("graphics") : t("audio")),
@@ -782,7 +787,7 @@ export class EffectControls {
 
     if (isVideoKind(track.kind)) {
       box.append(this.laneHead(c));
-      box.append(sum(P.section("motion", t("motion"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.motion; f.clip.push = false; delete f.clip.fit; dropKeys(f.clip, ["x", "y", "scale", "rot"]); } } },
+      box.append(sum(P.section("motion", t("motion"), { fxOn: !c.off?.motion, onFx: upd((cl, v) => setOff(cl, "motion", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.motion; f.clip.push = false; delete f.clip.fit; dropKeys(f.clip, ["x", "y", "scale", "rot"]); } } },
         adj ? h("div", { class: "hint small pad-x" }, t("adjustHint")) : P.select(t("frameFit"), fitOf(c, track), [["fill", t("fitFill")], ["fit", t("fitWhole")]], upd((cl, v) => { cl.fit = v; })),
         P.keyed(t("positionX"), ctx, "x", [-8000, 8000, 1], { def: 0 }),
         P.keyed(t("positionY"), ctx, "y", [-8000, 8000, 1], { def: 0 }),
@@ -794,7 +799,7 @@ export class EffectControls {
         c.mblur?.on ? P.select(t("blurSamples"), String(c.mblur.samples || 8), [["4", "4"], ["8", "8"], ["16", "16"]], upd((cl, v) => { cl.mblur = { ...cl.mblur, samples: Number(v) }; })) : null,
         c.mblur?.on && !motionKeyed(c) ? h("div", { class: "hint small pad-x" }, t("motionBlurHint")) : null), ["x", "y", "scale", "rot"]));
       const blendOpts = BLEND_GROUPS.map((grp) => ({ group: true, items: grp.map((k) => [k, t("bm_" + k)]) }));
-      box.append(sum(P.section("opacity", t("opacity"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
+      box.append(sum(P.section("opacity", t("opacity"), { fxOn: !c.off?.opacity, onFx: upd((cl, v) => setOff(cl, "opacity", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
         P.keyed(t("opacity"), ctx, "opacity", [0, 100, 1], { def: 100, fmt: (v) => v + "%" }),
         track.kind === "layer" ? P.select(t("blendMode"), c.blend || "normal", blendOpts, upd((cl, v) => { if (v === "normal") delete cl.blend; else cl.blend = v; }))
           : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))), ["opacity"]));

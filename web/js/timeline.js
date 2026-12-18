@@ -837,6 +837,14 @@ export class Timeline {
 
   addTrackMenu(x, y, tr = null) { contextMenu(x, y, this.trackItems(tr)); }
 
+  // The left or right edge of the transition under the pointer (6 px), or null.
+  transEdge(h) {
+    const w = h.trans; if (!w) return null;
+    const a = this.x(w.t0), b = this.x(w.t1);
+    if (b - a < 14) return Math.abs(h.x - b) < Math.abs(h.x - a) ? "r" : "l";
+    return Math.abs(h.x - a) <= 6 ? "l" : Math.abs(h.x - b) <= 6 ? "r" : null;
+  }
+
   // A right-click on a cut of a video track (where a clip starts or ends), or on a transition: the cut
   // as {id, side} (side "in": clip.trans, the cut before the clip; "out": clip.transOut, the end of a
   // clip with nothing after it), else null.
@@ -899,7 +907,13 @@ export class Timeline {
     }
     if (tool === "hand" || (touch && !h.clip)) { this.drag = { mode: "pan", x0: h.x, s0: this.scroll, moved: false }; return; }
     if (tool === "type") { this.onTypeAt?.(this.snapT(h.t)); return; }
-    if (h.trans) { this.store.select(h.trans.selId, e.shiftKey); this.onTransition?.(h.trans); return; }
+    if (h.trans) {
+      this.store.select(h.trans.selId, e.shiftKey); this.onTransition?.(h.trans);
+      // an edge of the transition: drag it to change how long it is
+      const edge = this.transEdge(h);
+      if (edge && !h.row.track.lock) this.drag = { mode: "trans-dur", w: h.trans, x0: h.x, snap: this.store.beginEdit(), moved: false };
+      return;
+    }
     if (!h.clip) {
       // a press on empty track space: a click deselects and moves the playhead; a drag draws a box that
       // selects every clip it touches (Shift or Ctrl adds to the selection)
@@ -945,7 +959,7 @@ export class Timeline {
     const h = this.hit(e);
     if (!this.drag) {
       let cur = TOOL_CURSOR[this.tool] || "default";
-      if (this.tool === "select") cur = h?.fade || h?.edge ? "ew-resize" : h?.clip ? "grab" : h?.ruler ? "col-resize" : "default";
+      if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : h?.clip ? "grab" : h?.ruler ? "col-resize" : "default";
       if (["ripple", "roll", "rate"].includes(this.tool) && !h?.edge) cur = "default";
       this.canvas.style.cursor = cur;
       if (this.tool === "razor" && h?.clip) { this.razorX = this.x(this.snapT(h.t)); this.invalidate(); } else if (this.razorX !== undefined) { this.razorX = undefined; this.invalidate(); }
@@ -974,6 +988,20 @@ export class Timeline {
     if (d.mode === "mix") {
       const v = Math.round(Math.max(-20, Math.min(6, d.v0 + (h.x - d.x0) * (e.shiftKey ? 0.5 : 0.1))) * 10) / 10;
       this.store.change((p) => { if (v) p.settings.mix = v; else delete p.settings.mix; }, { undo: false });
+      return;
+    }
+    if (d.mode === "trans-dur") {
+      if (!d.moved && Math.abs(h.x - d.x0) < 3) return;
+      d.moved = true;
+      const fps = this.store.fps, w = d.w, tm = this.time(h.x);
+      // a cut transition stays centred on the cut; one at a free clip start or end grows from there
+      const span = w.side === "in" ? tm - w.clip.start : w.side === "out" ? w.clip.start + w.clip.dur - tm : 2 * Math.abs(tm - w.b.start);
+      let F = Math.round(span * fps);
+      const max = w.side ? Math.round(w.clip.dur * fps) : Math.min(Math.round(w.a.dur * fps) - 1, Math.round(w.b.dur * fps) - 1) * 2;
+      F = Math.max(2, Math.min(max, F));
+      const id = w.side ? w.clip.id : w.b.id, k = w.side === "out" ? "transOut" : "trans";
+      this.store.change((p) => { for (const tr of p.tracks) { const c = tr.clips.find((q) => q.id === id); if (c?.[k]) c[k].dur = F / fps; } }, { undo: false });
+      this.tellHint(`${t("duration")}: ${(F / fps).toFixed(2)} s`);
       return;
     }
     if (d.mode === "fade") {
@@ -1083,6 +1111,7 @@ export class Timeline {
     if (!d) return;
     if (d.mode === "mix") { this.store.endEdit(d.snap, t("mix")); return; }
     if (d.mode === "fade") { this.store.endEdit(d.snap, t(d.key)); return; }
+    if (d.mode === "trans-dur") { if (d.moved) this.store.endEdit(d.snap, t("transition") + " · " + t("duration")); return; }
     if (d.mode === "box") {
       if (this.box) { this.box = null; this.invalidate(); return; }
       if (!d.add) this.store.select([]);
