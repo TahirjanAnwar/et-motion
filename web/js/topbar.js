@@ -1,0 +1,181 @@
+// The top bar like FilmCraft's: Home, the pages, the menus (File, Edit, View, Window, Help), the project
+// title in the middle, then the workspace switcher and the quick actions (language, phone, quick export,
+// progress, search, volume, full screen). Also the Program monitor's drop-downs and its button editor.
+import { t, LANG_NAMES, getLang } from "./i18n.js";
+import { h, contextMenu } from "./dialogs.js";
+import { WORKSPACES } from "./layout.js";
+import { setMasterVolume, masterVolume } from "./meter.js";
+import { icon } from "./icons.js";
+
+const $ = (s) => document.querySelector(s);
+const below = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.bottom + 2]; };
+const mod = navigator.platform?.startsWith("Mac") ? "⌘" : "Ctrl+";
+
+// The panels the Window menu lists, in FilmCraft's order.
+const WINDOW_PANELS = ["color", "scopes", "mixer", "effectControls:ec", "effects", "essentialGraphics:graphics", "essentialSound:sound", "history", "info",
+  "markers", "program", "project", "properties", "source", "textPanel:text", "timeline"];
+
+export function initTopBar(app) {
+  const { layout, store } = app;
+
+  // ---------- workspaces ----------
+  const wsName = $("#ws-name");
+  const showWs = () => { wsName.textContent = t("ws_" + layout.ws).toLocaleUpperCase(getLang()); };
+  app.setWorkspace = (ws) => { layout.apply(ws); showWs(); };
+  $("#ws-switch").onclick = (e) => {
+    e.stopPropagation();
+    const [x, y] = below(e.currentTarget);
+    contextMenu(x, y, [
+      ...Object.keys(WORKSPACES).map((k, i) => ({ label: t("ws_" + k), checked: k === layout.ws, hint: `Alt+Shift+${i + 1}`, onClick: () => app.setWorkspace(k) })),
+      { sep: true },
+      { label: t("resetWorkspace"), onClick: () => layout.resetWorkspace() },
+    ]);
+  };
+  showWs();
+
+  // ---------- menus ----------
+  const MENUS = {
+    file: () => [
+      { label: t("projects") + "…", onClick: app.projects },
+      { label: t("import") + "…", hint: mod + "I", onClick: app.importMedia },
+      { label: t("importCaptions") + "…", onClick: app.importCaptions },
+      { sep: true },
+      { label: t("k_save"), hint: mod + "S", onClick: app.save },
+      { label: t("export") + "…", hint: mod + "E", onClick: app.exportMovie },
+      { label: t("exportFrame"), hint: mod + "Shift+E", onClick: app.exportFrame },
+      { label: t("exportCaptions") + "…", onClick: app.exportCaptions },
+      { sep: true },
+      { label: t("sequenceSettings") + "…", onClick: app.sequenceSettings },
+    ],
+    edit: () => [
+      { label: store.history.length ? `${t("undo")} ${store.history.at(-1).label || ""}` : t("undo"), hint: mod + "Z", disabled: !store.history.length, onClick: () => store.undo() },
+      { label: store.future.length ? `${t("redo")} ${store.future.at(-1).label || ""}` : t("redo"), hint: mod + "Y", disabled: !store.future.length, onClick: () => store.redo() },
+      { sep: true },
+      { label: t("k_addEdit"), hint: mod + "K", onClick: () => app.addEdit(false) },
+      { label: t("delete"), hint: "Del", onClick: () => app.deleteSelected(false) },
+      { label: t("k_ripple"), hint: "Shift+Del", onClick: () => app.deleteSelected(true) },
+      { label: t("selectAll"), hint: mod + "A", onClick: app.selectAll },
+      { label: t("deselectAll"), hint: mod + "Shift+A", onClick: () => store.select([]) },
+      { sep: true },
+      { label: t("addTitle"), onClick: () => app.addTitle("text") },
+      { label: t("addLight"), onClick: () => app.addLight() },
+      { label: t("addCaption"), onClick: () => app.addCaption() },
+      { label: t("addTrack") + "…", onClick: () => { const [x, y] = below($("#menubar [data-menu=edit]")); app.timeline.addTrackMenu(x, y); } },
+      { sep: true },
+      { label: t("shortcuts"), onClick: app.shortcuts },
+    ],
+    view: () => [
+      { label: t("zoomIn"), hint: "+", onClick: () => app.timeline.zoom(1.4) },
+      { label: t("zoomOut"), hint: "−", onClick: () => app.timeline.zoom(1 / 1.4) },
+      { label: t("fit"), hint: "\\", onClick: () => app.timeline.fit() },
+      { sep: true },
+      { label: t("snap"), hint: "S", checked: app.timeline.snapping, onClick: app.toggleSnap },
+      { label: t("exactPreview"), checked: app.viewer.useExact, onClick: () => app.toggleExact(!app.viewer.useExact) },
+      { label: t("safeMargins"), checked: app.viewer.el.classList.contains("safe"), onClick: app.toggleSafe },
+      { sep: true },
+      { label: t("k_maximize"), hint: "`", onClick: () => layout.maximize() },
+      { label: t("fullScreen"), onClick: fullScreen },
+    ],
+    window: () => [
+      { label: t("workspace"), disabled: true },
+      ...Object.keys(WORKSPACES).map((k) => ({ label: "   " + t("ws_" + k), checked: k === layout.ws, onClick: () => app.setWorkspace(k) })),
+      { label: "   " + t("resetWorkspace"), onClick: () => layout.resetWorkspace() },
+      { sep: true },
+      ...WINDOW_PANELS.map((x) => { const [key, id = key] = x.split(":"); return { label: layout.title(id), checked: layout.isShown(id), onClick: () => layout.show(id) }; })
+        .sort((a, b) => a.label.localeCompare(b.label, getLang())),
+      ...layout.extra.map((x) => ({ label: x.title, checked: layout.isShown(x.id), onClick: () => layout.show(x.id) })),
+    ],
+    help: () => [
+      { label: t("shortcuts"), onClick: app.shortcuts },
+      { label: t("usePhone") + "…", onClick: app.phone },
+      { label: t("checkUpdates"), onClick: app.checkUpdate, disabled: !app.info.local },
+      { sep: true },
+      { label: t("about"), onClick: app.about },
+    ],
+  };
+  let openMenu = null;
+  const showMenu = (btn) => {
+    const m = contextMenu(...below(btn), MENUS[btn.dataset.menu]());
+    openMenu = btn; btn.classList.add("open");
+    new MutationObserver((_, ob) => { if (!m.isConnected) { btn.classList.remove("open"); if (openMenu === btn) openMenu = null; ob.disconnect(); } }).observe(document.body, { childList: true });
+  };
+  for (const b of document.querySelectorAll("#menubar [data-menu]")) {
+    // a click right after the pointer opened this menu by moving onto it keeps it open
+    b.onclick = (e) => { e.stopPropagation(); if (openMenu === b) { if (performance.now() - (b._hoverAt || 0) > 400) document.querySelector(".ctx-menu")?.remove(); return; } showMenu(b); };
+    // moving across the bar while a menu is open opens the next one, like a menu bar
+    b.onpointerenter = () => { if (openMenu && openMenu !== b) { showMenu(b); b._hoverAt = performance.now(); } };
+  }
+
+  // ---------- quick actions ----------
+  $("#btn-lang").onclick = (e) => {
+    e.stopPropagation();
+    contextMenu(...below(e.currentTarget), app.info.langs.map((l) => ({ label: LANG_NAMES[l] || l, checked: l === getLang(), onClick: () => app.setLang(l) })));
+  };
+  $("#btn-quick").onclick = app.exportMovie;
+  $("#btn-progress").onclick = (e) => {
+    e.stopPropagation();
+    const jobs = [...app.jobs.items.values()];
+    contextMenu(...below(e.currentTarget), jobs.length ? jobs.map((j) => ({ label: `${j.label}  ${Math.round((j.progress || 0) * 100)}%`, disabled: true })) : [{ label: t("noJobs"), disabled: true }]);
+  };
+  $("#btn-search").onclick = () => { layout.show("effects"); const s = document.querySelector("#effects input[type=search], #effects input"); s?.focus(); s?.select?.(); };
+  $("#btn-volume").onclick = (e) => {
+    e.stopPropagation();
+    const [x, y] = below(e.currentTarget);
+    document.querySelectorAll(".ctx-menu").forEach((m) => m.remove());
+    const val = h("span", { class: "tc blue", dir: "ltr" });
+    const range = h("input", { type: "range", min: 0, max: 100, step: 1, value: Math.round(masterVolume() * 100) });
+    const show = () => { val.textContent = range.value + "%"; $("#btn-volume").innerHTML = icon(Number(range.value) ? "volume" : "mute", 18); };
+    range.oninput = () => { setMasterVolume(Number(range.value) / 100); localStorage.setItem("etm-volume", range.value); show(); };
+    const pop = h("div", { class: "menu ctx-menu pop-volume" }, h("div", { class: "pop-row" }, h("span", {}, t("masterVolume")), val), range);
+    document.body.append(pop);
+    const r = pop.getBoundingClientRect();
+    pop.style.top = y + "px"; pop.style.left = Math.max(4, Math.min(x - r.width / 2, innerWidth - r.width - 4)) + "px"; pop.style.insetInlineEnd = "auto";
+    const close = (ev) => { if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener("pointerdown", close, true); } };
+    setTimeout(() => document.addEventListener("pointerdown", close, true));
+    show();
+  };
+  const saved = localStorage.getItem("etm-volume");
+  if (saved !== null) setMasterVolume(Number(saved) / 100);
+  $("#btn-full").onclick = fullScreen;
+  $("#btn-phone").onclick = app.phone;
+  $("#btn-home").onclick = app.projects;
+  $("#btn-project").onclick = app.projects;
+  $("#btn-export").onclick = app.exportMovie;
+  $("#page-import").onclick = () => { app.setWorkspace("assembly"); layout.show("project"); app.importMedia(); };
+  $("#page-edit").onclick = () => { if (layout.ws === "assembly") app.setWorkspace("editing"); };
+  // keep the progress dot in step with the jobs
+  const dot = $("#progress-dot");
+  new MutationObserver(() => { dot.hidden = !app.jobs.items.size; }).observe($("#jobs"), { childList: true });
+
+  // ---------- Program monitor: zoom, playback resolution, settings, button editor ----------
+  const zoomBtn = $("#prog-zoom"), resBtn = $("#prog-res");
+  const ZOOMS = [[0, t("fit")], [0.25, "25%"], [0.5, "50%"], [0.75, "75%"], [1, "100%"], [1.5, "150%"], [2, "200%"]];
+  const RES = [[1, t("resFull")], [0.5, "1/2"], [0.25, "1/4"]];
+  const label = (btn, text) => { btn.querySelector("span").textContent = text; };
+  zoomBtn.onclick = (e) => { e.stopPropagation(); contextMenu(...below(zoomBtn), ZOOMS.map(([v, l]) => ({ label: l, checked: app.viewer.zoomLevel === v, onClick: () => { app.viewer.setZoom(v); label(zoomBtn, l); } }))); };
+  resBtn.onclick = (e) => { e.stopPropagation(); contextMenu(...below(resBtn), RES.map(([v, l]) => ({ label: l, checked: app.viewer.resScale === v, onClick: () => { app.viewer.setResolution(v); label(resBtn, l); localStorage.setItem("etm-res", v); } }))); };
+  label(zoomBtn, t("fit"));
+  const res = Number(localStorage.getItem("etm-res")) || 1;
+  app.viewer.setResolution(res); label(resBtn, (RES.find(([v]) => v === res) || RES[0])[1]);
+  $("#prog-set").onclick = (e) => {
+    e.stopPropagation();
+    contextMenu(...below(e.currentTarget), [
+      { label: t("exactPreview"), checked: app.viewer.useExact, onClick: () => app.toggleExact(!app.viewer.useExact) },
+      { label: t("safeMargins"), checked: app.viewer.el.classList.contains("safe"), onClick: app.toggleSafe },
+      { label: t("loop"), checked: app.viewer.loopOn, onClick: () => app.toggleLoop() },
+    ]);
+  };
+  // "+": which optional buttons the transport shows (saved)
+  const opts = new Set(JSON.parse(localStorage.getItem("etm-transport") || "[]"));
+  const showOpts = () => { for (const b of document.querySelectorAll("#transport .opt")) b.hidden = !opts.has(b.dataset.opt); };
+  $("#t-more").onclick = (e) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    contextMenu(r.left - 160, r.top - 100, [["prev", "prevCut"], ["next", "nextCut"], ["loop", "loop"]].map(([k, key]) => ({
+      label: t(key), checked: opts.has(k), onClick: () => { opts.has(k) ? opts.delete(k) : opts.add(k); localStorage.setItem("etm-transport", JSON.stringify([...opts])); showOpts(); },
+    })));
+  };
+  showOpts();
+}
+
+function fullScreen() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); }

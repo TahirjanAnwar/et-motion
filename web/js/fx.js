@@ -36,7 +36,9 @@ export const FONT_FACES = [
 
 export async function loadFonts() {
   if (!document.fonts) return;
-  await Promise.all(FONT_FACES.map((f) => document.fonts.load(f).catch(() => null)));
+  // captions: Inter for Latin letters, UKIJ Tuz Qara for Uyghur / Arabic letters
+  const more = [["500 46px Inter", "Aa"], ["600 46px Inter", "Aa"], ["400 46px 'UKIJ Tuz Qara'", "ئۇيغۇر"], ["700 46px 'UKIJ Tuz Qara'", "ئۇيغۇر"]];
+  await Promise.all([...FONT_FACES.map((f) => document.fonts.load(f).catch(() => null)), ...more.map(([f, txt]) => document.fonts.load(f, txt).catch(() => null))]);
 }
 
 function rnd(seed) {
@@ -283,7 +285,51 @@ export function drawOverlays(ctx, W, H, clips, t) {
     const lt = t - c.start;
     if (c.type === "light") drawLight(ctx, W, H, c, Math.min(1, lt / c.dur));
     else if (c.type === "title") drawTitle(ctx, W, H, c, lt);
+    else if (c.type === "caption") drawCaption(ctx, W, H, c);
   }
+}
+
+// Caption look (the project's captionStyle): size in px at 1080p, text colour, box opacity, the
+// height of the text's bottom line (% of the picture) and the font.
+export const CAPTION_STYLE = { size: 46, color: "#ffffff", box: 60, y: 90, font: "sans" };
+const CAPTION_FONTS = {
+  sans: "500 {s}px Inter, 'UKIJ Tuz Qara', 'Segoe UI', sans-serif", bold: "700 {s}px Inter, 'UKIJ Tuz Qara', 'Segoe UI', sans-serif",
+  serif: "italic 400 {s}px 'Cormorant Garamond', 'UKIJ Tuz Qara', serif", uyghur: "700 {s}px 'UKIJ Tuz Qara', 'Microsoft Uighur', sans-serif",
+};
+// Breaks a caption into lines that fit maxW (its own line breaks kept).
+function captionLines(ctx, text, maxW) {
+  const out = [];
+  for (const para of String(text || "").split(/\r?\n/)) {
+    let line = "";
+    for (const w of para.split(/\s+/).filter(Boolean)) {
+      const tryLine = line ? line + " " + w : w;
+      if (ctx.measureText(tryLine).width > maxW && line) { out.push(line); line = w; } else line = tryLine;
+    }
+    if (line) out.push(line);
+  }
+  return out;
+}
+export function drawCaption(ctx, W, H, c) {
+  const st = { ...CAPTION_STYLE, ...(c.cs || {}) };
+  const s = H / 1080, size = st.size * s;
+  ctx.save();
+  ctx.font = (CAPTION_FONTS[st.font] || CAPTION_FONTS.sans).replace("{s}", size.toFixed(1));
+  const rtl = /[\u0590-\u08ff\ufb1d-\ufefc]/.test(c.text || "");
+  ctx.direction = rtl ? "rtl" : "ltr";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const lines = captionLines(ctx, c.text, W * 0.8);
+  const lh = size * 1.32, padX = size * 0.45, padY = size * 0.16;
+  const bottom = (st.y / 100) * H;
+  lines.forEach((ln, i) => {
+    const y = bottom - (lines.length - 1 - i) * lh - lh / 2;
+    const w = ctx.measureText(ln).width;
+    if (st.box > 0) { ctx.fillStyle = `rgba(0,0,0,${st.box / 100})`; ctx.fillRect(W / 2 - w / 2 - padX, y - lh / 2 + padY / 2, w + padX * 2, lh - padY / 2); }
+    ctx.fillStyle = st.color;
+    if (st.box < 30) { ctx.shadowColor = "rgba(0,0,0,.8)"; ctx.shadowBlur = 6 * s; ctx.shadowOffsetY = 1.5 * s; }
+    ctx.fillText(ln, W / 2, y + size * 0.04);
+    ctx.shadowColor = "transparent";
+  });
+  ctx.restore();
 }
 
 export function drawBars(ctx, W, H, bars) {
@@ -300,6 +346,9 @@ export function lightDuration(preset, fps = 25) { return (LIGHTS[preset]?.frames
 export function overlayClips(project) {
   const out = [];
   for (const tr of project.tracks.filter((t) => t.kind === "overlay" && !t.hide).reverse()) out.push(...tr.clips);
+  // captions on top, with the project's caption style (burned in while the track is shown)
+  const cs = project.captionStyle || null;
+  for (const tr of project.tracks.filter((t) => t.kind === "caption" && !t.hide)) for (const c of tr.clips) out.push(cs ? { ...c, cs } : c);
   return out;
 }
 

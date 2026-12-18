@@ -17,6 +17,7 @@ import { motionKeyed, propExpr, keysOf, valueAt } from "../web/js/keyframes.js";
 import { blendKind, lut2Expr } from "../web/js/blend.js";
 import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
+import { afxFfmpeg } from "../web/js/audiofx.js";
 import { overlayClips } from "../web/js/fx.js";
 
 export { soundRanges, duckGain };
@@ -486,7 +487,9 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       if (c.fadeIn) f.push(`afade=t=in:st=0:d=${c.fadeIn}`);
       if (c.fadeOut) f.push(`afade=t=out:st=${Math.max(0, c.dur - c.fadeOut).toFixed(3)}:d=${c.fadeOut}`);
       f.push(`adelay=${Math.round(c.start * 1000)}:all=1`);
-      const dx = duckExpr(ranges, duckDb, ramp);
+      const fx = afxFfmpeg(c);
+      if (fx) f.splice(5, 0, fx);
+      const dx = c.duck === false ? "" : duckExpr(ranges, duckDb, ramp);
       if (dx) f.push(dx);
       chains.push(`[${i}:a]${f.join(",")}`);
     }
@@ -501,7 +504,8 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       const lvl = sc ? levelAt(sc, c.in + c.dur / 2, c.dur / 2 + 0.5) : -20;
       const match = clamp(-20 - lvl, -12, 6);
       const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
-      chains.push(`[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${clipGain(c, match + vg)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
+      const fx = afxFfmpeg(c);
+      chains.push(`[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${fx ? fx + "," : ""}${clipGain(c, match + vg)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
     }
   }
   // extra sounds (voiceover, effects)
@@ -512,6 +516,8 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       if (!m || c.mute || !fs.existsSync(m.path) || tg === null) continue;
       const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
       const f = [`atrim=duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, tg), fadeEdges(c, c.start, c.start + c.dur), `adelay=${Math.round(c.start * 1000)}:all=1`];
+      const fx = afxFfmpeg(c);
+      if (fx) f.splice(4, 0, fx);
       chains.push(`[${i}:a]${f.join(",")}`);
     }
   }
@@ -546,7 +552,9 @@ async function mixSound(ctx, project, projectDir, T, signal) {
     const m = /I:\s*(-?[\d.]+) LUFS/.exec(stderr.split("Summary:").pop() || "");
     lufs = m ? Number(m[1]) : null;
   }
-  const gain = lufs !== null && lufs > -70 ? clamp(-14 - lufs, -20, 20) : 0;
+  // the timeline's Mix fader moves the target: -14 LUFS + Mix (dB)
+  const target = -14 + clamp(Number(project.settings.mix) || 0, -20, 6);
+  const gain = lufs !== null && lufs > -70 ? clamp(target - lufs, -20, 20) : 0;
   return { mix, gain, lufs };
 }
 

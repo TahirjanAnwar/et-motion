@@ -5,7 +5,7 @@ import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS } from 
 import { motionAt, opacityAt, volAt } from "./keyframes.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { duckGainJs, soundRanges } from "./sound.js";
-import { attach, resume } from "./meter.js";
+import { attach, resume, setClipFx } from "./meter.js";
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf } from "./edit.js";
 import { colorFx, picFx } from "./effects.js";
 
@@ -55,6 +55,8 @@ export class Viewer {
   tell() { for (const fn of this.listeners) fn(this.t, this.playing); }
 
   setZoom(z) { this.zoomLevel = z; this.el.classList.toggle("zoomed", !!z); this.resize(); }
+  // Playback resolution: 1 (full), 0.5 or 0.25 of the monitor's size.
+  setResolution(s) { this.resScale = s; this.resize(); }
 
   resize() {
     const p = this.store.project;
@@ -65,7 +67,7 @@ export class Viewer {
     else { w = r.width; h = w / aspect; if (h > r.height) { h = r.height; w = h * aspect; } }
     this.wrap.style.width = Math.floor(w) + "px"; this.wrap.style.height = Math.floor(h) + "px";
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const pw = Math.max(16, Math.min(1920, Math.round(w * dpr))), ph = Math.round(pw / aspect);
+    const pw = Math.max(16, Math.min(1920, Math.round(w * dpr * (this.resScale || 1)))), ph = Math.round(pw / aspect);
     this.gl.resize(pw, ph);
     this.ovCanvas.width = Math.min(1280, pw); this.ovCanvas.height = Math.round(this.ovCanvas.width / aspect);
     this.requestDraw();
@@ -83,6 +85,8 @@ export class Viewer {
   }
 
   toggle() { this.playing ? this.pause() : this.play(); }
+  // Loop playback: the In/Out range, else the whole sequence.
+  loopSpan() { const io = this.store.project?.io; return io && io.out > io.in ? [io.in, io.out] : [0, this.duration]; }
 
   // rate: 1 normal; J/K/L shuttle uses 2, 4 or -1, -2 ... (sound only at 1)
   play(rate = 1) {
@@ -124,9 +128,13 @@ export class Viewer {
     const rate = this.rate || 1;
     if (this.useExact && rate === 1) {
       this.t = this.exact.currentTime;
-      if (this.exact.ended || this.t >= this.duration) { this.playing = false; this.looping = false; this.tell(); return; }
+      const span = this.loopOn ? this.loopSpan() : null;
+      if (span && (this.t >= span[1] || this.exact.ended)) { this.exact.currentTime = this.t = span[0]; this.exact.play().catch(() => {}); }
+      else if (this.exact.ended || this.t >= this.duration) { this.playing = false; this.looping = false; this.tell(); return; }
     } else {
       this.t = this.startT + ((performance.now() - this.startWall) / 1000) * rate;
+      const span = this.loopOn && rate > 0 ? this.loopSpan() : null;
+      if (span && this.t >= span[1]) { this.t = span[0]; this.startT = this.t; this.startWall = performance.now(); this.syncSound(true); }
       if (this.t >= this.duration) { this.t = this.duration; this.pause(); this.looping = false; return; }
       if (this.t <= 0) { this.t = 0; this.pause(); this.looping = false; return; }
     }
@@ -219,6 +227,7 @@ export class Viewer {
     const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && (c.speed || 1) === 1 && m.audio;
     const g = sound ? dbToGain(volAt(c, this.t)) * trackGain(p, track) : 0;
     v.muted = !sound || g <= 0;
+    if (sound) setClipFx(v, c);
     if (sound) v.volume = Math.max(0, Math.min(1, g));
     if (this.playing && speed > 0 && speed <= 16) {
       if (v.playbackRate !== speed) v.playbackRate = speed;
@@ -315,7 +324,8 @@ export class Viewer {
         const lt = this.t - c.start;
         if (c.fadeIn && lt < c.fadeIn) g *= lt / c.fadeIn;
         if (c.fadeOut && c.dur - lt < c.fadeOut) g *= Math.max(0, (c.dur - lt) / c.fadeOut);
-        if (tr.kind === "music") g *= duckGainJs(ranges, this.t, p.settings.duckDb ?? -10, p.settings.ramp ?? 0.8);
+        if (tr.kind === "music" && c.duck !== false) g *= duckGainJs(ranges, this.t, p.settings.duckDb ?? -10, p.settings.ramp ?? 0.8);
+        setClipFx(a.el, c);
         a.el.volume = Math.max(0, Math.min(1, g));
         if (this.playing) {
           if (force || Math.abs(a.el.currentTime - exp) > 0.2) { try { a.el.currentTime = exp; } catch { /* loading */ } }

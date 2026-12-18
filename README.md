@@ -18,15 +18,39 @@ Your projects are saved in the `data` folder next to the app (not in the reposit
 
 ## The window
 
-It looks and works like a pro editor:
+It looks and works like a pro editor (dark panels with black gaps, Inter and JetBrains Mono
+fonts, blue values):
 
-- **Top bar**: Import / Edit / Export pages, plugin pages (💍 Wedding Teaser), the project name,
-  the **workspace** (Editing, Assembly, Color, Effects, Audio; `Alt+Shift+1…5`), undo / redo,
-  📱 use from my phone, language, full screen and the ⋮ menu.
-- **Program monitor**: timecode (click it to type one), zoom, scrub bar with In/Out and markers,
-  play controls, Exact preview and **Export frame** (PNG into the project's `exports` folder).
+- **Top bar**: home, Import / Edit / Export pages, the **File, Edit, View, Window, Help** menus,
+  plugin pages (Wedding Teaser), the project name in the middle ("- Edited" until it is saved),
+  then the **workspace** switcher, language, 📱 use from my phone, quick export, progress (the jobs
+  that run), search (opens Effects), listening volume and full screen.
+- **Workspaces**: Editing, Assembly, Color, Effects, Audio, Captions and Graphics
+  (`Alt+Shift+1…6`). Each is a set of panels in groups with tabs. Drag the black gaps to resize
+  (double-click one to reset), click a tab to show its panel, use the panel's ≡ menu or `` ` `` to
+  maximize it, and Window → any panel to bring it up. Reset the workspace from the switcher.
+- **Program monitor**: timecode (click it to type one), zoom (Fit, 25–200 %), playback resolution
+  (Full, 1/2, 1/4), the wrench menu (Exact preview, safe margins, loop), a ruler with In/Out and
+  markers, and the buttons: marker, In, Out, go to In, frame back, play, frame forward, go to Out,
+  lift, extract, **Export frame** (PNG into the project's `exports` folder). The **+** at the right
+  adds or hides more buttons (previous / next cut, loop).
 - **Source** monitor: double-click a file in the Project panel, mark In/Out (`I`, `O`),
   then **Insert** (`,`) or **Overwrite** (`.`) at the playhead.
+- **Properties**: the selected clip's position, scale, rotation and opacity (◆ adds keys), crop,
+  the title's text and style, volume and speed — the short version of Effect Controls.
+- **Essential Graphics**: title templates (basic title, lower third, script names, classic serif,
+  monogram, end title) drawn live; click one to add it at the playhead or drag it onto the
+  timeline. Its Edit tab changes the selected title.
+- **Text (captions)**: a caption track (C1) above the video. Add a caption at the playhead, type the
+  words, click a timecode to jump there, search, delete. Import **SRT / VTT** files and export SRT
+  or VTT. The Style tab sets font, size, colour, background box and height, and whether the
+  captions are burned into the video. Uyghur and Arabic captions run right to left. Captions look
+  the same in the preview and the export.
+- **Essential Sound**: tell the app what a clip is (dialogue, music, sound effect, ambience).
+  Auto-match sets its loudness. Dialogue: noise reduction (export), clarity, even out the level,
+  reverb. Music: lower it under the camera sound (ducking), bass and treble. Sound effects and
+  ambience: reverb and left / right. You hear the effects while you edit, and the export uses the
+  same settings.
 - **Effect Controls**: Motion (position, scale, rotation, push-in, fill or fit the frame), Opacity
   and **blend mode**, Time Remapping (speed), the clip's **video effects**, its transition in and
   out, Volume, the title or light leak. **＋ Add effect** puts an effect on the clip; each effect
@@ -41,8 +65,8 @@ It looks and works like a pro editor:
   Click the name of an animated value to open its **value graph**: drag a key to change its time
   and value; choose **Bezier** (right-click) and drag the handles to shape the curve
   (`Alt` moves one side only).
-- **Video tracks**: V1 plus as many tracks above it as you like (the **+** button in the timeline
-  bar, or right-click a track → Add video track / Add audio track / Delete track). Clips on V2 and
+- **Video tracks**: V1 plus as many tracks above it as you like (Edit → Add track, or right-click
+  a track → Add video track / Add audio track / Delete track). Clips on V2 and
   up are drawn over the tracks below, with their opacity and one of 27 **blend modes** (Normal,
   Dissolve, Darken, Multiply, Color Burn, Linear Burn, Darker Color, Lighten, Screen, Color Dodge,
   Linear Dodge, Lighter Color, Overlay, Soft Light, Hard Light, Vivid Light, Linear Light,
@@ -67,18 +91,25 @@ It looks and works like a pro editor:
   (or out to) the tracks below, or black on V1. Select a transition in the timeline to change its
   type and length or delete it. `Ctrl+D` adds a Cross Dissolve.
 - **Color Scopes**: waveform, RGB parade, vectorscope and histogram, live.
-- **Audio Track Mixer**: volume, mute and solo per track; loudness meter (LUFS) next to the timeline.
-- **Project / Info / Markers / History** panels: bins by folder, list or icon view, search,
+- **Audio Track Mixer**: volume, mute and solo per track. **Audio Meters** next to the timeline:
+  L / R levels (0 to −57 dB) and loudness M, S, I (LUFS) and TP. The timeline's **Mix** value moves
+  the whole mix up or down (also the export's loudness).
+- **Timeline**: the big timecode, then snapping, the captions track, add marker and the wrench
+  (display settings: thumbnails head / head and tail / continuous, waveforms, clip names, expand
+  or minimize all tracks). Scrollbar handles zoom; the wheel over the track names scrolls.
+- **Project / Info / Markers / History** panels: bins by folder, list or icon view with a size
+  slider, search, import, new item (title, light leak, caption), remove a file that is not used,
   drag files onto the timeline; markers with colours and CSV export; click a history step to go back.
 - **Tools**: Selection `V`, Ripple `B`, Roll `N`, Rate stretch `R`, Razor `C`, Slip `Y`, Slide `U`,
-  Hand `H`, Type `T`. Track headers: lock, eye, mute (M), solo (S).
+  Hand `H`, Type `T`. Tools that share a button (small triangle) open their list with a right-click
+  or a long press. Track headers: lock, eye, mute (M), solo (S).
 - **Keys**: `Space`, `J K L`, `← →`, `↑ ↓` (cuts), `I O X`, `M`, `;` lift, `'` extract,
   `Ctrl+K` add edit, `Q W` ripple trim, `Delete` / `Shift+Delete`, `S` snapping, `+ − \`,
-  `` ` `` maximize the panel, `F` match frame. All in ⋮ → Keyboard shortcuts.
+  `` ` `` maximize the panel, `F` match frame. All in Help → Keyboard shortcuts.
 - **Export**: 4K (HEVC 10-bit), 1080p or 720p MP4, loudness set to −14 LUFS for YouTube.
 - **📱 Use from my phone**: shows a QR code. Scan it with the phone on the same Wi-Fi to watch
   and edit from the phone. The heavy work stays on the PC.
-- **⋮ → Check for updates**: pulls the newest version from GitHub and restarts.
+- **Help → Check for updates**: pulls the newest version from GitHub and restarts.
 
 ## Wedding Teaser plugin
 

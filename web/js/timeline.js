@@ -8,14 +8,18 @@ import { keyTimes } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 
-const ROW_H = { overlay: 30, layer: 50, video: 62, audio: 40, music: 46 };
-const ORDER = ["overlay", "layer", "video", "audio", "music"];
-const HEAD = 150, RULER = 28, EDGE = 7;
+// Sizes and colours as FilmCraft's timeline: header column, ruler band (the timecode and the toolbar
+// are page elements over its left corner), the Mix row and the zoom scroll bar at the bottom.
+const ROW_H = { caption: 30, overlay: 34, layer: 58, video: 60, audio: 56, music: 56 };
+const ORDER = ["caption", "overlay", "layer", "video", "audio", "music"];
+const HEAD = 204, RULER = 64, EDGE = 7, MIX = 30, SB = 18, DIV = 4;
 const COL = {
-  bg: "#1d1d1d", row: "#1f1f1f", rowAlt: "#1d1d1d", head: "#232323", headLine: "#161616", text: "#d4d4d4", dim: "#8a8a8a",
-  video: "#2e5d82", layer: "#2e5d82", audio: "#2c5f88", music: "#4d6e2e", title: "#8d1f45", light: "#9a5b17", sel: "#ffffff",
-  accent: "#2f7fe8", playhead: "#4f97f2", beat: "rgba(255,255,255,.05)", bar: "rgba(255,255,255,.1)", patch: "#2f6fc4",
+  bg: "#1d1d1d", row: "#1d1d1d", head: "#1d1d1d", line: "#343434", text: "#e6e6e6", name: "#cacaca", dim: "#8a8a8a",
+  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", caption: "#5b3f99", sel: "#ffffff",
+  wave: "#79c0f9", accent: "#2f6bdf", playhead: "#5895ec", beat: "rgba(255,255,255,.05)", bar: "rgba(255,255,255,.1)", patch: "#265bc1", ruler: "#d3d3d3",
 };
+const FONT = "Inter, 'Segoe UI', system-ui, sans-serif";
+const DISP_KEY = "etm-tl-display";
 
 const pad2 = (n) => String(n).padStart(2, "0");
 // Timecode HH:MM:SS:FF (or short M:SS when frames=false, for old callers).
@@ -44,6 +48,7 @@ export class Timeline {
     this.images = new Map();
     this.drag = null; this.preview = null;
     this.tool = "select"; this.snapping = true;
+    this.disp = { thumbs: "continuous", wave: true, vnames: true, anames: true, tall: false, ...JSON.parse(localStorage.getItem(DISP_KEY) || "{}") };
     this.listeners = new Set();
     new ResizeObserver(() => this.resize()).observe(el);
     this.canvas.addEventListener("pointerdown", (e) => this.down(e));
@@ -53,7 +58,7 @@ export class Timeline {
     this.canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); this.trackMenu(e); });
     this.canvas.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h?.clip) this.onOpen?.(h.clip); else if (h?.mark) this.onMarkOpen?.(h.mark); });
-    this.canvas.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("etm/media")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.dropAt = this.hit(e); this.invalidate(); } });
+    this.canvas.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].some((x) => x === "etm/media" || x === "etm/title")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.dropAt = this.hit(e); this.invalidate(); } });
     this.canvas.addEventListener("dragleave", () => { this.dropAt = null; this.invalidate(); });
     this.canvas.addEventListener("drop", (e) => this.drop(e));
     store.on("change", () => { this.layoutRows(); this.invalidate(); });
@@ -91,23 +96,34 @@ export class Timeline {
     for (const tr of ord.filter((t) => vids.includes(t)).reverse()) out.set(tr.id, "V" + v++);
     let a = 1;
     for (const tr of ord.filter((t) => t.kind === "audio" || t.kind === "music")) out.set(tr.id, "A" + a++);
+    let c = 1;
+    for (const tr of p.tracks.filter((t) => t.kind === "caption")) out.set(tr.id, "C" + c++);
     return out;
   }
+
+  // The track area: from the ruler down to the Mix row.
+  get top() { return RULER; }
+  get bottom() { return this.H - MIX - SB; }
 
   layoutRows() {
     const p = this.store.project;
     this.rows = [];
     if (!p) return;
     this.names = this.labels();
-    let y = RULER;
-    const total = p.tracks.reduce((s, t) => s + (ROW_H[t.kind] || 40), 0);
-    const scale = Math.max(1, (this.H - RULER - 6) / total);
-    for (const kind of ORDER) {
-      for (const tr of p.tracks.filter((t) => t.kind === kind)) {
-        const h = Math.round(ROW_H[kind] * Math.min(scale, 1.7));
-        this.rows.push({ track: tr, y, h });
-        y += h + 1;
-      }
+    const tall = this.disp.tall ? 1.35 : 1;
+    const kinds = ORDER.flatMap((k) => p.tracks.filter((t) => t.kind === k));
+    const total = kinds.reduce((s, t) => s + (ROW_H[t.kind] || 40) * tall + 1, 0) + DIV;
+    const room = this.bottom - this.top;
+    this.contentH = total;
+    this.vscroll = Math.max(0, Math.min(this.vscroll || 0, total - room));
+    let y = this.top - this.vscroll, wasPic = null;
+    for (const tr of kinds) {
+      const pic = !isSoundKind(tr.kind);
+      if (wasPic === true && !pic) { this.divY = y; y += DIV; }
+      wasPic = pic;
+      const h = Math.round((ROW_H[tr.kind] || 40) * tall);
+      this.rows.push({ track: tr, y, h });
+      y += h + 1;
     }
   }
 
@@ -116,7 +132,7 @@ export class Timeline {
 
   fit() {
     const end = Math.max(10, this.store.end());
-    this.pps = Math.max(1, (this.W - HEAD - 30) / end);
+    this.pps = Math.max(0.5, (this.W - HEAD - 30) / end);
     this.scroll = 0;
     this.fitted = true;
     this.layoutRows();
@@ -169,20 +185,25 @@ export class Timeline {
     if (!p) return;
     const fps = this.store.fps;
     const t0 = this.time(HEAD), t1 = this.time(this.W);
-    // rows
-    this.rows.forEach((r, i) => { g.fillStyle = i % 2 ? COL.rowAlt : COL.row; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); });
+    const top = this.top, bot = this.bottom;
+    g.save();
+    g.beginPath(); g.rect(0, top, this.W, bot - top); g.clip();
+    // rows: thin lines between tracks, the black divider between pictures and sound
+    for (const r of this.rows) { g.fillStyle = COL.line; g.fillRect(HEAD, r.y + r.h, this.W - HEAD, 1); }
+    if (this.divY !== undefined) { g.fillStyle = "#000"; g.fillRect(0, this.divY, this.W, DIV); }
     // In/Out range
     const io = p.io;
-    if (io && io.out > io.in) { g.fillStyle = "rgba(255,255,255,.06)"; g.fillRect(this.x(io.in), RULER, (io.out - io.in) * this.pps, this.H - RULER); }
+    if (io && io.out > io.in) { g.fillStyle = "rgba(255,255,255,.05)"; g.fillRect(this.x(io.in), top, (io.out - io.in) * this.pps, bot - top); }
     // beats (from the music)
     const beats = p.markers || [];
     if (beats.length > 1 && this.pps * (beats[1] - beats[0]) > 6) {
-      beats.forEach((m, i) => { if (m < t0 || m > t1) return; g.fillStyle = i % 4 === 0 ? COL.bar : COL.beat; g.fillRect(Math.round(this.x(m)), RULER, 1, this.H - RULER); });
+      beats.forEach((m, i) => { if (m < t0 || m > t1) return; g.fillStyle = i % 4 === 0 ? COL.bar : COL.beat; g.fillRect(Math.round(this.x(m)), top, 1, bot - top); });
     }
     // clips
     const pv = this.preview, moving = pv?.toTrack ? new Set([pv.id, ...Object.keys(pv.others || {})]) : null;
     const movedClips = moving ? (this.store.trackById(this.drag?.track)?.clips || []).filter((c) => moving.has(c.id)) : [];
     for (const r of this.rows) {
+      if (r.y + r.h < top || r.y > bot) continue;
       g.save();
       g.beginPath(); g.rect(HEAD, r.y, this.W - HEAD, r.h); g.clip();
       let list = r.track.clips;
@@ -193,119 +214,177 @@ export class Timeline {
         this.drawClip(g, r, c, this.store.selection.has(c.id));
       }
       if (isVideoKind(r.track.kind)) this.drawTransitions(g, r);
-      if (r.track.hide || r.track.mute) { g.fillStyle = "rgba(0,0,0,.35)"; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); }
+      if (r.track.hide || r.track.mute) { g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); }
       g.restore();
     }
     // drop preview
-    if (this.dropAt?.row) { g.fillStyle = "rgba(47,127,232,.35)"; g.fillRect(Math.round(this.x(this.snapT(this.dropAt.t))), this.dropAt.row.y, 2, this.dropAt.row.h); }
-    this.drawRuler(g, p, fps, t0, t1);
+    if (this.dropAt?.row) { g.fillStyle = "rgba(47,107,223,.6)"; g.fillRect(Math.round(this.x(this.snapT(this.dropAt.t))), this.dropAt.row.y, 2, this.dropAt.row.h); }
     this.drawHeads(g, p);
-    // end of the sequence
+    // end of the sequence, marker lines
     const end = this.store.end();
-    if (end > 0) { g.fillStyle = "rgba(255,255,255,.18)"; g.fillRect(Math.round(this.x(end)), RULER, 1, this.H - RULER); }
-    // marker lines
-    for (const m of p.marks || []) { if (m.t < t0 || m.t > t1) continue; g.fillStyle = (MARK_COLORS[m.color] || MARK_COLORS.green) + "55"; g.fillRect(Math.round(this.x(m.t)), RULER, 1, this.H - RULER); }
-    // playhead
+    if (end > 0) { g.fillStyle = "rgba(255,255,255,.16)"; g.fillRect(Math.round(this.x(end)), top, 1, bot - top); }
+    for (const m of p.marks || []) { if (m.t < t0 || m.t > t1) continue; g.fillStyle = (MARK_COLORS[m.color] || MARK_COLORS.green) + "55"; g.fillRect(Math.round(this.x(m.t)), top, 1, bot - top); }
+    if (this.snapX !== undefined && this.drag) { g.fillStyle = "#e5c94b"; g.fillRect(Math.round(this.snapX), top, 1, bot - top); }
+    if (this.razorX !== undefined && this.tool === "razor") { g.fillStyle = "#e5534b"; g.fillRect(Math.round(this.razorX), top, 1, bot - top); }
+    g.restore();
+    this.drawRuler(g, p, fps, t0, t1);
+    this.drawMix(g, p);
+    this.drawScrollbar(g);
+    // playhead: a blue pill on the ruler and a line down to the Mix row
     const ph = this.x(this.getTime());
-    if (ph >= HEAD - 1) {
+    if (ph >= HEAD - 1 && ph <= this.W) {
       g.fillStyle = COL.playhead;
-      g.fillRect(Math.round(ph), RULER - 6, 1, this.H - RULER + 6);
-      g.beginPath(); g.moveTo(ph - 6, 2); g.lineTo(ph + 7, 2); g.lineTo(ph + 7, RULER - 12); g.lineTo(ph + 0.5, RULER - 5); g.lineTo(ph - 6, RULER - 12); g.closePath(); g.fill();
+      g.fillRect(Math.round(ph), RULER - 20, 1, bot - RULER + 20);
+      rr(g, Math.round(ph) - 6, RULER - 30, 13, 26, 4); g.fill();
     }
-    if (this.snapX !== undefined && this.drag) { g.fillStyle = "#e5c94b"; g.fillRect(Math.round(this.snapX), RULER, 1, this.H - RULER); }
-    if (this.razorX !== undefined && this.tool === "razor") { g.fillStyle = "#e5534b"; g.fillRect(Math.round(this.razorX), RULER, 1, this.H - RULER); }
   }
 
   drawRuler(g, p, fps, t0, t1) {
-    g.fillStyle = COL.head; g.fillRect(HEAD, 0, this.W - HEAD, RULER);
-    g.fillStyle = COL.headLine; g.fillRect(HEAD, RULER - 1, this.W - HEAD, 1);
-    const step = [1 / fps, 2 / fps, 5 / fps, 10 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * this.pps >= 90) || 1200;
-    const minor = step / 5;
-    g.fillStyle = "#6d6d6d";
-    for (let s = Math.floor(t0 / minor) * minor; s <= t1; s += minor) { const x = Math.round(this.x(s)); if (x >= HEAD) g.fillRect(x, RULER - 5, 1, 4); }
-    g.font = "10px 'Segoe UI', system-ui, sans-serif"; g.textBaseline = "middle"; g.textAlign = "left";
-    for (let s = Math.floor(t0 / step) * step; s <= t1; s += step) {
+    g.fillStyle = COL.head; g.fillRect(0, 0, this.W, RULER);
+    const step = [1 / fps, 2 / fps, 5 / fps, 10 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * this.pps >= 110) || 1200;
+    const minor = step / 10;
+    const base = RULER - 16;            // ticks hang from here, the render bar is under them
+    g.save();
+    g.beginPath(); g.rect(HEAD, 0, this.W - HEAD, RULER); g.clip();
+    g.fillStyle = "#7a7a7a";
+    if (minor * this.pps >= 5) for (let s = Math.floor(t0 / minor) * minor; s <= t1; s += minor) { const x = Math.round(this.x(s)); if (x >= HEAD) g.fillRect(x, base - 4, 1, 4); }
+    g.font = `11px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+    for (let s = Math.floor(t0 / step) * step; s <= t1 + step; s += step) {
       const x = Math.round(this.x(s));
-      if (x < HEAD) continue;
-      g.fillStyle = "#8a8a8a"; g.fillRect(x, RULER - 11, 1, 10);
-      g.fillStyle = "#a8a8a8"; g.fillText(fmtTC(s, fps), x + 3, 9);
+      g.fillStyle = "#9a9a9a"; g.fillRect(x, base - 9, 1, 9);
+      g.fillStyle = COL.ruler; g.fillText(fmtTC(s, fps), x + 4, base - 16);
     }
     // In/Out on the ruler
     const io = p.io;
-    if (io && io.out > io.in) { g.fillStyle = "rgba(90,162,245,.35)"; g.fillRect(this.x(io.in), 15, (io.out - io.in) * this.pps, 5); }
+    if (io && io.out > io.in) { g.fillStyle = "rgba(88,149,236,.35)"; g.fillRect(this.x(io.in), base - 30, (io.out - io.in) * this.pps, 30); }
     // render bar: green when the exact preview is up to date, else yellow
     const end = this.store.end();
     if (end > 0) {
-      g.fillStyle = this.renderedRev === p.rev ? "#3fb27f" : "#c9a227";
-      g.fillRect(Math.max(HEAD, this.x(0)), RULER - 3, Math.max(0, this.x(end) - Math.max(HEAD, this.x(0))), 2);
+      g.fillStyle = this.renderedRev === p.rev ? "#5ec26a" : "#fcfc52";
+      g.fillRect(Math.max(HEAD, this.x(0)), base + 2, Math.max(0, this.x(end) - Math.max(HEAD, this.x(0))), 3);
     }
-    // markers
+    // markers: FilmCraft's tags at the top
     for (const m0 of p.marks || []) {
       const m = this.markPreview?.id === m0.id ? { ...m0, t: this.markPreview.t } : m0;
       if (m.t + (m.dur || 0) < t0 || m.t > t1) continue;
       const x = this.x(m.t), col = MARK_COLORS[m.color] || MARK_COLORS.green;
       g.fillStyle = col;
-      if (m.dur) { g.globalAlpha = 0.45; g.fillRect(x, 14, m.dur * this.pps, 7); g.globalAlpha = 1; }
-      g.beginPath(); g.moveTo(x - 5, 13); g.lineTo(x + 5, 13); g.lineTo(x + 5, 19); g.lineTo(x, 23); g.lineTo(x - 5, 19); g.closePath(); g.fill();
+      if (m.dur) { g.globalAlpha = 0.45; g.fillRect(x, 4, m.dur * this.pps, 9); g.globalAlpha = 1; }
+      g.beginPath(); g.moveTo(x - 5, 2); g.lineTo(x + 5, 2); g.lineTo(x + 5, 10); g.lineTo(x, 15); g.lineTo(x - 5, 10); g.closePath(); g.fill();
     }
+    g.restore();
   }
 
+  // Track headers like FilmCraft's: source patch, lock, target (the track's name box), then the
+  // switches (eye; M S for sound) over the track's name.
   drawHeads(g, p) {
-    g.fillStyle = "#1a1a1a"; g.fillRect(0, 0, HEAD, this.H);
-    g.fillStyle = COL.head; g.fillRect(0, 0, HEAD, RULER);
-    g.fillStyle = COL.headLine; g.fillRect(HEAD - 1, 0, 1, this.H);
+    g.fillStyle = COL.head; g.fillRect(0, this.top, HEAD, this.bottom - this.top);
     for (const r of this.rows) {
-      const tr = r.track, y = r.y, h = r.h, cy = y + Math.min(h / 2, 14);
-      g.fillStyle = COL.head; g.fillRect(0, y, HEAD - 1, h);
-      g.fillStyle = COL.headLine; g.fillRect(0, y + h, HEAD, 1);
+      const tr = r.track, y = r.y, h = r.h;
+      if (y + h < this.top || y > this.bottom) continue;
+      g.fillStyle = COL.line; g.fillRect(0, y + h, HEAD, 1);
       const name = this.names?.get(tr.id) || tr.id;
-      // source patch (V1 / A1)
+      const bh = Math.min(h - 6, 54), by = y + (h - bh) / 2;
+      // source patch (V1 / A1): where the Source monitor's insert goes
       if (tr.kind === "video" || tr.id === "a1") {
-        g.fillStyle = COL.patch; rr(g, 4, cy - 8, 20, 16, 3); g.fill();
-        g.fillStyle = "#fff"; g.font = "600 9px 'Segoe UI', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-        g.fillText(tr.kind === "video" ? "V1" : "A1", 14, cy);
+        g.fillStyle = COL.patch; rr(g, 6, by, 26, bh, 3); g.fill();
+        g.fillStyle = "#fff"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillText(tr.kind === "video" ? "V1" : "A1", 19, y + h / 2);
       }
-      // lock
-      this.iconLock(g, 36, cy, tr.lock);
-      // eye (pictures) or M (sound)
-      if (tr.kind === "overlay" || isVideoKind(tr.kind)) this.iconEye(g, 58, cy, !tr.hide);
-      if (tr.kind !== "overlay") {
-        const mx = isVideoKind(tr.kind) ? 78 : 58;
-        this.iconBox(g, mx, cy, "M", tr.mute, "#3fb27f");
-        this.iconBox(g, mx + 20, cy, "S", tr.solo, "#e5c94b");
-      }
-      // name: a blue target box like other editors, then the track's purpose
-      const nx = isVideoKind(tr.kind) ? 112 : tr.kind === "overlay" ? 78 : 100;
-      g.fillStyle = "#3a3a3a"; rr(g, nx, cy - 8, 24, 16, 3); g.fill();
-      g.fillStyle = "#e6e6e6"; g.font = "600 10px 'Segoe UI', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-      g.fillText(name, nx + 12, cy);
-      if (h >= 36) {
-        g.fillStyle = COL.dim; g.font = "10px 'Segoe UI', sans-serif"; g.textAlign = "left";
-        const desc = { t1: t("tTitles"), fx: t("tLights"), v1: t("tVideo"), a1: t("tSound"), m1: t("tMusic") }[tr.id] || tr.name || (tr.kind === "layer" ? t("tVideo") : tr.kind === "audio" ? t("tSound") : "");
-        g.fillText(desc, 8, y + h - 10, HEAD - 14);
-        if (tr.vol) { g.textAlign = "right"; g.fillStyle = "#5aa2f5"; g.fillText(`${tr.vol > 0 ? "+" : ""}${tr.vol} dB`, HEAD - 8, y + h - 10); }
-      }
+      this.iconLock(g, 49, y + h / 2, tr.lock);
+      // target: the track's name box
+      g.fillStyle = tr.kind === "caption" ? "#6b4fb0" : COL.patch; rr(g, 64, by, 26, bh, 3); g.fill();
+      g.fillStyle = "#fff"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(name, 77, y + h / 2);
+      // switches and name
+      const two = h >= 44;
+      const iy = two ? y + h / 2 - 10 : y + h / 2;
+      let ix = 108;
+      if (!isSoundKind(tr.kind)) { this.iconEye(g, ix, iy, !tr.hide); ix += 26; }
+      else { this.iconBox(g, ix, iy, "M", tr.mute, "#60b555"); this.iconBox(g, ix + 22, iy, "S", tr.solo, "#e5c94b"); ix += 48; }
+      g.fillStyle = COL.name; g.font = `13px ${FONT}`; g.textAlign = "left"; g.textBaseline = "middle";
+      const label = this.trackName(tr);
+      if (two) g.fillText(label, 100, y + h / 2 + 11, HEAD - 106);
+      else g.fillText(label, ix - 4, iy, HEAD - ix);
+      if (tr.vol && two) { g.textAlign = "right"; g.fillStyle = "#5c9fff"; g.font = `11px ${FONT}`; g.fillText(`${tr.vol > 0 ? "+" : ""}${tr.vol} dB`, HEAD - 8, iy); }
     }
-    // the corner: timecode of the playhead
-    g.fillStyle = "#5aa2f5"; g.font = "500 12px 'Segoe UI', sans-serif"; g.textAlign = "left"; g.textBaseline = "middle";
-    g.fillText(fmtTC(this.getTime(), this.store.fps), 8, RULER / 2);
+    g.fillStyle = "#000"; g.fillRect(HEAD - 1, this.top, 1, this.bottom - this.top);
+  }
+
+  trackName(tr) {
+    const n = (this.names?.get(tr.id) || "").replace(/^\D+/, "");
+    if (tr.name && tr.name.length > 2) return tr.name;
+    if (tr.kind === "caption") return t("tCaptions");
+    if (tr.id === "t1") return t("tTitles");
+    if (tr.id === "fx") return t("tLights");
+    if (tr.kind === "music") return t("tMusic");
+    if (isVideoKind(tr.kind)) return `${t("tVideo")} ${n}`;
+    return `${t("tSound")} ${n}`;
+  }
+
+  // The Mix row: the sequence's master level (dB), dragged like a value.
+  drawMix(g, p) {
+    const y = this.bottom;
+    g.fillStyle = COL.head; g.fillRect(0, y, this.W, MIX);
+    g.fillStyle = COL.line; g.fillRect(0, y, this.W, 1);
+    g.font = `13px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = COL.name;
+    g.fillText(t("mix"), 62, y + MIX / 2);
+    const v = p.settings.mix || 0;
+    g.textAlign = "right"; g.fillStyle = "#5c9fff";
+    g.fillText((v > 0 ? "+" : "") + v.toFixed(1), HEAD - 12, y + MIX / 2);
+    this.mixBox = { x0: HEAD - 60, x1: HEAD - 4, y0: y, y1: y + MIX };
+  }
+
+  // The zoom scroll bar: drag the middle to scroll, a round end to zoom.
+  scrollGeom() {
+    const view = (this.W - HEAD) / this.pps;
+    const total = Math.max(this.store.end() * 1.08, this.scroll + view, 1);
+    const x0 = HEAD + 10, x1 = this.W - 26, w = x1 - x0;
+    const a = x0 + (this.scroll / total) * w, b = a + Math.max(14, (view / total) * w);
+    return { x0, x1, w, a, b: Math.min(x1, b), y: this.H - SB / 2, total, view };
+  }
+  drawScrollbar(g) {
+    const s = this.scrollGeom();
+    g.fillStyle = COL.head; g.fillRect(0, this.H - SB, this.W, SB);
+    g.fillStyle = "#4b4b4b"; rr(g, s.a, s.y - 3, s.b - s.a, 6, 3); g.fill();
+    for (const x of [s.a, s.b]) {
+      g.beginPath(); g.arc(x, s.y, 6, 0, Math.PI * 2); g.fillStyle = "#1d1d1d"; g.fill();
+      g.lineWidth = 1.6; g.strokeStyle = "#d9d9d9"; g.stroke();
+    }
+    this.sb = s;
   }
 
   iconLock(g, x, y, onn) {
-    g.strokeStyle = onn ? "#e5c94b" : "#8a8a8a"; g.lineWidth = 1.3;
+    g.strokeStyle = onn ? "#e5c94b" : "#b4b4b4"; g.lineWidth = 1.3;
     g.strokeRect(x - 4.5, y - 1, 9, 7);
     g.beginPath(); g.arc(x, y - 2, 3, Math.PI, onn ? 0 : -0.4 * Math.PI); g.stroke();
   }
   iconEye(g, x, y, visible) {
-    g.strokeStyle = visible ? "#bdbdbd" : "#5f5f5f"; g.lineWidth = 1.3;
+    g.strokeStyle = visible ? "#c8c8c8" : "#5f5f5f"; g.lineWidth = 1.3;
     g.beginPath(); g.ellipse(x, y, 7, 4.2, 0, 0, Math.PI * 2); g.stroke();
     g.beginPath(); g.arc(x, y, 1.8, 0, Math.PI * 2); g.fillStyle = g.strokeStyle; g.fill();
     if (!visible) { g.beginPath(); g.moveTo(x - 7, y + 5); g.lineTo(x + 7, y - 5); g.stroke(); }
   }
   iconBox(g, x, y, letter, onn, col) {
-    g.fillStyle = onn ? col : "#333"; rr(g, x - 8, y - 8, 16, 16, 3); g.fill();
-    g.fillStyle = onn ? "#111" : "#bdbdbd"; g.font = "600 9px 'Segoe UI', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = onn ? col : "#2e2e2e"; rr(g, x - 9, y - 9, 18, 18, 3); g.fill();
+    g.fillStyle = onn ? "#111" : "#d0d0d0"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
     g.fillText(letter, x, y + 0.5);
+  }
+
+  // The wrench: what the clips show, and the track height.
+  displayMenu(x, y) {
+    const d = this.disp;
+    const set = (k, v) => { d[k] = v; localStorage.setItem(DISP_KEY, JSON.stringify(d)); this.layoutRows(); this.invalidate(); };
+    contextMenu(x, y, [
+      { label: t("tdThumbs"), checked: d.thumbs !== "off", onClick: () => set("thumbs", d.thumbs === "off" ? "continuous" : "off") },
+      ...["head", "headtail", "continuous"].map((k) => ({ label: "   " + t("td_" + k), checked: d.thumbs === k, disabled: d.thumbs === "off", onClick: () => set("thumbs", k) })),
+      { label: t("tdWave"), checked: d.wave, onClick: () => set("wave", !d.wave) },
+      { label: t("tdVNames"), checked: d.vnames, onClick: () => set("vnames", !d.vnames) },
+      { label: t("tdANames"), checked: d.anames, onClick: () => set("anames", !d.anames) },
+      { sep: true },
+      { label: t("tdExpand"), checked: d.tall, onClick: () => set("tall", true) },
+      { label: t("tdMinimize"), checked: !d.tall, onClick: () => set("tall", false) },
+    ]);
   }
 
   drawClip(g, r, c, sel) {
@@ -320,18 +399,26 @@ export class Timeline {
     g.fillRect(x0, y, w, h);
     g.save();
     g.beginPath(); g.rect(x0, y, w, h); g.clip();
-    const bodyY = y + 15, bodyH = h - 15;
-    if (isVideoKind(kind) && media && bodyH > 10) this.drawThumbs(g, c, media, x0, bodyY, w, bodyH);
-    if ((kind === "music" || kind === "audio") && media) this.drawWave(g, c, media, x0, y + 13, w, h - 14, "rgba(205,230,255,.55)");
+    const bar = kind === "caption" ? 0 : 18;
+    const bodyY = y + bar, bodyH = h - bar;
+    if (isVideoKind(kind) && media && bodyH > 10 && this.disp.thumbs !== "off") this.drawThumbs(g, c, media, x0, bodyY, w, bodyH);
+    if ((kind === "music" || kind === "audio") && media && this.disp.wave) this.drawWave(g, c, media, x0, bodyY + 1, w, bodyH - 2, COL.wave);
     if (kind === "overlay" && c.type === "light") {
       const pal = PALETTES[lightParams(c).pal] || PALETTES.warm;
       const gr = g.createLinearGradient(x0, 0, x0 + w, 0);
       pal.forEach((col, i) => gr.addColorStop(i / (pal.length - 1), col));
       g.globalAlpha = 0.45; g.fillStyle = gr; g.fillRect(x0, y + 13, w, h - 13); g.globalAlpha = 1;
     }
-    // name bar
-    g.fillStyle = "rgba(0,0,0,.18)"; g.fillRect(x0, y, w, 14);
-    if (w > 18) {
+    if (kind === "caption") {
+      g.fillStyle = "#f2f2f2"; g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      if (w > 14) g.fillText(String(c.text || "").replace(/\s+/g, " "), x0 + 5, y + h / 2, w - 8);
+      g.restore();
+      if (sel) { g.strokeStyle = COL.sel; g.lineWidth = 2; g.strokeRect(x0 + 1, y + 1, w - 2, h - 2); }
+      else { g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(x0 + w - 1, y, 1, h); }
+      return;
+    }
+    const showName = isSoundKind(kind) ? this.disp.anames : this.disp.vnames;
+    if (w > 18 && showName) {
       const tags = [];
       if (c.grade || c.motion || c.keys || (c.blend && c.blend !== "normal") || (c.opacity !== undefined && c.opacity !== 100)) tags.push("fx");
       if (c.speed && c.speed !== 1) tags.push(Math.round(c.speed * 100) + "%");
@@ -339,12 +426,13 @@ export class Timeline {
       if (c.sound) tags.push("♪");
       let label = media?.name || "";
       if (kind === "overlay") label = c.type === "title" ? (c.text1 || t("title")) : (c.preset || t("light")).replace(/_/g, " ");
-      let x = x0 + 4;
-      g.font = "10px 'Segoe UI', system-ui, sans-serif"; g.textBaseline = "middle"; g.textAlign = "left";
-      if (tags.includes("fx")) { g.fillStyle = c.grade ? "#c9a227" : "#a371f7"; g.fillRect(x, y + 3, 13, 9); g.fillStyle = "#111"; g.font = "bold 8px 'Segoe UI', sans-serif"; g.fillText("fx", x + 2, y + 8); x += 16; g.font = "10px 'Segoe UI', system-ui, sans-serif"; }
+      if (c.afx?.length) tags.push("fx");
+      let x = x0 + 5;
+      g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
       const rest = tags.filter((s) => s !== "fx");
       g.fillStyle = "#f2f2f2";
-      g.fillText((rest.length ? rest.join(" ") + "  " : "") + label, x, y + 7.5, Math.max(0, x0 + w - x - 4));
+      g.fillText((rest.length ? rest.join(" ") + "  " : "") + label, x, y + 9, Math.max(0, x0 + w - x - (tags.includes("fx") ? 22 : 4)));
+      if (tags.includes("fx") && w > 40) { g.fillStyle = "#e3c43c"; g.font = `italic 600 11px ${FONT}`; g.textAlign = "right"; g.fillText("fx", x0 + w - 5, y + 9); }
     }
     if (c.keys) {
       const ky = y + h - 6;
@@ -356,8 +444,8 @@ export class Timeline {
       }
     }
     g.restore();
-    if (sel) { g.strokeStyle = COL.sel; g.lineWidth = 1.5; g.strokeRect(x0 + 0.75, y + 0.75, w - 1.5, h - 1.5); }
-    else { g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(x0 + w - 1, y, 1, h); }
+    if (sel) { g.strokeStyle = COL.sel; g.lineWidth = 2; g.strokeRect(x0 + 1, y + 1, w - 2, h - 2); }
+    else { g.fillStyle = "rgba(0,0,0,.6)"; g.fillRect(x0 + w - 1, y, 1, h); }
   }
 
   // Transitions on cuts (two clips) and at clip edges (from or to nothing, drawn with half the box).
@@ -392,6 +480,12 @@ export class Timeline {
     if (!scan) { this.store.scan(media).then((s) => s && this.invalidate()); return; }
     if (!scan.thumbs?.length) return;
     const th = h, tw = Math.max(16, (th * 16) / 9);
+    if (this.disp.thumbs === "head" || this.disp.thumbs === "headtail") {
+      const one = (xx, st) => { const im = this.image(`/api/thumb/${media.key}/${nearest(scan.thumbs, st).n}`); if (im) g.drawImage(im, xx, y, tw, th); };
+      one(x0, c.in || 0);
+      if (this.disp.thumbs === "headtail" && w > tw * 2) one(x0 + w - tw, (c.in || 0) + c.dur * (c.speed || 1) - 0.05);
+      return;
+    }
     const left = Math.max(x0, HEAD - tw), right = Math.min(x0 + w, this.W);
     const first = Math.max(0, Math.floor((left - x0) / tw));
     for (let i = first; x0 + i * tw < right; i++) {
@@ -427,6 +521,8 @@ export class Timeline {
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     const tm = this.time(x);
+    if (y >= this.H - SB) return { scrollbar: true, x, y };
+    if (y >= this.bottom) return { mix: true, x, y };
     if (y < RULER) {
       const p = this.store.project;
       const mark = x >= HEAD ? (p?.marks || []).find((m) => Math.abs(this.x(m.t) - x) < 6 && y > 10) : null;
@@ -476,16 +572,13 @@ export class Timeline {
   headClick(h) {
     const r = h.row; if (!r) return;
     const tr = r.track, x = h.x;
-    const cy = r.y + Math.min(r.h / 2, 14);
-    if (Math.abs(h.y - cy) > 10) return;
     const flip = (k, label) => this.store.change((p) => { const tt = p.tracks.find((q) => q.id === tr.id); tt[k] = !tt[k]; }, { label });
-    if (Math.abs(x - 36) < 9) return flip("lock", t("hLock"));
-    if ((tr.kind === "overlay" || isVideoKind(tr.kind)) && Math.abs(x - 58) < 10) return flip("hide", t("hShow"));
-    if (tr.kind !== "overlay") {
-      const mx = isVideoKind(tr.kind) ? 78 : 58;
-      if (Math.abs(x - mx) < 9) return flip("mute", t("hMute"));
-      if (Math.abs(x - (mx + 20)) < 9) return flip("solo", t("hSolo"));
-    }
+    const mid = r.y + r.h / 2, iy = r.h >= 44 ? mid - 10 : mid;
+    if (Math.abs(x - 49) < 9 && Math.abs(h.y - mid) < 12) return flip("lock", t("hLock"));
+    if (Math.abs(h.y - iy) > 11) return;
+    if (!isSoundKind(tr.kind)) { if (Math.abs(x - 108) < 11) return flip("hide", t("hShow")); return; }
+    if (Math.abs(x - 108) < 10) return flip("mute", t("hMute"));
+    if (Math.abs(x - 130) < 10) return flip("solo", t("hSolo"));
   }
 
   // Right-click: add or remove tracks.
@@ -516,6 +609,18 @@ export class Timeline {
     this.canvas.setPointerCapture(e.pointerId);
     const touch = e.pointerType === "touch";
     const tool = this.tool;
+    if (h.scrollbar) {
+      const s = this.sb || this.scrollGeom();
+      const end = Math.abs(h.x - s.a) < 9 ? "a" : Math.abs(h.x - s.b) < 9 ? "b" : null;
+      if (end) { this.drag = { mode: "sb-zoom", end, s0: this.scroll, v0: s.view, total: s.total, w: s.w, x0: h.x }; return; }
+      if (h.x > s.a && h.x < s.b) { this.drag = { mode: "sb-pan", s0: this.scroll, x0: h.x, k: s.total / s.w }; return; }
+      this.scroll = Math.max(0, ((h.x - s.x0) / s.w) * s.total - s.view / 2); this.fitted = false; this.invalidate(); return;
+    }
+    if (h.mix) {
+      const mb = this.mixBox;
+      if (mb && h.x >= mb.x0 && h.x <= mb.x1) this.drag = { mode: "mix", x0: h.x, v0: this.store.project.settings.mix || 0, snap: this.store.beginEdit() };
+      return;
+    }
     if (h.head) { if (h.y < RULER) this.drag = { mode: "seek" }; else this.headClick(h); return; }
     if (h.ruler) {
       if (h.mark) { this.drag = { mode: "mark", id: h.mark.id, x0: h.x, t0: h.mark.t, moved: false }; this.onSeek(h.mark.t); return; }
@@ -570,6 +675,19 @@ export class Timeline {
     }
     const d = this.drag;
     if (d.mode === "seek") { this.onSeek(Math.max(0, this.time(Math.max(HEAD, h.x)))); return; }
+    if (d.mode === "sb-pan") { this.scroll = Math.max(0, d.s0 + (h.x - d.x0) * d.k); this.fitted = false; this.invalidate(); return; }
+    if (d.mode === "sb-zoom") {
+      const k = d.total / d.w, dx = (h.x - d.x0) * k;
+      const a = d.end === "a" ? Math.max(0, Math.min(d.s0 + d.v0 - 0.2, d.s0 + dx)) : d.s0;
+      const b = d.end === "b" ? Math.max(d.s0 + 0.2, d.s0 + d.v0 + dx) : d.s0 + d.v0;
+      this.pps = Math.min(2000, Math.max(0.5, (this.W - HEAD) / (b - a)));
+      this.scroll = a; this.fitted = false; this.invalidate(); return;
+    }
+    if (d.mode === "mix") {
+      const v = Math.round(Math.max(-20, Math.min(6, d.v0 + (h.x - d.x0) * (e.shiftKey ? 0.5 : 0.1))) * 10) / 10;
+      this.store.change((p) => { if (v) p.settings.mix = v; else delete p.settings.mix; }, { undo: false });
+      return;
+    }
     if (d.mode === "pan") { this.scroll = Math.max(0, d.s0 - (h.x - d.x0) / this.pps); if (Math.abs(h.x - d.x0) > 4) d.moved = true; this.invalidate(); return; }
     let dt = (h.x - d.x0) / this.pps;
     if (Math.abs(h.x - d.x0) > 3 || (d.mode === "move" && Math.abs(h.y - d.y0) > 6)) d.moved = true;
@@ -668,6 +786,8 @@ export class Timeline {
     const d = this.drag;
     this.drag = null; this.snapX = undefined;
     if (!d) return;
+    if (d.mode === "mix") { this.store.endEdit(d.snap, t("mix")); return; }
+    if (d.mode === "sb-pan" || d.mode === "sb-zoom") return;
     if (d.mode === "pan" && !d.moved && e.pointerType === "touch") { const h = this.hit(e); this.onSeek(Math.max(0, this.time(h.x))); }
     if (d.mode === "mark") {
       const mp = this.markPreview; this.markPreview = null;
@@ -701,6 +821,12 @@ export class Timeline {
 
   wheel(e) {
     e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    if (e.clientX - rect.left < HEAD || e.shiftKey) {       // over the headers (or Shift): up and down
+      const room = this.bottom - this.top;
+      if (this.contentH > room) { this.vscroll = Math.max(0, Math.min(this.contentH - room, (this.vscroll || 0) + e.deltaY * 0.5)); this.layoutRows(); this.invalidate(); }
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) {
       const rect = this.canvas.getBoundingClientRect();
       this.zoom(Math.pow(1.0015, -e.deltaY), e.clientX - rect.left);
@@ -714,6 +840,8 @@ export class Timeline {
   // A file dragged from the Project panel: placed on the track under the mouse (overwrite).
   drop(e) {
     e.preventDefault();
+    const tpl = e.dataTransfer.getData("etm/title");
+    if (tpl) { const h = this.hit(e); this.dropAt = null; this.invalidate(); try { const x = JSON.parse(tpl); this.onTitleDrop?.(x, this.snapT(h.t ?? 0)); } catch { /* not ours */ } return; }
     const id = e.dataTransfer.getData("etm/media");
     const h = this.hit(e);
     this.dropAt = null;

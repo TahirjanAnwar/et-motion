@@ -1,6 +1,6 @@
 // The lower-left panels: Project (bins with thumbnails, list or icon view, search, drag to the
 // timeline), Info, Markers and History.
-import { h, toast, browse } from "./dialogs.js";
+import { h, toast, browse, contextMenu } from "./dialogs.js";
 import { post, waitJob } from "./api.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
@@ -12,9 +12,10 @@ const folderOf = (p) => { const parts = String(p || "").split(/[\\/]/); return p
 const kindIcon = (m) => (m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : "film");
 
 export class ProjectPanel {
-  constructor(el, store, { getTime, jobs, onOpenSource }) {
-    this.el = el; this.store = store; this.getTime = getTime; this.jobs = jobs; this.onOpenSource = onOpenSource;
+  constructor(el, store, { getTime, jobs, onOpenSource, newItems }) {
+    this.el = el; this.store = store; this.getTime = getTime; this.jobs = jobs; this.onOpenSource = onOpenSource; this.newItems = newItems || [];
     this.view = localStorage.getItem("etm-bin-view") || "list";
+    this.zoom = Number(localStorage.getItem("etm-bin-zoom")) || 50;
     this.query = ""; this.closed = new Set(); this.sel = null;
     store.on("change", () => this.render());
     this.render();
@@ -59,8 +60,8 @@ export class ProjectPanel {
     const viewBtn = (v, ic, title) => h("button", { class: "tog" + (this.view === v ? " on" : ""), title, html: icon(ic, 14), onclick: () => { this.view = v; localStorage.setItem("etm-bin-view", v); this.render(); } });
     el.append(
       h("div", { class: "bin-top" }, h("span", { class: "pname", dir: "auto" }, p.name + ".etm"), h("span", { class: "count" }, t("nItems", { n: all.length }))),
-      h("div", { class: "bin-search" }, h("span", { html: icon("zoomOut", 13).replace("M8 11h6", "") }), search));
-    const scrollBox = h("div", { class: "bin-scroll" });
+      h("div", { class: "bin-search" }, h("span", { class: "search-ico", html: icon("search", 13) }), search));
+    const scrollBox = h("div", { class: "bin-scroll", style: { "--bz": this.zoom } });
     if (!all.length) scrollBox.append(h("div", { class: "bin-empty" }, t("noMediaYet")));
     // bins = the folders the files came from
     const groups = new Map();
@@ -85,14 +86,35 @@ export class ProjectPanel {
       for (const m of list) grid.append(this.tile(m));
       scrollBox.append(grid);
     }
+    // FilmCraft's bottom bar: list / icon view, a size slider, then add, import, new item and delete
+    const zoom = h("input", { type: "range", min: 0, max: 100, value: this.zoom, class: "bin-zoom", title: t("zoom") });
+    zoom.oninput = () => { this.zoom = Number(zoom.value); localStorage.setItem("etm-bin-zoom", this.zoom); scrollBox.style.setProperty("--bz", this.zoom); };
+    const sel = this.sel && p.media[this.sel];
+    const ib = (ic, title, fn, dis) => h("button", { class: "icon-btn", title, html: icon(ic, 16), onclick: fn, disabled: dis || undefined });
+    const newBtn = ib("newItem", t("newItem"), () => {
+      const r = newBtn.getBoundingClientRect();
+      contextMenu(r.left, r.top - 4, this.newItems.map(([label, fn]) => ({ label, onClick: fn })), { up: true });
+    });
     el.append(scrollBox,
       h("div", { class: "bin-actions" },
-        viewBtn("list", "menu", t("listView")), viewBtn("icon", "image", t("iconView")),
+        viewBtn("list", "list", t("listView")), viewBtn("icon", "grid", t("iconView")), zoom,
         h("div", { class: "spacer" }),
-        this.sel ? h("button", { class: "small", title: t("addAtPlayhead"), onclick: () => { const m = p.media[this.sel]; if (m) this.add(m); } }, "＋ " + t("timeline")) : null,
-        this.sel && p.media[this.sel]?.kind === "audio" ? h("button", { class: "small", onclick: () => this.add(p.media[this.sel], "music") }, "♫ " + t("asMusic")) : null,
-        h("button", { class: "primary small", onclick: () => this.importDialog() }, "＋ " + t("import"))));
+        sel ? h("button", { class: "small", title: t("addAtPlayhead"), onclick: () => this.add(sel) }, "＋ " + t("timeline")) : null,
+        sel?.kind === "audio" ? h("button", { class: "small", onclick: () => this.add(sel, "music") }, "♫ " + t("asMusic")) : null,
+        ib("folder", t("importMedia") + " (Ctrl+I)", () => this.importDialog()),
+        this.newItems.length ? newBtn : null,
+        ib("trash", t("removeMedia"), () => this.removeSelected(), !sel)));
     scrollBox.scrollTop = scroll;
+  }
+
+  // Takes a file out of the project (the file on disk stays). Only when no clip uses it.
+  removeSelected() {
+    const p = this.store.project, id = this.sel;
+    if (!p?.media[id]) return;
+    const used = p.tracks.some((tr) => tr.clips.some((c) => c.media === id));
+    if (used) { toast(t("mediaInUse"), "info"); return; }
+    this.store.change((pp) => { delete pp.media[id]; }, { label: t("removeMedia") });
+    this.sel = null;
   }
 
   common(el, m) {

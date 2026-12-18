@@ -11,8 +11,8 @@ import { attach, resume } from "./meter.js";
 
 // ---------- a scrub bar: playhead, In/Out, markers ----------
 export class ScrubBar {
-  constructor(el, { duration, time, seek, io, marks }) {
-    this.el = el; this.o = { duration, time, seek, io, marks };
+  constructor(el, { duration, time, seek, io, marks, fps }) {
+    this.el = el; this.o = { duration, time, seek, io, marks, fps };
     this.c = h("canvas"); el.append(this.c);
     this.g = this.c.getContext("2d");
     new ResizeObserver(() => this.draw()).observe(el);
@@ -30,16 +30,24 @@ export class ScrubBar {
     if (this.c.width !== Math.round(W * d)) { this.c.width = Math.round(W * d); this.c.height = Math.round(H * d); }
     const g = this.g; g.setTransform(d, 0, 0, d, 0, 0);
     g.clearRect(0, 0, W, H);
+    // FilmCraft's monitor ruler: markers on top, ticks underneath, the playhead as a blue tag
+    const pad = 8, U = W - pad * 2;
     const D = Math.max(0.001, this.o.duration());
-    const x = (s) => (s / D) * W;
-    g.fillStyle = "#2a2a2a"; g.fillRect(0, H - 4, W, 2);
+    const x = (s) => pad + (s / D) * U;
+    const fps = this.o.fps?.() || 25;
+    const major = [1 / fps, 5 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800].find((st) => (st / D) * U >= 120) || 3600;
+    const minor = major / 4;
+    const base = H - 3;
+    g.fillStyle = "#6c6c6c";
+    for (let s2 = 0; s2 <= D + 1e-9; s2 += minor) { const xx = Math.round(x(s2)); const big = Math.abs(s2 / major - Math.round(s2 / major)) < 1e-6; g.fillRect(xx, base - (big ? 9 : 4), 1, big ? 9 : 4); }
     const io = this.o.io?.();
-    if (io && io.out > io.in) { g.fillStyle = "rgba(90,162,245,.45)"; g.fillRect(x(io.in), H - 6, x(io.out) - x(io.in), 6); }
-    for (const m of this.o.marks?.() || []) { g.fillStyle = MARK_COLORS[m.color] || MARK_COLORS.green; g.fillRect(x(m.t) - 1, 1, 3, 6); }
+    if (io && io.out > io.in) { g.fillStyle = "rgba(88,149,236,.4)"; g.fillRect(x(io.in), base - 12, x(io.out) - x(io.in), 12); }
+    const tag = (xx, y0, hh, col) => { g.fillStyle = col; g.beginPath(); g.moveTo(xx - 5, y0); g.lineTo(xx + 5, y0); g.lineTo(xx + 5, y0 + hh - 5); g.lineTo(xx, y0 + hh); g.lineTo(xx - 5, y0 + hh - 5); g.closePath(); g.fill(); };
+    for (const m of this.o.marks?.() || []) tag(x(m.t), 1, 12, MARK_COLORS[m.color] || MARK_COLORS.green);
     const px = x(this.o.time());
-    g.fillStyle = "#4f97f2";
-    g.beginPath(); g.moveTo(px - 5, 0); g.lineTo(px + 5, 0); g.lineTo(px, 7); g.closePath(); g.fill();
-    g.fillRect(px - 0.5, 0, 1, H);
+    g.fillStyle = "#5895ec";
+    g.fillRect(Math.round(px), 14, 1, H - 14);
+    tag(px, 12, 14, "#5895ec");
   }
 }
 
@@ -52,25 +60,28 @@ export class SourceMonitor {
     this.img = h("img", { class: "src-img", alt: "" });
     attach(this.v);
     this.view = h("div", { class: "src-view" }, this.v, this.img, h("div", { class: "empty-hint" }, t("sourceHint")));
-    this.name = h("div", { class: "src-name", dir: "ltr" });
-    this.tc = h("span", { class: "tc blue", dir: "ltr" }, "00:00:00:00");
-    this.dur = h("span", { class: "tc", dir: "ltr" }, "00:00:00:00");
+    this.name = h("span", { class: "src-name", dir: "auto" });
+    this.tc = h("span", { class: "tc blue big", dir: "ltr" }, "00:00:00:00");
+    this.dur = h("span", { class: "tc big", dir: "ltr" }, "00:00:00:00");
     this.inout = h("span", { class: "tc dim", dir: "ltr" });
     const scrubEl = h("div", { class: "scrub" });
-    const btn = (ic, title, fn, txt) => h("button", { class: "icon-btn" + (txt ? " txt" : ""), title, onclick: fn, html: txt ? undefined : icon(ic, 15) }, txt || "");
-    this.playBtn = btn("play", t("play"), () => this.toggle());
-    el.append(h("div", { class: "src" }, this.view, this.name,
-      h("div", { class: "mon-bar" }, this.tc, this.inout, h("div", { class: "spacer" }), this.dur), scrubEl,
-      h("div", { class: "transport" },
-        btn(null, t("markIn") + " (I)", () => this.markIn(), "{"), btn(null, t("markOut") + " (O)", () => this.markOut(), "}"),
+    const btn = (ic, title, fn, size = 16) => h("button", { class: "icon-btn", title, onclick: fn, html: icon(ic, size) });
+    this.playBtn = btn("play", t("play"), () => this.toggle(), 18);
+    this.playBtn.classList.add("play");
+    el.append(h("div", { class: "src mon" }, this.view,
+      h("div", { class: "mon-bar" }, this.tc, this.name, h("div", { class: "spacer" }), this.inout, this.dur), scrubEl,
+      h("div", { class: "transport" }, h("div", { class: "tp-side" }), h("div", { class: "tp-mid" },
+        btn("markIn", t("markIn") + " (I)", () => this.markIn()), btn("markOut", t("markOut") + " (O)", () => this.markOut()),
+        btn("goIn", t("goToIn"), () => this.seek(this.io()?.in ?? 0)),
         btn("stepBack", t("frameBack"), () => this.step(-1)), this.playBtn, btn("stepFwd", t("frameFwd"), () => this.step(1)),
-        h("button", { class: "small", title: t("insertHelp") + " (,)", onclick: () => this.edit(true) }, t("insert")),
-        h("button", { class: "small", title: t("overwriteHelp") + " (.)", onclick: () => this.edit(false) }, t("overwrite")))));
-    this.scrub = new ScrubBar(scrubEl, { duration: () => this.length(), time: () => this.now(), seek: (s) => this.seek(s), io: () => this.io() });
+        btn("goOut", t("goToOut"), () => this.seek(this.io()?.out ?? this.length())),
+        btn("insert", t("insertHelp") + " (,)", () => this.edit(true)), btn("overwrite", t("overwriteHelp") + " (.)", () => this.edit(false))),
+      h("div", { class: "tp-side end" }))));
+    this.scrub = new ScrubBar(scrubEl, { duration: () => this.length(), time: () => this.now(), seek: (s) => this.seek(s), io: () => this.io(), fps: () => this.fps() });
     this.v.addEventListener("timeupdate", () => this.update());
     this.v.addEventListener("seeked", () => this.update());
-    this.v.addEventListener("play", () => { this.playBtn.innerHTML = icon("pause", 15); const tick = () => { this.update(); if (!this.v.paused) requestAnimationFrame(tick); }; tick(); });
-    this.v.addEventListener("pause", () => { this.playBtn.innerHTML = icon("play", 15); this.update(); });
+    this.v.addEventListener("play", () => { this.playBtn.innerHTML = icon("pause", 18); const tick = () => { this.update(); if (!this.v.paused) requestAnimationFrame(tick); }; tick(); });
+    this.v.addEventListener("pause", () => { this.playBtn.innerHTML = icon("play", 18); this.update(); });
     this.show();
   }
 
@@ -100,7 +111,7 @@ export class SourceMonitor {
     this.tc.textContent = fmtTC(this.now(), f);
     this.dur.textContent = fmtTC(this.length(), f);
     const io = this.io();
-    this.inout.textContent = io ? `{ ${fmtTC(io.in ?? 0, f)}  } ${fmtTC(io.out ?? this.length(), f)}` : "";
+    this.inout.textContent = io ? `${fmtTC(io.in ?? 0, f)} – ${fmtTC(io.out ?? this.length(), f)}` : "";
     this.scrub.draw();
   }
   toggle() { if (!this.media || this.media.kind === "image") return; resume(); this.v.paused ? this.v.play().catch(() => {}) : this.v.pause(); }

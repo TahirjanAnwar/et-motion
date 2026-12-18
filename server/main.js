@@ -372,6 +372,8 @@ const FONT_DIRS = {
   "great-vibes": "node_modules/@fontsource/great-vibes/files",
   "oswald": "node_modules/@fontsource/oswald/files",
   "cormorant-garamond": "node_modules/@fontsource/cormorant-garamond/files",
+  "inter": "node_modules/@fontsource/inter/files",
+  "jetbrains-mono": "node_modules/@fontsource/jetbrains-mono/files",
 };
 
 function staticFile(req, res, urlPath) {

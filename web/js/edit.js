@@ -50,7 +50,7 @@ export function trackGain(project, track) {
   const soundTracks = project.tracks.filter((t) => t.kind !== "overlay");
   const solo = soundTracks.some((t) => t.solo);
   if (track.mute || (solo && !track.solo)) return 0;
-  return Math.pow(10, (track.vol || 0) / 20);
+  return Math.pow(10, ((track.vol || 0) + (project.settings?.mix || 0)) / 20);
 }
 
 export function newId(prefix = "c") { return prefix + Math.random().toString(16).slice(2, 12); }
