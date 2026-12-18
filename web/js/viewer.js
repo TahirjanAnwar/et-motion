@@ -21,6 +21,8 @@ export class Viewer {
   constructor(el, store) {
     this.el = el; this.store = store;
     this.t = 0; this.playing = false; this.zoomLevel = 0;   // 0 = fit
+    this.pan = { x: 0, y: 0 };                               // the picture moved in the monitor (pixels)
+    this.zoomListeners = new Set();
     this.wrap = document.createElement("div"); this.wrap.className = "viewer-frame";
     this.glCanvas = document.createElement("canvas"); this.glCanvas.className = "viewer-gl";
     this.ovCanvas = document.createElement("canvas"); this.ovCanvas.className = "viewer-ov";
@@ -28,6 +30,7 @@ export class Viewer {
     attach(this.exact, { raw: true });
     this.wrap.append(this.glCanvas, this.exact, this.ovCanvas);
     el.appendChild(this.wrap);
+    this.zoomPan();
     this.gl = new PictureGL(this.glCanvas);
     this.pool = [];
     for (let i = 0; i < POOL; i++) {
@@ -62,7 +65,53 @@ export class Viewer {
   onDraw(fn) { this.drawListeners.add(fn); }
   tell() { for (const fn of this.listeners) fn(this.t, this.playing); }
 
-  setZoom(z) { this.zoomLevel = z; this.el.classList.toggle("zoomed", !!z); this.resize(); }
+  setZoom(z) {
+    this.zoomLevel = z; if (!z) this.pan = { x: 0, y: 0 };
+    this.el.classList.toggle("zoomed", !!z); this.resize();
+    for (const fn of this.zoomListeners) fn(z);
+  }
+  onZoom(fn) { this.zoomListeners.add(fn); }
+
+  // Like the big editors: the mouse wheel over the monitor zooms in and out around the pointer, and
+  // dragging with the wheel pressed (middle button) moves the picture. Fit (zoom menu) puts it back.
+  zoomPan() {
+    const el = this.el;
+    const shown = () => this.wrap.getBoundingClientRect();
+    el.addEventListener("wheel", (e) => {
+      const p = this.store.project; if (!p || e.ctrlKey) return;
+      e.preventDefault();
+      const dpr = window.devicePixelRatio || 1, r0 = shown();
+      const z0 = this.zoomLevel || (r0.width * dpr) / p.settings.width;          // fit, as a zoom level
+      const z = Math.max(0.05, Math.min(4, z0 * Math.pow(1.0015, -e.deltaY)));
+      if (Math.abs(z - z0) < 1e-4) return;
+      // the point under the pointer stays where it is
+      const er = el.getBoundingClientRect();
+      const cx = e.clientX - (er.left + er.width / 2), cy = e.clientY - (er.top + er.height / 2);
+      const k = z / z0;
+      this.pan = { x: cx - (cx - this.pan.x) * k, y: cy - (cy - this.pan.y) * k };
+      this.setZoom(Math.round(z * 1000) / 1000);
+    }, { passive: false });
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault();                       // no browser auto-scroll
+      try { el.setPointerCapture(e.pointerId); } catch { /* not a live pointer */ }
+      el.classList.add("panning");
+      const x0 = e.clientX, y0 = e.clientY, p0 = { ...this.pan };
+      const mv = (ev) => { this.pan = { x: p0.x + ev.clientX - x0, y: p0.y + ev.clientY - y0 }; this.placePan(); };
+      const up = () => { el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", up); el.classList.remove("panning"); };
+      el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up);
+    });
+    el.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
+    el.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+  }
+
+  // Keeps part of the picture in view and moves it there.
+  placePan() {
+    const er = this.el.getBoundingClientRect(), w = this.wrap.offsetWidth, h = this.wrap.offsetHeight;
+    const mx = Math.max(0, (w + er.width) / 2 - 40), my = Math.max(0, (h + er.height) / 2 - 40);
+    this.pan = { x: Math.max(-mx, Math.min(mx, this.pan.x)), y: Math.max(-my, Math.min(my, this.pan.y)) };
+    this.wrap.style.transform = this.pan.x || this.pan.y ? `translate(${Math.round(this.pan.x)}px, ${Math.round(this.pan.y)}px)` : "";
+  }
   // Playback resolution: 1 (full), 0.5 or 0.25 of the monitor's size.
   setResolution(s) { this.resScale = s; this.resize(); }
 
@@ -74,6 +123,7 @@ export class Viewer {
     if (this.zoomLevel && p) { w = (p.settings.width * this.zoomLevel) / (window.devicePixelRatio || 1); h = w / aspect; }
     else { w = r.width; h = w / aspect; if (h > r.height) { h = r.height; w = h * aspect; } }
     this.wrap.style.width = Math.floor(w) + "px"; this.wrap.style.height = Math.floor(h) + "px";
+    this.placePan();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const pw = Math.max(16, Math.min(1920, Math.round(w * dpr * (this.resScale || 1)))), ph = Math.round(pw / aspect);
     this.gl.resize(pw, ph);

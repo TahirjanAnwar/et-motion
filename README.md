@@ -45,6 +45,9 @@ prints which one). The `tools\ffmpeg-*` folders are not in the repository.
 
 ## The window
 
+Program monitor: the **mouse wheel** zooms in and out around the pointer (the zoom button shows the
+size, e.g. 17%); **hold the wheel and drag** to move the picture; zoom → **Fit** puts it back.
+
 It looks and works like a pro editor (dark panels with black gaps, Inter and JetBrains Mono
 fonts, blue values):
 

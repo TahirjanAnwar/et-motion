@@ -187,7 +187,9 @@ input[type=range].trk-sat { --track: linear-gradient(90deg, #8a8a8a, #e04848 30%
 
 /* ---------- monitors ---------- */
 #viewer { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; background: var(--panel); margin: 4px 16px 0; }
-#viewer.zoomed { overflow: auto; align-items: flex-start; justify-content: flex-start; }
+#viewer.zoomed { overflow: hidden; }
+#viewer.zoomed .viewer-frame { flex: none; }
+#viewer.panning { cursor: grabbing; }
 .viewer-frame { position: relative; background: #000; flex: none; }
 .viewer-frame canvas, .viewer-frame video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .viewer-frame .viewer-exact { display: none; object-fit: contain; background: #000; }

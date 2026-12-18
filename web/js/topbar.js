@@ -225,9 +225,11 @@ export function initTopBar(app) {
   const ZOOMS = [[0, t("fit")], [0.25, "25%"], [0.5, "50%"], [0.75, "75%"], [1, "100%"], [1.5, "150%"], [2, "200%"]];
   const RES = [[1, t("resFull")], [0.5, "1/2"], [0.25, "1/4"]];
   const label = (btn, text) => { btn.querySelector("span").textContent = text; };
-  zoomBtn.onclick = (e) => { e.stopPropagation(); contextMenu(...below(zoomBtn), ZOOMS.map(([v, l]) => ({ label: l, checked: app.viewer.zoomLevel === v, onClick: () => { app.viewer.setZoom(v); label(zoomBtn, l); } }))); };
+  zoomBtn.onclick = (e) => { e.stopPropagation(); contextMenu(...below(zoomBtn), ZOOMS.map(([v, l]) => ({ label: l, checked: app.viewer.zoomLevel === v, onClick: () => { app.viewer.pan = { x: 0, y: 0 }; app.viewer.setZoom(v); label(zoomBtn, l); } }))); };
   resBtn.onclick = (e) => { e.stopPropagation(); contextMenu(...below(resBtn), RES.map(([v, l]) => ({ label: l, checked: app.viewer.resScale === v, onClick: () => { app.viewer.setResolution(v); label(resBtn, l); localStorage.setItem("etm-res", v); } }))); };
   label(zoomBtn, t("fit"));
+  // the wheel over the monitor zooms: the button shows the size (17%)
+  app.viewer.onZoom((z) => label(zoomBtn, z ? Math.round(z * 100) + "%" : t("fit")));
   const res = Number(localStorage.getItem("etm-res")) || 1;
   app.viewer.setResolution(res); label(resBtn, (RES.find(([v]) => v === res) || RES[0])[1]);
   $("#prog-set").onclick = (e) => {
