@@ -287,6 +287,10 @@ export class Layout {
   panel(id) { return document.querySelector(`.panel-c[data-panel="${id}"]`); }
   // Draws the tabs of the group that holds panel id again.
   refreshTabs(id) { const g = this.groupOf(id); if (g) this.renderTabs(g); }
+  // The panels of the open page (Color, Sound, VFX, Export: Render Settings, Render Queue …), for the
+  // Window menu, so a panel closed with its ✕ can be brought back.
+  pagePanels() { return this.page === "edit" ? [] : [...treeTabs(PAGES[this.page]())].filter((id) => !RAILS.has(id)); }
+
   title(id) { const x = this.extra.find((e) => e.id === id); return x ? x.title : t(TITLES[id] || id); }
 
   renderTabs(g) {

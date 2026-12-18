@@ -129,7 +129,9 @@ export function initTopBar(app) {
       { label: t("workspace"), disabled: true },
       ...layout.wsItems("   ", app.setWorkspace).filter((x) => !x.sep),
       { sep: true },
-      ...WINDOW_PANELS.map((x) => { const [key, id = key] = x.split(":"); return { label: layout.title(id), checked: layout.isShown(id), onClick: () => layout.show(id) }; })
+      // every panel, with the ones of the open page (Render Settings …): a closed one comes back to its place
+      ...[...new Set([...WINDOW_PANELS.map((x) => x.split(":")[1] || x), ...layout.pagePanels()])]
+        .map((id) => ({ label: layout.title(id), checked: layout.isShown(id), onClick: () => layout.show(id) }))
         .sort((a, b) => a.label.localeCompare(b.label, getLang())),
       ...layout.extra.map((x) => ({ label: x.title, checked: layout.isShown(x.id), onClick: () => layout.show(x.id) })),
     ],
