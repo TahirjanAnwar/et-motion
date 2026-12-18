@@ -915,7 +915,7 @@ export class Timeline {
       return;
     }
     if (!h.clip) {
-      // a press on empty track space: a click deselects and moves the playhead; a drag draws a box that
+      // a press on empty track space: a click deselects (the playhead stays); a drag draws a box that
       // selects every clip it touches (Shift or Ctrl adds to the selection)
       const add = e.shiftKey || e.ctrlKey || e.metaKey;
       this.drag = { mode: "box", x0: h.x, y0: h.y, add, base: add ? [...this.store.selection] : [], moved: false };
@@ -1114,8 +1114,9 @@ export class Timeline {
     if (d.mode === "trans-dur") { if (d.moved) this.store.endEdit(d.snap, t("transition") + " · " + t("duration")); return; }
     if (d.mode === "box") {
       if (this.box) { this.box = null; this.invalidate(); return; }
+      // like the big editors: a click there only lets go of the selection; the playhead moves from the
+      // time ruler at the top
       if (!d.add) this.store.select([]);
-      this.onSeek(Math.max(0, this.time(d.x0)));
       return;
     }
     if (d.mode === "sb-pan" || d.mode === "sb-zoom") return;
