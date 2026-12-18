@@ -4,9 +4,10 @@ import { setLang, t, apply, pick } from "./i18n.js";
 import { Store, newClipId, overwrite, removeClips } from "./store.js";
 import { Viewer } from "./viewer.js";
 import { Timeline, fmtTC } from "./timeline.js";
-import { JobsBar, exportDialog, projectsDialog, phoneDialog, checkUpdate, startRender, uploadOverlays, setNestJobs, ensureNests } from "./panels.js";
+import { openHome } from "./home.js";
+import { JobsBar, exportDialog, phoneDialog, checkUpdate, startRender, uploadOverlays, setNestJobs, ensureNests } from "./panels.js";
 import { h, modal, toast, browse, confirmBox, promptBox, contextMenu } from "./dialogs.js";
-import { lightDuration, TITLE_STYLES, overlayTrack } from "./fx.js";
+import { lightDuration, TITLE_STYLES, overlayTrack, BARS_DEFAULT } from "./fx.js";
 import { icon, fillIcons } from "./icons.js";
 import { Layout, WORKSPACES } from "./layout.js";
 import { EditCommands, clipboard } from "./editcmds.js";
@@ -50,6 +51,9 @@ let cmds;                      // Cut / Copy / Paste / Duplicate / Delete for th
 let colorPage;
 let info, layout, viewer, timeline, ec, tracker, lumetri, effects, bin, infoPanel, markers, historyPanel, source, scopes, mixer, jobsBar, progScrub, props, graphics, captions, sound;
 const EPS = 1e-6;
+
+// Home (home.js): new / open project, the Inspiration board and the plans.
+const homeOpts = () => ({ openProject, current: () => store.project?.id || null, local: !!info?.local, mustPick: false });
 
 async function openProject(id) {
   try {
@@ -279,17 +283,44 @@ async function import3dModel(clipId = null) {
   } catch (e) { if (!e.cancelled) toast(e.message, "error"); }
 }
 
-function addLight(preset = "burn_warm_08") {
+// Effects → Stylize → Cinema bars: bars on the whole sequence (9% the first time), set in Effect
+// Controls with no clip selected.
+function addBars() {
+  if (!store.project.settings.bars?.on) {
+    store.change((p) => { const b = { ...BARS_DEFAULT, ...(p.settings.bars || {}) }; p.settings.bars = { ...b, on: true, pct: b.pct > 0 ? b.pct : 9 }; }, { label: t("cinemaBarsFx") });
+  }
+  store.select([]);
+  layout.show("ec");
+}
+
+// New item → Adjustment layer: an empty clip on an upper video track (the In/Out range, else 5 s at
+// the playhead). Its colour, effects, Motion and Opacity work on everything below it.
+function addAdjustment() {
+  const p = store.project, io = p.io && p.io.out > p.io.in ? p.io : null;
+  const a = io ? io.in : store.snapFrame(viewer.t), dur = io ? io.out - io.in : 5;
+  const id = newClipId();
+  store.change((pp) => {
+    const free = (tr) => !tr.lock && !tr.clips.some((c) => c.start < a + dur - 1e-6 && c.start + c.dur > a + 1e-6);
+    const tr = pp.tracks.filter((x) => x.kind === "layer").find(free) || addTrack(pp, "layer");
+    overwrite(tr, { id, type: "adjust", start: a, dur, in: 0 });
+  }, { label: t("adjustLayer") });
+  store.select(id);
+}
+
+// A light leak around the playhead, or from time `at` (dropped on the timeline).
+function addLight(preset = "burn_warm_08", at = null) {
   const id = newClipId();
   const dur = lightDuration(preset, store.fps);
-  store.change((p) => overwrite(overlayTrack(p, "light"), { id, type: "light", preset, start: Math.max(0, store.snapFrame(viewer.t - dur / 2)), dur }), { label: t("addLight") });
+  const start = at != null ? at : viewer.t - dur / 2;
+  store.change((p) => overwrite(overlayTrack(p, "light"), { id, type: "light", preset, start: Math.max(0, store.snapFrame(start)), dur }), { label: t("addLight") });
   store.select(id);
 }
 
 // A transition on the selected transition, or at the edit point nearest the playhead: of the selected
 // clips, else of all video tracks (V1 first). A clip edge with no clip next to it gets a fade from or
-// to nothing (black on V1, what is below on the upper tracks).
-function addTransition(type = "crossDissolve") {
+// to nothing (black on V1, what is below on the upper tracks). `near`: the time to look from (the
+// playhead, or where a transition was dropped).
+function addTransition(type = "crossDissolve", near = viewer.t) {
   const fps = store.fps, label = t("tr_" + type), p = store.project;
   const trSel = store.selectedTransition();
   if (trSel) {
@@ -313,7 +344,7 @@ function addTransition(type = "crossDissolve") {
     });
   }
   if (!points.size) { toast(t("noCutHere"), "info"); return; }
-  const target = [...points.values()].reduce((best, q) => (Math.abs(q.t - viewer.t) < Math.abs(best.t - viewer.t) - 1e-6 ? q : best));
+  const target = [...points.values()].reduce((best, q) => (Math.abs(q.t - near) < Math.abs(best.t - near) - 1e-6 ? q : best));
   const k = transKey(target.side);
   store.change(() => { const f = store.findClip(target.id); if (f) f.clip[k] = { type, dur: f.clip[k]?.dur || 1 }; }, { label });
   store.select((target.side === "out" ? "to:" : "tr:") + target.id);
@@ -630,7 +661,8 @@ async function loadPlugins() {
 const appApi = {
   get layout() { return layout; }, store, get viewer() { return viewer; }, get timeline() { return timeline; }, get jobs() { return jobsBar; }, get info() { return info; },
   pluginItems: [],                 // the plugins' items in the Edit menu
-  projects: () => projectsDialog(openProject),
+  projects: () => openHome(homeOpts()),
+  home: (to) => openHome(homeOpts(), to),
   importMedia: () => bin.importDialog(),
   importCaptions: () => captions.importFile(),
   exportCaptions: () => captions.exportFile(),
@@ -739,13 +771,14 @@ async function main() {
   new EraseOverlay(store, { viewer, layout });
   new LightOverlay(store, { viewer, layout });
   lumetri = new Lumetri($("#lumetri"), store);
-  effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), add3d: (o3, dur) => add3d(o3, viewer.t, dur), import3d: () => import3dModel(), openLumetri: () => layout.show("color"),
-    stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion(),
+  effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition: (ty, near) => addTransition(ty, near ?? viewer.t), addLight: (k, at) => addLight(k, at ?? null),
+    addTitle: (s, at) => addTitle(s, at ?? viewer.t), add3d: (o3, dur, at) => add3d(o3, at ?? viewer.t, dur ?? 5), import3d: () => import3dModel(), openLumetri: () => layout.show("color"),
+    stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion(), addBars,
     removeBg: () => appApi.removeBg(), removeObj: () => appApi.removeObj(), replaceSky: () => appApi.replaceSky(), relight: () => appApi.relight() });
   source = new SourceMonitor($("#source"), store, { getTime: () => viewer.t, seekProgram: (tm) => viewer.seek(tm) });
   source.onOpen = () => layout.show("source");
   bin = new ProjectPanel($("#panel-media"), store, { getTime: () => viewer.t, jobs: jobsBar, onOpenSource: (m) => source.open(m),
-    newItems: [[t("title"), () => addTitle()], [t("text3d"), () => add3d({ kind: "text" })], [t("shape3d"), () => add3d({ kind: "shape", shape: "heart" })], [t("light"), () => addLight()], [t("caption"), () => captions.add()]],
+    newItems: [[t("bin"), () => bin.newBin()], [t("adjustLayer"), () => addAdjustment()], [t("title"), () => addTitle()], [t("text3d"), () => add3d({ kind: "text" })], [t("shape3d"), () => add3d({ kind: "shape", shape: "heart" })], [t("light"), () => addLight()], [t("caption"), () => captions.add()]],
     add3d: (o3) => add3d(o3) });
   infoPanel = new InfoPanel($("#panel-info"), store, { getBinSel: () => bin.sel });
   bin.onSelect = () => infoPanel.render();
@@ -920,7 +953,7 @@ async function main() {
   const last = info.settings.lastProject;
   const list = await get("/api/projects");
   if (last && list.some((p) => p.id === last)) await openProject(last);
-  else await projectsDialog(openProject, { mustPick: true });
+  else await openHome({ ...homeOpts(), mustPick: true });
 }
 
 main().catch((e) => { console.error(e); document.body.append(h("pre", { class: "error pad" }, String(e.stack || e))); });

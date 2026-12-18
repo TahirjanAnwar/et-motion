@@ -5,7 +5,7 @@ import { label3d } from "./obj3d.js";
 import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
 import { transitionWindows, edgeWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
-import { isFxDrag, dropFx } from "./fxdrag.js";
+import { isFxDrag, dropFx, draggedFx, needsClip } from "./fxdrag.js";
 import { keyTimes } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
@@ -17,11 +17,28 @@ const ORDER = ["caption", "overlay", "layer", "video", "audio", "music"];
 const HEAD = 204, RULER = 64, EDGE = 7, MIX = 30, SB = 18, DIV = 4;
 const COL = {
   bg: "#1d1d1d", row: "#1d1d1d", head: "#1d1d1d", line: "#343434", text: "#e6e6e6", name: "#cacaca", dim: "#8a8a8a",
-  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", obj3d: "#1f6b62", shape: "#6b5a1f", nest: "#5e3f7e", caption: "#5b3f99", sel: "#ffffff",
+  video: "#1d4a64", layer: "#1d4a64", audio: "#1d4a64", music: "#355418", title: "#7d2348", light: "#8a5418", obj3d: "#1f6b62", shape: "#6b5a1f", nest: "#5e3f7e", caption: "#5b3f99", adjust: "#4d4566", sel: "#ffffff",
   wave: "#79c0f9", accent: "#2f6bdf", playhead: "#5895ec", beat: "rgba(255,255,255,.05)", bar: "rgba(255,255,255,.1)", patch: "#265bc1", ruler: "#d3d3d3",
 };
 const FONT = "Inter, 'Segoe UI', system-ui, sans-serif";
 const DISP_KEY = "etm-tl-display";
+
+// The Classic look (View → Timeline look): lower tracks, clips in light label colours with dark names,
+// the fx badge in front of the name (grey: nothing, yellow: motion / opacity changed, purple: effects,
+// green: both), sound clips dark with the waveform in their label colour, a pointed playhead.
+const ROW_H_CLASSIC = { caption: 26, overlay: 30, layer: 46, video: 50, audio: 48, music: 48 };
+const LABEL = {
+  video: "#8ea5de", still: "#a68fe0", graphic: "#d98fdb", obj3d: "#45a6a6", light: "#eca44d",
+  nest: "#4f9f58", caption: "#d3bd8f", audio: "#3fbf85", adjust: "#c9b9ea",
+};
+const CL = { bg: "#1b1b1b", lane: "#232323", line: "#2e2e2e", head: "#1f1f1f", patch: "#2f6fd1", playhead: "#2d8ceb", text: "#141414" };
+const FX_BADGE = { none: ["rgba(0,0,0,.3)", "rgba(255,255,255,.8)"], intr: ["#e3c43c", "#1a1a1a"], fx: ["#9f7be0", "#fff"], both: ["#58b352", "#102010"] };
+// A darker shade of a #rrggbb colour (k = how much of it is left).
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v) => Math.round(v * k).toString(16).padStart(2, "0");
+  return "#" + f(n >> 16) + f((n >> 8) & 255) + f(n & 255);
+}
 
 const pad2 = (n) => String(n).padStart(2, "0");
 // Timecode HH:MM:SS:FF (or short M:SS when frames=false, for old callers).
@@ -50,7 +67,8 @@ export class Timeline {
     this.images = new Map();
     this.drag = null; this.preview = null;
     this.tool = "select"; this.snapping = true;
-    this.disp = { thumbs: "continuous", wave: true, vnames: true, anames: true, tall: false, ...JSON.parse(localStorage.getItem(DISP_KEY) || "{}") };
+    this.disp = { look: "etm", thumbs: "continuous", thumbsClassic: "head", wave: true, vnames: true, anames: true, tall: false, ...JSON.parse(localStorage.getItem(DISP_KEY) || "{}") };
+    el.classList.toggle("tl-classic", this.classic);
     this.listeners = new Set();
     new ResizeObserver(() => this.resize()).observe(el);
     this.canvas.addEventListener("pointerdown", (e) => this.down(e));
@@ -65,10 +83,17 @@ export class Timeline {
       else if (h?.clip) this.onOpen?.(h.clip); else if (h?.mark) this.onMarkOpen?.(h.mark);
     });
     this.canvas.addEventListener("dragover", (e) => {
-      if (isFxDrag(e)) { const hh = this.hit(e); if (hh.clip && isVideoKind(hh.row.track.kind)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } return; }
+      if (isFxDrag(e)) {
+        // an effect needs a video clip under the mouse; a light leak, title or the like goes anywhere
+        const hh = this.hit(e), onClip = hh.clip && isVideoKind(hh.row.track.kind);
+        if (onClip || !needsClip(draggedFx())) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
+        const hov = onClip && needsClip(draggedFx()) ? hh.clip.id : null;
+        if (hov !== this.fxHover) { this.fxHover = hov; this.invalidate(); }
+        return;
+      }
       if ([...e.dataTransfer.types].some((x) => x === "etm/media" || x === "etm/title")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.dropAt = this.hit(e); this.invalidate(); }
     });
-    this.canvas.addEventListener("dragleave", () => { this.dropAt = null; this.invalidate(); });
+    this.canvas.addEventListener("dragleave", () => { this.dropAt = null; this.fxHover = null; this.invalidate(); });
     this.canvas.addEventListener("drop", (e) => this.drop(e));
     store.on("change", () => { this.layoutRows(); this.invalidate(); });
     store.on("select", () => this.invalidate());
@@ -77,6 +102,17 @@ export class Timeline {
   }
 
   on(fn) { this.listeners.add(fn); }
+
+  // The look: "etm" (ET-MOTION's own) or "classic" (light label colours). Each keeps its own thumbnails.
+  get classic() { return this.disp.look === "classic"; }
+  thumbMode() { return this.classic ? this.disp.thumbsClassic || "head" : this.disp.thumbs; }
+  setDisp(k, v) {
+    this.disp[k] = v;
+    localStorage.setItem(DISP_KEY, JSON.stringify(this.disp));
+    this.el.classList.toggle("tl-classic", this.classic);
+    this.layoutRows(); this.invalidate();
+  }
+  setLook(look) { this.setDisp("look", look === "classic" ? "classic" : "etm"); }
   tellHint(text) { for (const fn of this.listeners) fn(text); }
 
   setTool(name) {
@@ -119,9 +155,9 @@ export class Timeline {
     this.rows = [];
     if (!p) return;
     this.names = this.labels();
-    const tall = this.disp.tall ? 1.35 : 1;
+    const tall = this.disp.tall ? 1.35 : 1, RH = this.classic ? ROW_H_CLASSIC : ROW_H;
     const kinds = ORDER.flatMap((k) => p.tracks.filter((t) => t.kind === k));
-    const total = kinds.reduce((s, t) => s + (ROW_H[t.kind] || 40) * tall + 1, 0) + DIV;
+    const total = kinds.reduce((s, t) => s + (RH[t.kind] || 40) * tall + 1, 0) + DIV;
     const room = this.bottom - this.top;
     this.contentH = total;
     this.vscroll = Math.max(0, Math.min(this.vscroll || 0, total - room));
@@ -130,7 +166,7 @@ export class Timeline {
       const pic = !isSoundKind(tr.kind);
       if (wasPic === true && !pic) { this.divY = y; y += DIV; }
       wasPic = pic;
-      const h = Math.round((ROW_H[tr.kind] || 40) * tall);
+      const h = Math.round((RH[tr.kind] || 40) * tall);
       this.rows.push({ track: tr, y, h });
       y += h + 1;
     }
@@ -189,8 +225,8 @@ export class Timeline {
 
   // ---------- drawing ----------
   draw() {
-    const g = this.ctx, p = this.store.project;
-    g.fillStyle = COL.bg; g.fillRect(0, 0, this.W, this.H);
+    const g = this.ctx, p = this.store.project, classic = this.classic;
+    g.fillStyle = classic ? CL.bg : COL.bg; g.fillRect(0, 0, this.W, this.H);
     if (!p) return;
     const fps = this.store.fps;
     const t0 = this.time(HEAD), t1 = this.time(this.W);
@@ -198,7 +234,10 @@ export class Timeline {
     g.save();
     g.beginPath(); g.rect(0, top, this.W, bot - top); g.clip();
     // rows: thin lines between tracks, the black divider between pictures and sound
-    for (const r of this.rows) { g.fillStyle = COL.line; g.fillRect(HEAD, r.y + r.h, this.W - HEAD, 1); }
+    for (const r of this.rows) {
+      if (classic) { g.fillStyle = CL.lane; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); }
+      g.fillStyle = classic ? CL.line : COL.line; g.fillRect(HEAD, r.y + r.h, this.W - HEAD, 1);
+    }
     if (this.divY !== undefined) { g.fillStyle = "#000"; g.fillRect(0, this.divY, this.W, DIV); }
     // In/Out range
     const io = p.io;
@@ -220,7 +259,13 @@ export class Timeline {
       for (const c0 of list) {
         const c = this.clipView(c0);
         if (c.start + c.dur < t0 || c.start > t1) continue;
-        this.drawClip(g, r, c, this.store.selection.has(c.id));
+        if (classic) this.drawClipClassic(g, r, c, this.store.selection.has(c.id));
+        else this.drawClip(g, r, c, this.store.selection.has(c.id));
+        if (c.id === this.fxHover) {   // an effect is dragged over this clip
+          g.save(); g.strokeStyle = "#ffd23c"; g.lineWidth = 2; g.setLineDash([]);
+          const x0 = this.x(c.start), x1 = this.x(c.start + c.dur);
+          g.strokeRect(x0 + 1, r.y + 2, Math.max(2, x1 - x0 - 2), r.h - 4); g.restore();
+        }
       }
       if (isVideoKind(r.track.kind)) this.drawTransitions(g, r);
       if (r.track.hide || r.track.mute) { g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); }
@@ -255,14 +300,17 @@ export class Timeline {
     // playhead: a blue pill on the ruler and a line down to the Mix row
     const ph = this.x(this.getTime());
     if (ph >= HEAD - 1 && ph <= this.W) {
-      g.fillStyle = COL.playhead;
-      g.fillRect(Math.round(ph), RULER - 20, 1, bot - RULER + 20);
-      rr(g, Math.round(ph) - 6, RULER - 30, 13, 26, 4); g.fill();
+      const x = Math.round(ph);
+      g.fillStyle = classic ? CL.playhead : COL.playhead;
+      g.fillRect(x, RULER - 20, 1, bot - RULER + 20);
+      if (classic) {             // a pointed head on the ruler
+        g.beginPath(); g.moveTo(x - 6, RULER - 30); g.lineTo(x + 7, RULER - 30); g.lineTo(x + 7, RULER - 17); g.lineTo(x + 0.5, RULER - 10); g.lineTo(x - 6, RULER - 17); g.closePath(); g.fill();
+      } else { rr(g, x - 6, RULER - 30, 13, 26, 4); g.fill(); }
     }
   }
 
   drawRuler(g, p, fps, t0, t1) {
-    g.fillStyle = COL.head; g.fillRect(0, 0, this.W, RULER);
+    g.fillStyle = this.classic ? CL.head : COL.head; g.fillRect(0, 0, this.W, RULER);
     const step = [1 / fps, 2 / fps, 5 / fps, 10 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * this.pps >= 110) || 1200;
     const minor = step / 10;
     const base = RULER - 16;            // ticks hang from here, the render bar is under them
@@ -300,22 +348,23 @@ export class Timeline {
   // Track headers like FilmCraft's: source patch, lock, target (the track's name box), then the
   // switches (eye; M S for sound) over the track's name.
   drawHeads(g, p) {
-    g.fillStyle = COL.head; g.fillRect(0, this.top, HEAD, this.bottom - this.top);
+    const classic = this.classic, R = classic ? 2 : 3, patch = classic ? CL.patch : COL.patch;
+    g.fillStyle = classic ? CL.head : COL.head; g.fillRect(0, this.top, HEAD, this.bottom - this.top);
     for (const r of this.rows) {
       const tr = r.track, y = r.y, h = r.h;
       if (y + h < this.top || y > this.bottom) continue;
-      g.fillStyle = COL.line; g.fillRect(0, y + h, HEAD, 1);
+      g.fillStyle = classic ? CL.line : COL.line; g.fillRect(0, y + h, HEAD, 1);
       const name = this.names?.get(tr.id) || tr.id;
-      const bh = Math.min(h - 6, 54), by = y + (h - bh) / 2;
+      const bh = Math.min(h - 6, classic ? 40 : 54), by = y + (h - bh) / 2;
       // source patch (V1 / A1): where the Source monitor's insert goes
       if (tr.kind === "video" || tr.id === "a1") {
-        g.fillStyle = COL.patch; rr(g, 6, by, 26, bh, 3); g.fill();
+        g.fillStyle = patch; rr(g, 6, by, 26, bh, R); g.fill();
         g.fillStyle = "#fff"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
         g.fillText(tr.kind === "video" ? "V1" : "A1", 19, y + h / 2);
       }
       this.iconLock(g, 49, y + h / 2, tr.lock);
       // target: the track's name box
-      g.fillStyle = tr.kind === "caption" ? "#6b4fb0" : COL.patch; rr(g, 64, by, 26, bh, 3); g.fill();
+      g.fillStyle = tr.kind === "caption" ? "#6b4fb0" : patch; rr(g, 64, by, 26, bh, R); g.fill();
       g.fillStyle = "#fff"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
       g.fillText(name, 77, y + h / 2);
       // switches and name
@@ -323,7 +372,7 @@ export class Timeline {
       const iy = two ? y + h / 2 - 10 : y + h / 2;
       let ix = 108;
       if (!isSoundKind(tr.kind)) { this.iconEye(g, ix, iy, !tr.hide); ix += 26; }
-      else { this.iconBox(g, ix, iy, "M", tr.mute, "#60b555"); this.iconBox(g, ix + 22, iy, "S", tr.solo, "#e5c94b"); ix += 48; }
+      else { this.iconBox(g, ix, iy, "M", tr.mute, "#60b555", R); this.iconBox(g, ix + 22, iy, "S", tr.solo, "#e5c94b", R); ix += 48; }
       g.fillStyle = COL.name; g.font = `13px ${FONT}`; g.textAlign = "left"; g.textBaseline = "middle";
       const label = this.trackName(tr);
       if (two) g.fillText(label, 100, y + h / 2 + 11, HEAD - 106);
@@ -348,7 +397,7 @@ export class Timeline {
   // The Mix row: the sequence's master level (dB), dragged like a value.
   drawMix(g, p) {
     const y = this.bottom;
-    g.fillStyle = COL.head; g.fillRect(0, y, this.W, MIX);
+    g.fillStyle = this.classic ? CL.head : COL.head; g.fillRect(0, y, this.W, MIX);
     g.fillStyle = COL.line; g.fillRect(0, y, this.W, 1);
     g.font = `13px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = COL.name;
     g.fillText(t("mix"), 62, y + MIX / 2);
@@ -368,7 +417,7 @@ export class Timeline {
   }
   drawScrollbar(g) {
     const s = this.scrollGeom();
-    g.fillStyle = COL.head; g.fillRect(0, this.H - SB, this.W, SB);
+    g.fillStyle = this.classic ? CL.head : COL.head; g.fillRect(0, this.H - SB, this.W, SB);
     g.fillStyle = "#4b4b4b"; rr(g, s.a, s.y - 3, s.b - s.a, 6, 3); g.fill();
     for (const x of [s.a, s.b]) {
       g.beginPath(); g.arc(x, s.y, 6, 0, Math.PI * 2); g.fillStyle = "#1d1d1d"; g.fill();
@@ -388,19 +437,22 @@ export class Timeline {
     g.beginPath(); g.arc(x, y, 1.8, 0, Math.PI * 2); g.fillStyle = g.strokeStyle; g.fill();
     if (!visible) { g.beginPath(); g.moveTo(x - 7, y + 5); g.lineTo(x + 7, y - 5); g.stroke(); }
   }
-  iconBox(g, x, y, letter, onn, col) {
-    g.fillStyle = onn ? col : "#2e2e2e"; rr(g, x - 9, y - 9, 18, 18, 3); g.fill();
+  iconBox(g, x, y, letter, onn, col, R = 3) {
+    g.fillStyle = onn ? col : "#2e2e2e"; rr(g, x - 9, y - 9, 18, 18, R); g.fill();
     g.fillStyle = onn ? "#111" : "#d0d0d0"; g.font = `600 11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
     g.fillText(letter, x, y + 0.5);
   }
 
   // The wrench: what the clips show, and the track height.
   displayMenu(x, y) {
-    const d = this.disp;
-    const set = (k, v) => { d[k] = v; localStorage.setItem(DISP_KEY, JSON.stringify(d)); this.layoutRows(); this.invalidate(); };
+    const d = this.disp, set = (k, v) => this.setDisp(k, v);
+    const tk = this.classic ? "thumbsClassic" : "thumbs", th = this.thumbMode();
     contextMenu(x, y, [
-      { label: t("tdThumbs"), checked: d.thumbs !== "off", onClick: () => set("thumbs", d.thumbs === "off" ? "continuous" : "off") },
-      ...["head", "headtail", "continuous"].map((k) => ({ label: "   " + t("td_" + k), checked: d.thumbs === k, disabled: d.thumbs === "off", onClick: () => set("thumbs", k) })),
+      { label: t("tlLook"), disabled: true },
+      ...this.lookItems("   "),
+      { sep: true },
+      { label: t("tdThumbs"), checked: th !== "off", onClick: () => set(tk, th === "off" ? (this.classic ? "head" : "continuous") : "off") },
+      ...["head", "headtail", "continuous"].map((k) => ({ label: "   " + t("td_" + k), checked: th === k, disabled: th === "off", onClick: () => set(tk, k) })),
       { label: t("tdWave"), checked: d.wave, onClick: () => set("wave", !d.wave) },
       { label: t("tdVNames"), checked: d.vnames, onClick: () => set("vnames", !d.vnames) },
       { label: t("tdANames"), checked: d.anames, onClick: () => set("anames", !d.anames) },
@@ -408,6 +460,89 @@ export class Timeline {
       { label: t("tdExpand"), checked: d.tall, onClick: () => set("tall", true) },
       { label: t("tdMinimize"), checked: !d.tall, onClick: () => set("tall", false) },
     ]);
+  }
+
+  // The two looks, as menu items (the wrench menu and View → Timeline look).
+  lookItems(indent = "") {
+    return [
+      { label: indent + "ET-MOTION", checked: !this.classic, onClick: () => this.setLook("etm") },
+      { label: indent + t("tlLookClassic"), checked: this.classic, onClick: () => this.setLook("classic") },
+    ];
+  }
+
+  // What the fx badge shows: "none", "intr" (motion, opacity, blend or keyframes changed), "fx"
+  // (effects, colour, sound effects) or "both".
+  fxState(c) {
+    const intr = !!(c.motion || c.push || c.keys || c.stab?.on || (c.opacity !== undefined && c.opacity !== 100) || (c.blend && c.blend !== "normal"));
+    const fx = !!(c.grade || c.fx?.length || c.vfx?.length || c.afx?.length);
+    return intr && fx ? "both" : fx ? "fx" : intr ? "intr" : "none";
+  }
+
+  drawClipClassic(g, r, c, sel) {
+    const p = this.store.project;
+    const x0 = this.x(c.start), x1 = this.x(c.start + c.dur);
+    const y = r.y + 1, h = r.h - 2, w = Math.max(2, x1 - x0);
+    const kind = r.track.kind, media = p.media[c.media], sound = isSoundKind(kind);
+    const nest = p.nests?.[c.nest || media?.nest];
+    let label = LABEL.video;
+    if (c.type === "adjust") label = LABEL.adjust;
+    else if (nest || c.type === "nest") label = LABEL.nest;
+    else if (sound) label = LABEL.audio;
+    else if (kind === "caption") label = LABEL.caption;
+    else if (kind === "overlay") label = c.type === "title" || c.type === "shape" ? LABEL.graphic : c.type === "3d" ? LABEL.obj3d : LABEL.light;
+    else if (media?.kind === "image") label = LABEL.still;
+    // sound clips are dark with the waveform in the label colour; the rest is the label colour
+    g.fillStyle = sound ? shade(label, 0.4) : label;
+    g.fillRect(x0, y, w, h);
+    if (sel) { g.fillStyle = "rgba(255,255,255,.3)"; g.fillRect(x0, y, w, h); }
+    g.save();
+    g.beginPath(); g.rect(x0, y, w, h); g.clip();
+    // the name strip on top keeps the label colour; pictures go under it
+    const nameX = x0 + 4, mode = this.thumbMode();
+    if (isVideoKind(kind) && media && !nest && mode !== "off" && h > 30) this.drawThumbs(g, c, media, x0, y + 15, w, h - 15, mode, false);
+    if (sound && media && this.disp.wave) this.drawWave(g, c, media, x0, y + 14, w, h - 15, label);
+    if (kind === "caption") {
+      g.fillStyle = CL.text; g.font = `11px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      if (w > 14) g.fillText(String(c.text || "").replace(/\s+/g, " "), x0 + 5, y + h / 2, w - 8);
+    } else if (w > 14 && (sound ? this.disp.anames : this.disp.vnames)) {
+      // fx badge, then the name (a speed change follows it in brackets)
+      const st = this.fxState(c);
+      let x = nameX;
+      if (w > 34 && kind !== "overlay" || c.afx?.length || c.fx?.length) {
+        const [bg, fg] = FX_BADGE[st];
+        g.fillStyle = bg; rr(g, x, y + 2, 15, 11, 2); g.fill();
+        g.fillStyle = fg; g.font = `italic 700 9px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillText("fx", x + 7.5, y + 8);
+        x += 19;
+      }
+      let name = media?.name || "";
+      if (kind === "overlay") name = c.type === "title" ? (c.text1 || t("title")) : c.type === "3d" ? "3D · " + label3d(c, p, t) : c.type === "shape" ? t("shk_" + (c.sh?.kind || "rect")) : c.type === "nest" ? "" : (c.preset || t("light")).replace(/_/g, " ");
+      if (nest) name = nest.name + (media?.pending ? " · " + t("making") : "");
+      if (c.type === "adjust") name = t("adjustLayer");
+      if (c.sound) name = "♪ " + name;
+      if (c.speed && c.speed !== 1) name += ` [${Math.round(c.speed * 100)}%]`;
+      g.fillStyle = sound ? "#e4e4e4" : CL.text; g.font = `11px ${FONT}`; g.textAlign = "left"; g.textBaseline = "middle";
+      g.fillText(name, x, y + 8, Math.max(0, x0 + w - x - 3));
+    }
+    if (kind === "overlay" && c.type === "light" && h > 16) {
+      const pal = PALETTES[lightParams(c).pal] || PALETTES.warm;
+      const gr = g.createLinearGradient(x0, 0, x0 + w, 0);
+      pal.forEach((col, i) => gr.addColorStop(i / (pal.length - 1), col));
+      g.fillStyle = gr; g.fillRect(x0, y + h - 4, w, 4);
+    }
+    if (c.keys) {
+      const ky = y + h - 6;
+      g.fillStyle = sound ? "#f0f0f0" : "#1a1a1a";
+      for (const kt of keyTimes(c)) {
+        if (kt < c.start - 1e-6 || kt > c.start + c.dur + 1e-6) continue;
+        const kx = this.x(kt);
+        g.beginPath(); g.moveTo(kx, ky - 3.5); g.lineTo(kx + 3.5, ky); g.lineTo(kx, ky + 3.5); g.lineTo(kx - 3.5, ky); g.closePath(); g.fill();
+      }
+    }
+    g.restore();
+    g.lineWidth = 1;
+    g.strokeStyle = sel ? "#ffffff" : "rgba(0,0,0,.55)";
+    g.strokeRect(Math.round(x0) + 0.5, Math.round(y) + 0.5, Math.max(1, Math.round(w) - 1), Math.round(h) - 1);
   }
 
   drawClip(g, r, c, sel) {
@@ -420,13 +555,14 @@ export class Timeline {
     if (kind === "overlay") color = c.type === "title" ? COL.title : c.type === "3d" ? COL.obj3d : c.type === "shape" ? COL.shape : COL.light;
     const nest = p.nests?.[c.nest || media?.nest];
     if (nest) color = COL.nest;
+    if (c.type === "adjust") color = COL.adjust;
     g.fillStyle = color;
     g.fillRect(x0, y, w, h);
     g.save();
     g.beginPath(); g.rect(x0, y, w, h); g.clip();
     const bar = kind === "caption" ? 0 : 18;
     const bodyY = y + bar, bodyH = h - bar;
-    if (isVideoKind(kind) && media && bodyH > 10 && this.disp.thumbs !== "off") this.drawThumbs(g, c, media, x0, bodyY, w, bodyH);
+    if (isVideoKind(kind) && media && bodyH > 10 && this.disp.thumbs !== "off") this.drawThumbs(g, c, media, x0, bodyY, w, bodyH, this.disp.thumbs);
     if ((kind === "music" || kind === "audio") && media && this.disp.wave) this.drawWave(g, c, media, x0, bodyY + 1, w, bodyH - 2, COL.wave);
     if (kind === "overlay" && c.type === "light") {
       const pal = PALETTES[lightParams(c).pal] || PALETTES.warm;
@@ -452,6 +588,7 @@ export class Timeline {
       let label = media?.name || "";
       if (kind === "overlay") label = c.type === "title" ? (c.text1 || t("title")) : c.type === "3d" ? "3D · " + label3d(c, p, t) : c.type === "shape" ? t("shk_" + (c.sh?.kind || "rect")) : (c.preset || t("light")).replace(/_/g, " ");
       if (nest) label = "⧉ " + nest.name + (media?.pending ? " · " + t("making") : "");
+      if (c.type === "adjust") label = t("adjustLayer");
       if (c.afx?.length) tags.push("fx");
       let x = x0 + 5;
       g.font = `12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
@@ -501,16 +638,17 @@ export class Timeline {
     }
   }
 
-  drawThumbs(g, c, media, x0, y, w, h) {
+  // Thumbnails of a video clip (mode: head, headtail or continuous); gives the head picture's width.
+  drawThumbs(g, c, media, x0, y, w, h, mode, wave = true) {
     const scan = this.store.scanNow(media);
-    if (!scan) { this.store.scan(media).then((s) => s && this.invalidate()); return; }
-    if (!scan.thumbs?.length) return;
+    if (!scan) { this.store.scan(media).then((s) => s && this.invalidate()); return 0; }
+    if (!scan.thumbs?.length) return 0;
     const th = h, tw = Math.max(16, (th * 16) / 9);
-    if (this.disp.thumbs === "head" || this.disp.thumbs === "headtail") {
+    if (mode === "head" || mode === "headtail") {
       const one = (xx, st) => { const im = this.image(`/api/thumb/${media.key}/${nearest(scan.thumbs, st).n}`); if (im) g.drawImage(im, xx, y, tw, th); };
       one(x0, c.in || 0);
-      if (this.disp.thumbs === "headtail" && w > tw * 2) one(x0 + w - tw, (c.in || 0) + c.dur * (c.speed || 1) - 0.05);
-      return;
+      if (mode === "headtail" && w > tw * 2) one(x0 + w - tw, (c.in || 0) + c.dur * (c.speed || 1) - 0.05);
+      return Math.min(tw, w);
     }
     const left = Math.max(x0, HEAD - tw), right = Math.min(x0 + w, this.W);
     const first = Math.max(0, Math.floor((left - x0) / tw));
@@ -521,7 +659,8 @@ export class Timeline {
       const im = this.image(`/api/thumb/${media.key}/${near.n}`);
       if (im) g.drawImage(im, xx, y, tw, th);
     }
-    if (c.sound && scan.rms?.length) { g.globalAlpha = 0.9; this.drawWave(g, c, media, x0, y + h * 0.55, w, h * 0.45, "rgba(120,255,190,.8)"); g.globalAlpha = 1; }
+    if (wave && c.sound && scan.rms?.length) { g.globalAlpha = 0.9; this.drawWave(g, c, media, x0, y + h * 0.55, w, h * 0.45, "rgba(120,255,190,.8)"); g.globalAlpha = 1; }
+    return 0;
   }
 
   drawWave(g, c, media, x0, y, w, h, color) {
@@ -900,7 +1039,12 @@ export class Timeline {
   // A file dragged from the Project panel: placed on the track under the mouse (overwrite).
   drop(e) {
     e.preventDefault();
-    if (isFxDrag(e)) { const hh = this.hit(e); if (hh.clip && isVideoKind(hh.row.track.kind)) { dropFx(this.store, hh.clip.id); this.store.select([hh.clip.id]); } return; }
+    if (isFxDrag(e)) {
+      const hh = this.hit(e), onClip = hh.clip && isVideoKind(hh.row.track.kind);
+      this.fxHover = null; this.invalidate();
+      dropFx(this.store, onClip ? hh.clip.id : null, this.snapT(Math.max(0, hh.t ?? 0)));
+      return;
+    }
     const tpl = e.dataTransfer.getData("etm/title");
     if (tpl) { const h = this.hit(e); this.dropAt = null; this.invalidate(); try { const x = JSON.parse(tpl); this.onTitleDrop?.(x, this.snapT(h.t ?? 0)); } catch { /* not ours */ } return; }
     const id = e.dataTransfer.getData("etm/media");

@@ -441,6 +441,56 @@ route("GET", "/api/projects/:id/exports/:file", (req, q, { id, file }, res) => {
   sendFile(req, res, path.join(projects.dir(id), "exports", name));
 });
 
+// ---------- Home: the plans (a to-do list per project) and the Inspiration board ----------
+const homeFile = () => path.join(settings.dataDir, "home.json");
+const inspDir = () => path.join(settings.dataDir, "inspiration");
+const PIC_RE = /^[a-f0-9]{16}\.(jpe?g|png|webp|gif|bmp)$/i;
+function loadHome() {
+  const d = readJson(homeFile()) || {};
+  return { plans: d.plans && typeof d.plans === "object" && !Array.isArray(d.plans) ? d.plans : {}, ideas: Array.isArray(d.ideas) ? d.ideas : [] };
+}
+route("GET", "/api/home", () => loadHome());
+route("PUT", "/api/home", async (req) => {
+  const b = await readJsonBody(req);
+  const d = loadHome();
+  if (b.plans && typeof b.plans === "object" && !Array.isArray(b.plans)) d.plans = b.plans;
+  if (Array.isArray(b.ideas)) d.ideas = b.ideas;
+  const tmp = homeFile() + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(d, null, 1));
+  fs.renameSync(tmp, homeFile());
+  // pictures no idea uses any more are deleted (not ones copied in the last minutes: their idea may be on its way)
+  const used = new Set(d.ideas.map((x) => x?.file).filter(Boolean));
+  try {
+    for (const f of fs.readdirSync(inspDir())) {
+      const full = path.join(inspDir(), f);
+      if (PIC_RE.test(f) && !used.has(f) && Date.now() - fs.statSync(full).mtimeMs > 10 * 60 * 1000) fs.rmSync(full, { force: true });
+    }
+  } catch { /* no folder yet */ }
+  return { ok: true };
+});
+// A picture from the computer for the Inspiration board: a copy is kept, so it stays when the file moves.
+route("POST", "/api/home/picture", async (req) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  const f = path.resolve(String(b.path || ""));
+  const ext = (f.match(/\.(jpe?g|png|webp|gif|bmp)$/i) || [])[1];
+  if (!ext) throw new HttpError(400, "Not a picture");
+  let st;
+  try { st = fs.statSync(f); } catch { throw new HttpError(404, "File not found"); }
+  if (!st.isFile() || st.size > 60 * 1024 * 1024) throw new HttpError(400, "Not a picture");
+  fs.mkdirSync(inspDir(), { recursive: true });
+  const file = Array.from({ length: 16 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("") + "." + ext.toLowerCase();
+  fs.copyFileSync(f, path.join(inspDir(), file));
+  const now = new Date();
+  fs.utimesSync(path.join(inspDir(), file), now, now);
+  return { file };
+});
+route("GET", "/api/home/picture/:file", (req, q, { file }, res) => {
+  const name = decodeURIComponent(file);
+  if (!PIC_RE.test(name)) throw new HttpError(400, "Bad name");
+  sendFile(req, res, path.join(inspDir(), name), { cache: "max-age=86400" });
+});
+
 // The text of a timeline file (XML, FCPXML, EDL, OTIO) picked in the file browser, for File → Import timeline.
 route("POST", "/api/read-timeline", async (req) => {
   pcOnly(req);

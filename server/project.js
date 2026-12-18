@@ -59,6 +59,9 @@ export class Projects {
     if (!p) throw Object.assign(new Error("Project not found"), { status: 404 });
     // older projects had one overlay track: add the titles track above it
     if (!p.tracks.some((t) => t.id === "t1")) p.tracks.unshift({ id: "t1", kind: "overlay", name: "T", clips: [] });
+    // cinema bars switched on at no size (the old default switch) are off: they are added from Effects now
+    const b = p.settings?.bars;
+    if (b?.on && !b.ratio && !(Number(b.pct) > 0)) b.on = false;
     return p;
   }
 

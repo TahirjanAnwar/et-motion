@@ -199,30 +199,6 @@ export function exportDialog(store, jobsBar, info) {
   m.body.append(h("p", { class: "dim" }, t("exportHelp")), sel, h("div", { class: "row end" }, go), status);
 }
 
-// ---------- projects ----------
-export async function projectsDialog(openProject, { mustPick = false } = {}) {
-  const m = modal(t("projects"), { wide: true });
-  const list = h("div", { class: "proj-list" });
-  const refresh = async () => {
-    const items = await get("/api/projects");
-    list.replaceChildren(...items.map((it) => h("div", { class: "proj-item" },
-      h("button", { class: "proj-open", onclick: () => { m.close(it.id); } }, h("b", { dir: "auto" }, it.name), h("span", { class: "dim small" }, new Date(it.modified).toLocaleString())),
-      h("button", { class: "icon-btn", title: t("delete"), onclick: async () => { if (await confirmBox(t("deleteProjectQ", { name: it.name }), t("delete"))) { await api(`/api/projects/${it.id}`, { method: "DELETE" }); refresh(); } } }, "🗑"))));
-    if (!items.length) list.append(h("p", { class: "dim" }, t("noProjects")));
-  };
-  const newBtn = h("button", { class: "primary", onclick: async () => {
-    const name = await promptBox(t("newProject"), t("untitled"), t("create"));
-    if (!name) return;
-    const proj = await post("/api/projects", { name });
-    m.close(proj.id);
-  } }, "＋ " + t("newProject"));
-  m.body.append(h("div", { class: "row" }, newBtn), list);
-  await refresh();
-  const id = await m.done;
-  if (id) await openProject(id);
-  else if (mustPick) return projectsDialog(openProject, { mustPick });
-}
-
 // ---------- phone ----------
 export async function phoneDialog() {
   const m = modal(t("usePhone"));

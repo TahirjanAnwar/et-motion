@@ -371,21 +371,23 @@ async function aiPrep(o, clips, signal) {
   }
 }
 
-export function clipChain(o, clip, track, f0, N, args, out, flat) {
+export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) {
   const { project, projectDir, W, H, fps } = o;
   const media = project.media[clip.media];
   const D = N / fps;
   const idx = inputCount(args);
   const speed = clip.speed || 1;
   const parts = [];
-  if (!media || media.kind === "audio") {
+  const adjust = clip.type === "adjust" && !!below;     // an adjustment layer: its picture is [below]
+  if (!adjust && (!media || media.kind === "audio")) {
     return flat ? `color=c=black:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuv444p10le[${out}]`
       : `color=c=black@0:s=${W}x${H}:r=${fps}:d=${D.toFixed(4)},format=yuva444p10le[${out}]`;
   }
-  if (!fs.existsSync(media.path)) throw new Error("Missing file: " + media.path);
-  const image = media.kind === "image";
+  if (!adjust && !fs.existsSync(media.path)) throw new Error("Missing file: " + media.path);
+  const image = adjust || media.kind === "image";
   let ss = 0, pre = 0;
-  if (image) {
+  if (adjust) parts.push(`[${below}]setpts=PTS-STARTPTS`);
+  else if (image) {
     args.push("-loop", "1", "-framerate", String(fps), "-t", (D + 0.5).toFixed(4), "-i", media.path);
     parts.push(`[${idx}:v]setpts=PTS-STARTPTS`);
   } else {
@@ -401,7 +403,7 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
   // Remove Object / Remove Background, on the source's own pixels
   const ai = image ? null : aiChain(o, clip, media, ss, pre, D, args, out);
   if (ai) parts.push(ai.graph);
-  const fit = fitOf(clip, track) === "fit";
+  const fit = !adjust && fitOf(clip, track) === "fit";
   const keyed = motionKeyed(clip);
   const still = !keyed && hasMotion(clip);
   const opKeys = keysOf(clip, "opacity");
@@ -410,12 +412,12 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
   const vfxOn = hasVfx(clip);
   const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha || vfxOn;
   if (fit) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic`, "format=yuva444p10le", `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`);
-  else parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
+  else if (!adjust) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
   if (clip.push) {
     const t0 = (f0 / fps - clip.start).toFixed(4);
     parts.push(`scale=w='2*trunc(${W}*(1+${PUSH_ZOOM}*clip((t+${t0})/${clip.dur.toFixed(4)},0,1))/2)':h=-2:eval=frame:flags=bicubic`, `crop=${W}:${H}`);
   }
-  const stab = !image && stabChain(o, clip, track, media, f0, N, out, alpha);
+  const stab = !image && !adjust && stabChain(o, clip, track, media, f0, N, out, alpha);
   if (stab) parts.push(...stab);
   if (alpha) parts.push("format=yuva444p10le");
   parts.push(`tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`, `trim=end_frame=${N}`, "setpts=PTS-STARTPTS");
@@ -574,7 +576,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c), cnodes: c.cnodes || null, vfx: c.vfx || null } : null;
+  const desc = (c) => c ? { ...(c.type ? { type: c.type } : {}), in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c), cnodes: c.cnodes || null, vfx: c.vfx || null } : null;
   const layers = (seg.layers || []).map((u) => ({
     c: desc(u.clip), a: u.a, b: u.b, track: u.track.id,
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,
@@ -601,7 +603,7 @@ async function renderSegment(ctx, seg, o, signal) {
       `[la][lb]xfade=transition=${TRANSITIONS[seg.trans]?.[0] || "fade"}:duration=${D.toFixed(4)}:offset=0,format=yuv444p10le[base]`;
   } else if (!seg.clip) graph = black("base");
   else graph = clipChain(o, seg.clip, v1, seg.f0, N, args, "base", true);
-  let last = "base";
+  let last = "base", below = null;
   // the upper video tracks, bottom first
   (seg.layers || []).forEach((u, i) => {
     const n = u.b - u.a, id = `u${i}`;
@@ -614,6 +616,13 @@ async function renderSegment(ctx, seg, o, signal) {
       graph += `;[${id}A]format=gbrap10le,premultiply=inplace=1[${id}pa];[${id}B]format=gbrap10le,premultiply=inplace=1[${id}pb]` +
         `;[${id}pa][${id}pb]xfade=transition=${TRANSITIONS[w.type]?.[0] || "fade"}:duration=${(nw / fps).toFixed(4)}:offset=0` +
         `,unpremultiply=inplace=1,format=yuva444p10le,trim=start_frame=${u.a - w.f0}:end_frame=${u.b - w.f0},setpts=PTS-STARTPTS[${id}x]`;
+    } else if (u.clip.type === "adjust") {
+      // an adjustment layer: the picture made so far, through the layer's colour, effects, Motion and
+      // Opacity, then laid over what it was made from
+      const padS0 = u.a - seg.f0;
+      graph += `;[${last}]split[${id}keep][${id}s0];[${id}s0]trim=start_frame=${padS0}:end_frame=${padS0 + n},setpts=PTS-STARTPTS[${id}src]`;
+      graph += ";" + clipChain(o, u.clip, u.track, u.a, n, args, id + "x", false, id + "src");
+      below = `${id}keep`;
     } else graph += ";" + clipChain(o, u.clip, u.track, u.a, n, args, id + "x", false);
     const padS = u.a - seg.f0, padE = seg.f1 - u.b;
     let top = id + "x";
@@ -622,7 +631,8 @@ async function renderSegment(ctx, seg, o, signal) {
       top = id + "t";
     }
     const bl = u.win ? (u.win.B || u.win.A).blend : u.clip.blend;
-    graph += ";" + compose(o, last, top, bl, id, N, args);
+    graph += ";" + compose(o, below || last, top, bl, id, N, args);
+    below = null;
     last = id;
   });
   const firstOv = args.filter((a) => a === "-i").length;

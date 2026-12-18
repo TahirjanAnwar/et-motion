@@ -32,11 +32,20 @@ fonts, blue values):
   the project name in the middle ("- Edited" until it is saved),
   then the **workspace** switcher, language, 📱 use from my phone, quick export, progress (the jobs
   that run), search (opens Effects), listening volume and full screen.
+- **Home** (the house button, File → Projects): a window over the editor with **New project**, the
+  recent projects (each with how far its plan is), **Inspiration** (your board of notes, links to
+  videos you like, pictures and colour palettes, plus ideas to try; "+ Plan" puts any of them in
+  the open project's plan) and **Plan** (a to-do list per project with due dates; start from the
+  wedding film steps, tick what is done and see the progress). `Esc` goes back to editing.
 - **Workspaces**: Editing, Assembly, Color, Effects, Audio, Captions and Graphics
   (`Alt+Shift+1…6`). Each is a set of panels in groups with tabs. Drag the black gaps to resize
   (double-click one to reset), click a tab to show its panel, use the panel's ≡ menu or `` ` `` to
   maximize it, the ✕ on a tab (or "Close panel" in its ≡ menu) to close it, and Window → any panel
-  to bring it back. Reset the workspace from the switcher.
+  to bring it back. **Drag a tab** to move its panel: onto another tab bar, into a panel, or to a
+  panel's edge to split it in two (a blue box shows where it goes; `Esc` cancels). The mouse wheel
+  over a tab bar slides tabs that don't fit. **Save as new workspace…** (Window menu or the
+  switcher) keeps your layout under your own name; your workspaces can be updated (Save changes),
+  renamed and deleted. Reset the workspace from the switcher.
 - **Program monitor**: timecode (click it to type one), zoom (Fit, 25–200 %), playback resolution
   (Full, 1/2, 1/4), the wrench menu (Exact preview, safe margins, loop), a ruler with In/Out and
   markers, and the buttons: marker, In, Out, go to In, frame back, play, frame forward, go to Out,
@@ -92,7 +101,11 @@ fonts, blue values):
   Filter, Black & White, Tint, Sepia, Leave Color, Change Color, Posterize, Threshold, Solarize,
   Invert, Gaussian Blur, Directional Blur, Lens Distortion, Mirror, RGB Split, Glow, Noise,
   Mosaic, Find Edges, Emboss, Flip, Crop and Edge Feather. The preview and the export give the same
-  picture.
+  picture. **Every item can be clicked or dragged**: an effect, look or transition onto a clip on
+  the timeline (a yellow box shows the clip) or into Effect Controls; a light leak, title or 3D
+  object onto the timeline where it should start; cinema bars anywhere.
+- **Adjustment layer** (Project panel → New item): a clip on an upper track whose colour, effects,
+  Motion and Opacity change everything below it, in the preview and the export.
 - **Transitions** work on every video track (V1, V2, V3…). Click one: it goes on the nearest edit
   to the playhead on the selected clip (or on any unlocked video track). Between two touching clips it is a
   cut transition; at a clip start or end with nothing next to it, the clip fades or wipes in from
@@ -103,10 +116,14 @@ fonts, blue values):
   L / R levels (0 to −57 dB) and loudness M, S, I (LUFS) and TP. The timeline's **Mix** value moves
   the whole mix up or down (also the export's loudness).
 - **Timeline**: the big timecode, then snapping, the captions track, add marker and the wrench
-  (display settings: thumbnails head / head and tail / continuous, waveforms, clip names, expand
-  or minimize all tracks). Scrollbar handles zoom; the wheel over the track names scrolls.
-- **Project / Info / Markers / History** panels: bins by folder, list or icon view with a size
-  slider, search, import, new item (title, light leak, caption), remove a file that is not used,
+  (display settings: **timeline look**, thumbnails head / head and tail / continuous, waveforms,
+  clip names, expand or minimize all tracks). Two looks (also View → Timeline look): **ET-MOTION**
+  and **Classic (colour labels)**: light clips in label colours (video, still, graphics, 3D, light
+  leak, nest, caption, adjustment), dark names, an fx badge, green sound clips with waveforms. Scrollbar handles zoom; the wheel over the track names scrolls.
+- **Project / Info / Markers / History** panels: your own **bins** (New item → Bin; drag files in,
+  right-click a file → Move to bin; double-click a bin in icon view to open it; rename or delete a
+  bin, the files stay) and bins by folder, list or icon view with a size slider, search, import, new
+  item (bin, adjustment layer, title, 3D text, 3D shape, light leak, caption), remove a file that is not used,
   drag files onto the timeline; markers with colours and CSV export; click a history step to go back.
 - **Tools**: Selection `V`, Ripple `B`, Roll `N`, Rate stretch `R`, Razor `C`, Slip `Y`, Slide `U`,
   Hand `H`, Type `T`. Tools that share a button (small triangle) open their list with a right-click
@@ -117,9 +134,10 @@ fonts, blue values):
 - **Select, copy and delete**: click, `Ctrl`-click or `Shift`-click clips, files in the Project
   panel, effects in Effect Controls and nodes on the Color and VFX pages; then `Ctrl+C`, `Ctrl+X`,
   `Ctrl+V`, `Ctrl+Shift+D` (duplicate) or `Delete` / `Backspace`. Only the selected items change.
-  Effects can be dragged from the Effects panel into Effect Controls.
+  Effects can be dragged from the Effects panel onto a clip or into Effect Controls.
 - **Open in folder** (right-click a file in the Project panel): shows the file in Explorer.
-- **Cinema bars** (Effect Controls with nothing selected → sequence settings): picture shape
+- **Cinema bars** (off at first; add them from Effects → Video Effects → Stylize → Cinema bars,
+  remove them with the bin icon on their section in Effect Controls): picture shape
   (2.76, 2.39, 2.35, 2.2, 2, 1.85 or a custom size), position, colour and opacity; drag the yellow
   edges on the Program monitor to size them and the middle to move the opening.
 - **Color page**: the clips of the timeline in a strip, a **node graph** (each node its own grade:

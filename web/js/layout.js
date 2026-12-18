@@ -2,9 +2,12 @@
 // Panels are kept DOM nodes (in #panels while not shown) moved into the groups of the current workspace.
 // Dividers drag (sizes saved per workspace), the active tab is underlined with its ≡ menu, the panel in
 // use has a blue outline, ` maximizes it, and the status bar shows hints.
+// Every tab can be dragged: onto another tab bar (it joins that group), into the middle of a panel, or to
+// one of its edges (the panel is split in two). The changed tree is kept per workspace, and the layout
+// can be saved as a workspace of your own (Window menu), to load, rename, update or delete later.
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
-import { contextMenu } from "./dialogs.js";
+import { contextMenu, promptBox, confirmBox } from "./dialogs.js";
 
 const T = (tabs, active = 0) => ({ tabs, active });
 const H = (size, a, b) => ({ dir: "row", size, a, b });   // side by side
@@ -47,10 +50,17 @@ const TITLES = {
   vfxnodes: "nodes", vfxinspector: "inspector", rsettings: "renderSettings", rqueue: "renderQueue",
 };
 const RAILS = new Set(["tools", "meters"]);   // groups drawn without tabs, only a grip
+const RAIL_W = { tools: TOOLS_W, meters: METERS_W };
+const CUSTOM_KEY = "etm-ws-custom";            // [{id, name}] of the user's own workspaces
+const DEF_KEY = "etm-wsdef-";                  // + id: {tree, closed} as the user saved it
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const goodTree = (n) => !!n && (Array.isArray(n.tabs) || ((n.dir === "row" || n.dir === "col") && goodTree(n.a) && goodTree(n.b)));
+const treeTabs = (n, out = new Set()) => { if (n.tabs) n.tabs.forEach((x) => out.add(x)); else { treeTabs(n.a, out); treeTabs(n.b, out); } return out; };
 
 export class Layout {
   constructor() {
-    this.ws = WORKSPACES[localStorage.getItem("etm-ws")] ? localStorage.getItem("etm-ws") : "editing";
+    try { this.custom = JSON.parse(localStorage.getItem(CUSTOM_KEY) || "[]").filter((x) => x && x.id && x.name); } catch { this.custom = []; }
+    this.ws = this.isWs(localStorage.getItem("etm-ws")) ? localStorage.getItem("etm-ws") : "editing";
     this.page = PAGES[localStorage.getItem("etm-page")] ? localStorage.getItem("etm-page") : "edit";
     this.pageListeners = new Set();
     this.store = document.getElementById("panels");
@@ -67,8 +77,9 @@ export class Layout {
     const hint = document.getElementById("status-hint");
     this.baseHint = "";
     document.addEventListener("mouseover", (e) => {
-      const el = e.target.closest("[title]");
-      hint.textContent = el && el.title ? el.title : this.baseHint;
+      // a title, or a data-hint (shown only here, not as a tooltip: the tabs)
+      const el = e.target.closest("[title], [data-hint]");
+      hint.textContent = el && (el.title || el.dataset.hint) ? el.title || el.dataset.hint : this.baseHint;
     });
     this.build_();
   }
@@ -93,9 +104,76 @@ export class Layout {
   save(patch) { localStorage.setItem(this.key(), JSON.stringify({ ...this.saved(), ...patch })); }
   onPage(fn) { this.pageListeners.add(fn); }
 
+  // ---------- the user's own workspaces ----------
+  isWs(id) { return !!id && (!!WORKSPACES[id] || this.custom.some((x) => x.id === id)); }
+  isCustom(id = this.ws) { return this.custom.some((x) => x.id === id); }
+  wsName(id = this.ws) { return this.custom.find((x) => x.id === id)?.name || t("ws_" + id); }
+  saveCustomList() { localStorage.setItem(CUSTOM_KEY, JSON.stringify(this.custom)); }
+  // The tree and closed panels a workspace starts from (before the changes kept for it).
+  def() {
+    if (this.page !== "edit") return { tree: PAGES[this.page]() };
+    if (WORKSPACES[this.ws]) return { tree: WORKSPACES[this.ws]() };
+    try { const d = JSON.parse(localStorage.getItem(DEF_KEY + this.ws) || "null"); if (d && goodTree(d.tree)) return d; } catch { /* broken: the default */ }
+    return { tree: WORKSPACES.editing() };
+  }
+  // The layout as it is now, sizes and front tabs inside the tree.
+  snapshot() { this.bake(); return { tree: clone(this.tree), closed: [...this.closed] }; }
+  async saveAs() {
+    const name = await promptBox(t("wsSaveAs"), t("wsMine") + " " + (this.custom.length + 1));
+    if (!name) return;
+    const id = "u" + Math.random().toString(16).slice(2, 10);
+    localStorage.setItem(DEF_KEY + id, JSON.stringify(this.snapshot()));
+    this.custom.push({ id, name });
+    this.saveCustomList();
+    this.apply(id);
+    this.onWs?.();
+  }
+  // Keeps the changes made to one of your workspaces as its saved layout (Reset comes back to it).
+  saveChanges() {
+    if (!this.isCustom()) return;
+    localStorage.setItem(DEF_KEY + this.ws, JSON.stringify(this.snapshot()));
+    localStorage.removeItem(this.key());
+    this.build_();
+  }
+  async renameWs(id = this.ws) {
+    const w = this.custom.find((x) => x.id === id);
+    if (!w) return;
+    const name = await promptBox(t("wsRename"), w.name);
+    if (!name) return;
+    w.name = name;
+    this.saveCustomList();
+    this.onWs?.();
+  }
+  async deleteWs(id = this.ws) {
+    const w = this.custom.find((x) => x.id === id);
+    if (!w || !(await confirmBox(t("wsDeleteAsk", { name: w.name }), t("wsDelete")))) return;
+    this.custom = this.custom.filter((x) => x.id !== id);
+    this.saveCustomList();
+    localStorage.removeItem(DEF_KEY + id);
+    localStorage.removeItem("etm-dock-" + id);
+    if (this.ws === id) this.apply("editing");
+    this.onWs?.();
+  }
+  // Menu items for the workspaces (the Window menu and the workspace switch).
+  wsItems(indent = "", setWs) {
+    const pick = (k) => (setWs ? setWs(k) : this.apply(k));
+    return [
+      ...Object.keys(WORKSPACES).map((k, i) => ({ label: indent + t("ws_" + k), checked: k === this.ws, hint: indent ? undefined : `Alt+Shift+${i + 1}`, onClick: () => pick(k) })),
+      ...this.custom.map((x) => ({ label: indent + x.name, checked: x.id === this.ws, onClick: () => pick(x.id) })),
+      { sep: true },
+      { label: indent + t("wsSaveAs"), disabled: this.page !== "edit", onClick: () => this.saveAs() },
+      ...(this.isCustom() ? [
+        { label: indent + t("wsSaveChanges"), disabled: this.page !== "edit", onClick: () => this.saveChanges() },
+        { label: indent + t("wsRename"), onClick: () => this.renameWs() },
+        { label: indent + t("wsDelete"), onClick: () => this.deleteWs() },
+      ] : []),
+      { label: indent + t("resetWorkspace"), onClick: () => this.resetWorkspace() },
+    ];
+  }
+
   // A workspace of the Edit page (choosing one goes to the Edit page).
   apply(name, save = true) {
-    this.ws = WORKSPACES[name] ? name : "editing";
+    this.ws = this.isWs(name) ? name : "editing";
     if (save) { localStorage.setItem("etm-ws", this.ws); this.setPage("edit", false); }
     this.build_();
   }
@@ -110,16 +188,17 @@ export class Layout {
   build_() {
     document.body.dataset.ws = this.ws;
     document.body.dataset.page = this.page;
-    const st = this.saved();
+    const st = this.saved(), def = this.def();
     this.sizes = st.sizes || {};
     this.actives = st.actives || {};
-    this.closed = new Set(st.closed || []);   // panels closed with their tab's ✕ (Window menu brings them back)
-    // park every panel, then build the tree
+    this.closed = new Set(st.closed || def.closed || []);   // panels closed with their tab's ✕ (Window menu brings them back)
+    // park every panel, then build the tree (the one changed by dragging tabs, else the workspace's own)
     for (const el of this.root.querySelectorAll(".panel-c")) this.store.append(el);
     this.root.replaceChildren();
     this.groups = [];
     this.focused = null;
-    this.tree = this.page === "edit" ? WORKSPACES[this.ws]() : PAGES[this.page]();
+    this.tree = goodTree(st.tree) ? st.tree : clone(def.tree);
+    this.placed = treeTabs(this.tree);
     this.root.append(this.build(this.tree, "r"));
     for (const g of this.groups) this.renderTabs(g);
     const first = this.groups.find((g) => g.tabs.includes("timeline")) || this.groups[0];
@@ -180,18 +259,26 @@ export class Layout {
 
   group(node, path) {
     const tabs = node.tabs.filter((id) => !this.closed.has(id));
-    for (const x of this.extra) if (node.tabs.includes(x.near) && !tabs.includes(x.id) && !this.closed.has(x.id)) tabs.push(x.id);
+    for (const x of this.extra) if (node.tabs.includes(x.near) && !this.placed.has(x.id) && !tabs.includes(x.id) && !this.closed.has(x.id)) tabs.push(x.id);
     const rail = tabs.length === 1 && RAILS.has(tabs[0]);
     const el = document.createElement("section");
     el.className = "pane" + (rail ? " rail" : "");
     el.dataset.panels = tabs.join(" ");
     const nav = document.createElement("nav");
     nav.className = "pane-tabs";
+    // tabs that don't fit: the mouse wheel slides them sideways
+    nav.addEventListener("wheel", (e) => {
+      if (nav.scrollWidth <= nav.clientWidth + 1) return;
+      e.preventDefault();
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const rtl = getComputedStyle(nav).direction === "rtl";
+      nav.scrollLeft += (rtl ? -1 : 1) * (e.deltaMode === 1 ? d * 30 : d);
+    }, { passive: false });
     const body = document.createElement("div");
     body.className = "pane-body";
     el.append(nav, body);
-    const saved = this.actives[path];
-    const g = { el, nav, body, node, path, tabs, rail, active: tabs.includes(saved) ? saved : tabs[node.active] || tabs[0] };
+    const want = this.actives[path] ?? node.tabs[node.active || 0];
+    const g = { el, nav, body, node, path, tabs, rail, active: tabs.includes(want) ? want : tabs[0] };
     for (const id of tabs) { const p = this.panel(id); if (p) body.append(p); }
     this.groups.push(g);
     return el;
@@ -205,11 +292,16 @@ export class Layout {
   renderTabs(g) {
     g.nav.replaceChildren();
     if (g.rail) {
-      g.nav.append(Object.assign(document.createElement("span"), { className: "grip", textContent: "⋯" }));
+      const grip = Object.assign(document.createElement("span"), { className: "grip", textContent: "⋯" });
+      grip.dataset.hint = t("dragTabHint");
+      grip.addEventListener("pointerdown", (e) => this.tabDrag(e, g, g.tabs[0]));
+      g.nav.append(grip);
     } else {
       for (const id of g.tabs) {
         const b = document.createElement("button");
         b.dataset.tab = id;
+        b.dataset.hint = t("dragTabHint");
+        b.addEventListener("pointerdown", (e) => this.tabDrag(e, g, id));
         b.className = id === g.active ? "on" : "";
         b.append(Object.assign(document.createElement("span"), { className: "tab-name", textContent: this.title(id) }));
         if (id === g.active) {
@@ -233,6 +325,13 @@ export class Layout {
       }
     }
     for (const id of g.tabs) this.panel(id)?.classList.toggle("on", id === g.active);
+    // the front tab is always in sight
+    const on = g.nav.querySelector("button.on");
+    if (on && g.nav.scrollWidth > g.nav.clientWidth) {
+      const n = g.nav.getBoundingClientRect(), b = on.getBoundingClientRect();
+      if (b.left < n.left) g.nav.scrollLeft -= n.left - b.left + 8;
+      else if (b.right > n.right) g.nav.scrollLeft += b.right - n.right + 8;
+    }
     if (!g.tabs.length && !g.rail) g.nav.append(Object.assign(document.createElement("span"), { className: "tab-empty", textContent: t("panelsClosed") }));
   }
 
@@ -308,13 +407,123 @@ export class Layout {
     window.dispatchEvent(new Event("resize"));
   }
 
-  // A plugin's panel: a tab in the group of `near` (the Project panel).
+  // A plugin's panel: a tab in the group of `near` (the Project panel), or where it was dragged to.
   addPanel(id, title, el, near = "project") {
     el.classList.add("panel-c");
     el.dataset.panel = id;
     this.store.append(el);
     this.extra.push({ id, title, near });
-    const g = this.groupOf(near);
-    if (g && !this.closed.has(id)) { g.tabs.push(id); g.body.append(el); this.renderTabs(g); }
+    if (this.closed.has(id)) return;
+    const g = this.groupOf(id) || this.groupOf(near);
+    if (!g) return;
+    if (!g.tabs.includes(id)) g.tabs.push(id);
+    g.body.append(el);
+    this.renderTabs(g);
+  }
+
+  // ---------- moving panels by dragging their tabs ----------
+  // Puts the sizes and front tabs into the tree itself (they are kept by place, which a move changes).
+  bake() {
+    const walk = (n, path) => {
+      if (n.tabs) return;
+      if (this.sizes[path] !== undefined) n.size = this.sizes[path];
+      walk(n.a, path + "a"); walk(n.b, path + "b");
+    };
+    walk(this.tree, "r");
+    for (const g of this.groups) { const i = g.node.tabs.indexOf(g.active); if (i >= 0) g.node.active = i; }
+    this.sizes = {}; this.actives = {};
+  }
+
+  tabDrag(e, g, id) {
+    if (e.button !== 0 || !id || e.target.closest(".tab-close, .tab-menu")) return;
+    const x0 = e.clientX, y0 = e.clientY;
+    let on = false, zone = null, ghost = null;
+    const box = Object.assign(document.createElement("div"), { className: "dock-drop" });
+    const mv = (ev) => {
+      if (!on) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
+        on = true;
+        ghost = Object.assign(document.createElement("div"), { className: "dock-ghost", textContent: this.title(id) });
+        document.body.append(box, ghost);
+        document.body.classList.add("dock-dragging");
+      }
+      ghost.style.left = ev.clientX + 14 + "px"; ghost.style.top = ev.clientY + 10 + "px";
+      zone = this.dropZone(ev.clientX, ev.clientY, g, id);
+      box.style.display = zone ? "block" : "none";
+      if (zone) Object.assign(box.style, { left: zone.r.left + "px", top: zone.r.top + "px", width: zone.r.width + "px", height: zone.r.height + "px" });
+    };
+    const end = (drop) => {
+      window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", key, true);
+      box.remove(); ghost?.remove(); document.body.classList.remove("dock-dragging");
+      if (on && drop && zone) this.moveTab(id, g, zone);
+    };
+    const up = () => end(true);
+    const key = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); end(false); } };
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); window.addEventListener("keydown", key, true);
+  }
+
+  // Where a dragged tab would go: {g, where: "tabs" | "center" | "left" | "right" | "top" | "bottom", before, r}
+  dropZone(x, y, src, id) {
+    const pane = document.elementFromPoint(x, y)?.closest(".pane");
+    const g = pane && this.groups.find((q) => q.el === pane);
+    if (!g || pane.classList.contains("maxed")) return null;
+    const alone = src === g && src.tabs.length <= 1;
+    const nr = g.nav.getBoundingClientRect();
+    if (!g.rail && y <= nr.bottom) {
+      if (alone) return null;
+      const btn = [...g.nav.querySelectorAll("button[data-tab]")].find((b) => { const r = b.getBoundingClientRect(); return x < r.left + r.width / 2; });
+      const before = btn?.dataset.tab || null;
+      if (before === id) return null;
+      return { g, where: "tabs", before, r: btn ? { left: btn.getBoundingClientRect().left - 2, top: nr.top, width: 4, height: nr.height } : nr };
+    }
+    const r = pane.getBoundingClientRect();
+    const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
+    const d = { left: fx, right: 1 - fx, top: fy, bottom: 1 - fy };
+    const side = Object.keys(d).reduce((a, b) => (d[b] < d[a] ? b : a));
+    if (d[side] > 0.28) {
+      if (src === g) return null;
+      return { g, where: "center", r };
+    }
+    if (alone) return null;
+    const half = { left: { left: r.left, top: r.top, width: r.width / 2, height: r.height }, right: { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height },
+      top: { left: r.left, top: r.top, width: r.width, height: r.height / 2 }, bottom: { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 } }[side];
+    return { g, where: side, r: half };
+  }
+
+  moveTab(id, src, zone) {
+    this.bake();
+    const sn = src.node, tn = zone.g.node;
+    const i0 = sn.tabs.indexOf(id);
+    if (i0 >= 0) sn.tabs.splice(i0, 1);
+    if (zone.where === "tabs" || zone.where === "center") {
+      const i = zone.before ? tn.tabs.indexOf(zone.before) : -1;
+      if (i >= 0) tn.tabs.splice(i, 0, id); else tn.tabs.push(id);
+      tn.active = tn.tabs.indexOf(id);
+    } else {
+      // the target group becomes a split: the moved panel on the side it was dropped, the group on the other
+      const row = zone.where === "left" || zone.where === "right";
+      const rtl = getComputedStyle(this.root).direction === "rtl";
+      const first = zone.where === "top" || (zone.where === "left") !== rtl;
+      const leaf = { tabs: [id], active: 0 };
+      const old = { ...tn };
+      for (const k of Object.keys(tn)) delete tn[k];
+      const w = RAIL_W[id];
+      const size = w && row ? (first ? { first: w } : { second: w }) : 0.5;
+      Object.assign(tn, { dir: row ? "row" : "col", size, a: first ? leaf : old, b: first ? old : leaf });
+    }
+    // a group left with no open panel goes away: the split that held it becomes its other side
+    if (sn !== tn && !sn.tabs.some((x) => !this.closed.has(x))) this.prune(sn);
+    this.closed.delete(id);
+    this.save({ tree: this.tree, sizes: {}, actives: {}, closed: [...this.closed] });
+    this.build_();
+  }
+
+  prune(node) {
+    const find = (n) => (n.tabs ? null : n.a === node || n.b === node ? n : find(n.a) || find(n.b));
+    const parent = find(this.tree);
+    if (!parent) return;
+    const other = parent.a === node ? parent.b : parent.a;
+    for (const k of Object.keys(parent)) delete parent[k];
+    Object.assign(parent, other);
   }
 }

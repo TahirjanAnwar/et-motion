@@ -353,6 +353,11 @@ export class PictureGL {
       gl.useProgram(this.prog);
       gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t);
       flip = 1;
+    } else if (L.adjust) {
+      // an adjustment layer: its picture is what is below it (the frame buffer drawn so far)
+      if (!this.below) return false;
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.below.tex);
+      flip = 1;
     } else {
       gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.tex[i]);
       try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source); } catch { return false; }
@@ -440,6 +445,7 @@ export class PictureGL {
     let src = 0;
     stack.forEach((item, k) => {
       const pair = item.pair || [item];
+      this.below = this.fbo[src];
       pair.forEach((L, i) => {
         if (!this.setLayer(i, L)) { gl.uniform1i(this.u["empty" + (i ? "B" : "A")], 1); }   // cannot read it: leave it out
       });
@@ -455,6 +461,7 @@ export class PictureGL {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       src = 1 - src;
     });
+    this.below = null;
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.blank);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return true;

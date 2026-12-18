@@ -39,9 +39,10 @@ export class EffectsBrowser {
     const look = (id) => ({ name: t("look_" + id), sw: swatch(LOOKS[id]), ...this.act(t("look_" + id), (c) => { c.grade = { ...(c.grade || {}), look: id, lookAmt: c.grade?.lookAmt ?? 100 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), look: id }; }) });
     // the older one-click items, shown first in their group
     const extra = {
-      colorFx: [{ name: t("lumetri"), run: () => this.a.openLumetri() }, { name: t("look_blackWhite"), run: () => look("blackWhite").run() }],
+      colorFx: [{ name: t("lumetri"), sel: true, run: () => this.a.openLumetri() }, look("blackWhite")],
       blur: [{ name: t("sharpen"), ...this.act(t("sharpen"), (c) => { c.grade = { ...(c.grade || {}), sharpen: 40 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), sharpen: 40 }; }) }],
       stylize: [
+        { name: t("cinemaBarsFx"), run: () => this.a.addBars?.() },
         { name: t("vignette"), ...this.act(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
         { name: t("fadedFilm"), ...this.act(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
       ],
@@ -74,14 +75,14 @@ export class EffectsBrowser {
         ] },
       ] },
       { id: "transitions", name: t("fxTransitions"), groups: Object.entries(TRANSITION_GROUPS).map(([g, ids]) => ({
-        id: g, name: t("tg_" + g), items: ids.map((id) => ({ name: t("tr_" + id), tr: id, run: () => this.a.addTransition(id) })),
+        id: g, name: t("tg_" + g), items: ids.map((id) => ({ name: t("tr_" + id), tr: id, run: () => this.a.addTransition(id), drop: (tm) => this.a.addTransition(id, tm) })),
       })) },
-      { id: "lights", name: t("fxLights"), items: Object.keys(LIGHTS).map((k) => ({ name: k.replace(/_/g, " "), sw: `linear-gradient(90deg, ${PALETTES[LIGHTS[k].pal].join(",")})`, run: () => this.a.addLight(k) })) },
-      { id: "titles", name: t("fxTitles"), items: Object.keys(TITLE_STYLES).map((k) => ({ name: t("ts_" + k), run: () => this.a.addTitle(k) })) },
+      { id: "lights", name: t("fxLights"), items: Object.keys(LIGHTS).map((k) => ({ name: k.replace(/_/g, " "), sw: `linear-gradient(90deg, ${PALETTES[LIGHTS[k].pal].join(",")})`, run: () => this.a.addLight(k), at: (tm) => this.a.addLight(k, tm) })) },
+      { id: "titles", name: t("fxTitles"), items: Object.keys(TITLE_STYLES).map((k) => ({ name: t("ts_" + k), run: () => this.a.addTitle(k), at: (tm) => this.a.addTitle(k, tm) })) },
       { id: "obj3d", name: t("fx3d"), items: [
-        { name: t("text3d"), run: () => this.a.add3d?.({ kind: "text" }) },
-        ...TEMPLATES_3D.map((tp) => ({ name: t("tpl_" + tp.id), run: () => this.a.add3d?.(tp.o3, tp.dur) })),
-        ...SHAPES.map((sh) => ({ name: t("sh_" + sh), run: () => this.a.add3d?.({ kind: "shape", shape: sh }) })),
+        { name: t("text3d"), run: () => this.a.add3d?.({ kind: "text" }), at: (tm) => this.a.add3d?.({ kind: "text" }, undefined, tm) },
+        ...TEMPLATES_3D.map((tp) => ({ name: t("tpl_" + tp.id), run: () => this.a.add3d?.(tp.o3, tp.dur), at: (tm) => this.a.add3d?.(tp.o3, tp.dur, tm) })),
+        ...SHAPES.map((sh) => ({ name: t("sh_" + sh), run: () => this.a.add3d?.({ kind: "shape", shape: sh }), at: (tm) => this.a.add3d?.({ kind: "shape", shape: sh }, undefined, tm) })),
         { name: t("add3dModel") + "…", run: () => this.a.import3d?.() },
       ] },
     ];
@@ -106,10 +107,10 @@ export class EffectsBrowser {
       const body = h("div", { class: "fxb-items" });
       for (const [, node] of groups) body.append(node);
       for (const it of items) {
-        const drag = !!(it.clip || it.sel);
-        const row = h("div", { class: "fxb-item", style: { paddingInlineStart: 34 + depth * 16 + "px" }, title: drag ? t("clickOrDrag") : t("clickToApply"), onclick: () => it.run(), draggable: drag ? "true" : null },
+        // every item can be clicked or dragged (onto a clip, Effect Controls or the timeline)
+        const row = h("div", { class: "fxb-item", style: { paddingInlineStart: 34 + depth * 16 + "px" }, title: t("clickOrDrag"), onclick: () => it.run(), draggable: "true" },
           it.sw ? h("span", { class: "sw", style: { background: it.sw } }) : h("span", { class: "sw fxi", html: icon(it.tr ? "film" : "spark", 12) }), h("span", {}, it.name));
-        if (drag) { row.addEventListener("dragstart", (e) => startFxDrag(e, it)); row.addEventListener("dragend", endFxDrag); }
+        row.addEventListener("dragstart", (e) => startFxDrag(e, it)); row.addEventListener("dragend", endFxDrag);
         body.append(row);
       }
       return h("div", {}, head, body);

@@ -300,7 +300,9 @@ export class Viewer {
     if (l.empty) return { empty: true };
     const { clip: c, media: m, slot, track } = l;
     let source = null, sw = 0, sh = 0;
-    if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
+    // an adjustment layer: its picture is what the tracks below make (gl.js reads it from the frame buffer)
+    if (c.type === "adjust") { if (track.kind === "video") return { empty: true }; source = "below"; sw = this.gl.canvas.width; sh = this.gl.canvas.height; }
+    else if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
     else if (m?.kind === "image") { const im = this.image(m); if (im) { source = im; sw = im.naturalWidth; sh = im.naturalHeight; } }
     if (!source) return null;
     const stack = this.bypass ? [] : gradeStack(lookFor(this.store.project, c, track), c.grade, colorFx(c), c.cnodes);
@@ -371,7 +373,7 @@ export class Viewer {
         light = { P: lightParams(rl, mw / mh, !!f), depth: f ? { img: f.img, w: f.meta.w, h: f.meta.h } : null };
       }
     }
-    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch, sky, light };
+    return { source, adjust: source === "below", sw, sh, fit: source === "below" ? "fill" : fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch, sky, light };
   }
 
   // The picture of result `key` for source time t: {img, meta}, or null while it loads (then the

@@ -4,7 +4,6 @@
 import { keyHint as K } from "./keymap.js";
 import { t, LANG_NAMES, getLang } from "./i18n.js";
 import { h, contextMenu } from "./dialogs.js";
-import { WORKSPACES } from "./layout.js";
 import { setMasterVolume, masterVolume } from "./meter.js";
 import { icon } from "./icons.js";
 
@@ -21,16 +20,13 @@ export function initTopBar(app) {
 
   // ---------- workspaces ----------
   const wsName = $("#ws-name");
-  const showWs = () => { wsName.textContent = t("ws_" + layout.ws).toLocaleUpperCase(getLang()); };
+  const showWs = () => { wsName.textContent = layout.wsName().toLocaleUpperCase(getLang()); };
   app.setWorkspace = (ws) => { layout.apply(ws); showWs(); };
+  layout.onWs = showWs;
   $("#ws-switch").onclick = (e) => {
     e.stopPropagation();
     const [x, y] = below(e.currentTarget);
-    contextMenu(x, y, [
-      ...Object.keys(WORKSPACES).map((k, i) => ({ label: t("ws_" + k), checked: k === layout.ws, hint: `Alt+Shift+${i + 1}`, onClick: () => app.setWorkspace(k) })),
-      { sep: true },
-      { label: t("resetWorkspace"), onClick: () => layout.resetWorkspace() },
-    ]);
+    contextMenu(x, y, layout.wsItems("", app.setWorkspace));
   };
   showWs();
 
@@ -106,6 +102,7 @@ export function initTopBar(app) {
       { label: t("zoomOut"), hint: K("zoomOut"), onClick: () => app.timeline.zoom(1 / 1.4) },
       { label: t("fit"), hint: K("fit"), onClick: () => app.timeline.fit() },
       { sep: true },
+      { label: t("tlLook"), sub: app.timeline.lookItems() },
       { label: t("snap"), hint: K("snap"), checked: app.timeline.snapping, onClick: app.toggleSnap },
       { label: t("exactPreview"), checked: app.viewer.useExact, onClick: () => app.toggleExact(!app.viewer.useExact) },
       { label: t("safeMargins"), checked: app.viewer.el.classList.contains("safe"), onClick: app.toggleSafe },
@@ -115,8 +112,7 @@ export function initTopBar(app) {
     ],
     window: () => [
       { label: t("workspace"), disabled: true },
-      ...Object.keys(WORKSPACES).map((k) => ({ label: "   " + t("ws_" + k), checked: k === layout.ws, onClick: () => app.setWorkspace(k) })),
-      { label: "   " + t("resetWorkspace"), onClick: () => layout.resetWorkspace() },
+      ...layout.wsItems("   ", app.setWorkspace).filter((x) => !x.sep),
       { sep: true },
       ...WINDOW_PANELS.map((x) => { const [key, id = key] = x.split(":"); return { label: layout.title(id), checked: layout.isShown(id), onClick: () => layout.show(id) }; })
         .sort((a, b) => a.label.localeCompare(b.label, getLang())),

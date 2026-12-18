@@ -1,7 +1,7 @@
 // The lower-left panels: Project (bins with thumbnails, list or icon view, search, drag to the
 // timeline), Info, Markers and History.
 import { modelThumb } from "./obj3d.js";
-import { h, toast, browse, contextMenu, confirmBox } from "./dialogs.js";
+import { h, toast, browse, contextMenu, confirmBox, promptBox } from "./dialogs.js";
 import { clipboard } from "./editcmds.js";
 import { post, waitJob } from "./api.js";
 import { t } from "./i18n.js";
@@ -19,6 +19,7 @@ export class ProjectPanel {
     this.view = localStorage.getItem("etm-bin-view") || "list";
     this.zoom = Number(localStorage.getItem("etm-bin-zoom")) || 50;
     this.query = ""; this.closed = new Set(); this.sel = null;
+    this.openBin = null;               // the bin shown in the icon view (null: the top)
     this.sels = new Set();             // the selected files (click, Ctrl+click, Shift+click)
     this.shown = [];                   // the files in the order they are listed (for Shift+click)
     store.on("change", () => { for (const id of [...this.sels]) if (!store.project?.media[id]) this.sels.delete(id); if (this.sel && !store.project?.media[this.sel]) this.sel = null; this.render(); });
@@ -26,13 +27,15 @@ export class ProjectPanel {
     el.addEventListener("contextmenu", (e) => {
       if (e.target.closest("input, textarea")) return;
       e.preventDefault();
+      const binEl = e.target.closest("[data-bin]");
+      if (binEl) { const b = (this.store.project.bins || []).find((x) => x.id === binEl.dataset.bin); if (b) this.binMenu(e.clientX, e.clientY, b); return; }
       const item = e.target.closest("[data-media]");
       if (item && !this.sels.has(item.dataset.media)) this.pick(item.dataset.media, {});
       this.menu(e.clientX, e.clientY);
     });
     el.addEventListener("click", (e) => {
       if (this.boxEnded) { this.boxEnded = false; return; }
-      if (!e.target.closest("[data-media], button, input, .folder, select")) { this.sels.clear(); this.sel = null; this.render(); }
+      if (!e.target.closest("[data-media], [data-bin], button, input, .folder, select")) { this.sels.clear(); this.sel = null; this.render(); }
     });
     this.render();
   }
@@ -71,7 +74,9 @@ export class ProjectPanel {
     if (!p) return;
     const all = Object.values(p.media).sort((a, b) => (a.shotAt || 0) - (b.shotAt || 0) || a.name.localeCompare(b.name));
     const q = this.query.toLowerCase();
-    const list = q ? all.filter((m) => m.name.toLowerCase().includes(q) || folderOf(m.path).toLowerCase().includes(q)) : all;
+    const bins = p.bins || [], binOf = (m) => (m.bin && bins.find((b) => b.id === m.bin)) || null;
+    const list = q ? all.filter((m) => m.name.toLowerCase().includes(q) || folderOf(m.path).toLowerCase().includes(q) || binOf(m)?.name.toLowerCase().includes(q)) : all;
+    if (this.openBin && !bins.some((b) => b.id === this.openBin)) this.openBin = null;
     const search = h("input", { type: "search", value: this.query, placeholder: t("search") });
     search.oninput = () => { this.query = search.value; this.render(); const s = this.el.querySelector("input[type=search]"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); };
     const viewBtn = (v, ic, title) => h("button", { class: "tog" + (this.view === v ? " on" : ""), title, html: icon(ic, 14), onclick: () => { this.view = v; localStorage.setItem("etm-bin-view", v); this.render(); } });
@@ -81,28 +86,46 @@ export class ProjectPanel {
     const scrollBox = h("div", { class: "bin-scroll", style: { "--bz": this.zoom } });
     this.boxSelect(scrollBox);
     if (!all.length) scrollBox.append(h("div", { class: "bin-empty" }, t("noMediaYet")));
-    // bins = the folders the files came from
-    const groups = new Map();
-    for (const m of list) { const f = folderOf(m.path) || t("project"); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(m); }
+    // groups: the bins made in the project first, then the folders the other files came from
+    const groups = [], byKey = new Map();
+    for (const b of bins) { const g = { key: "bin:" + b.id, name: b.name, bin: b, items: [] }; groups.push(g); byKey.set(g.key, g); }
+    for (const m of list) {
+      const b = binOf(m), key = b ? "bin:" + b.id : "dir:" + (folderOf(m.path) || t("project"));
+      if (!byKey.has(key)) { const g = { key, name: key.slice(4), items: [] }; groups.push(g); byKey.set(key, g); }
+      byKey.get(key).items.push(m);
+    }
     const fps = this.store.fps;
     this.shown = [];
-    if (this.view === "list" && list.length) {
+    if (this.view === "list" && (list.length || bins.length)) {
       const table = h("table", { class: "bin-table" },
         h("colgroup", {}, h("col", { style: { width: "46%" } }), h("col", { style: { width: "14%" } }), h("col", { style: { width: "22%" } }), h("col", { style: { width: "18%" } })),
         h("thead", {}, h("tr", {}, h("th", {}, t("colName")), h("th", {}, t("colFps")), h("th", {}, t("colDuration")), h("th", {}, t("colSize")))));
       const body = h("tbody");
-      for (const [folder, items] of groups) {
-        const open = !this.closed.has(folder);
-        body.append(h("tr", { class: "folder", onclick: () => { open ? this.closed.add(folder) : this.closed.delete(folder); this.render(); } },
-          h("td", { colspan: 4 }, h("div", { class: "nm" }, h("span", { class: "lead" }, open ? "▾" : "▸"), h("span", { html: icon("folder", 14) }), h("span", { dir: "auto" }, `${folder} (${items.length})`)))));
+      for (const g of groups) {
+        if (q && !g.items.length) continue;
+        const open = !this.closed.has(g.key);
+        const tr = h("tr", { class: "folder" + (g.bin ? " ubin" : ""), onclick: () => { open ? this.closed.add(g.key) : this.closed.delete(g.key); this.render(); } },
+          h("td", { colspan: 4 }, h("div", { class: "nm" }, h("span", { class: "lead" }, open ? "▾" : "▸"), h("span", { html: icon("folder", 14) }), h("span", { dir: "auto" }, `${g.name} (${g.items.length})`))));
+        if (g.bin) this.binTarget(tr, g.bin.id);
+        body.append(tr);
         if (!open) continue;
-        for (const m of items) { this.shown.push(m.id); body.append(this.row(m, fps)); }
+        for (const m of g.items) { this.shown.push(m.id); body.append(this.row(m, fps)); }
       }
       table.append(body);
       scrollBox.append(table);
-    } else if (list.length) {
+    } else if (list.length || bins.length) {
+      // icon view: the bins as folders, then the files that are in no bin; an open bin shows its files
       const grid = h("div", { class: "bin-grid" });
-      for (const m of list) { this.shown.push(m.id); grid.append(this.tile(m)); }
+      const ob = this.openBin && bins.find((b) => b.id === this.openBin);
+      if (ob) {
+        const back = h("div", { class: "bin-path", onclick: () => { this.openBin = null; this.render(); } }, h("span", { class: "lead" }, "◂"), h("span", { html: icon("folder", 14) }), h("span", { dir: "auto" }, ob.name));
+        this.binTarget(back, null);
+        scrollBox.append(back);
+        for (const m of list.filter((x) => x.bin === ob.id)) { this.shown.push(m.id); grid.append(this.tile(m)); }
+      } else {
+        for (const g of groups.filter((x) => x.bin && (!q || x.items.length))) grid.append(this.binTile(g.bin, g.items.length));
+        for (const m of list.filter((x) => !binOf(x))) { this.shown.push(m.id); grid.append(this.tile(m)); }
+      }
       scrollBox.append(grid);
     }
     // FilmCraft's bottom bar: list / icon view, a size slider, then add, import, new item and delete
@@ -194,6 +217,11 @@ export class ProjectPanel {
       { label: t("openInSource"), disabled: !one || one.kind === "model", onClick: () => this.onOpenSource?.(one) },
       ...(one?.kind === "image" ? [{ label: t("make3dLogo"), onClick: () => this.add3d?.({ kind: "picture", media: one.id, depth: 8, mat: "custom", metal: 0, rough: 40, color: "#ffffff" }) }] : []),
       { label: t("openInFolder"), disabled: !one, onClick: () => this.reveal(one) },
+      { label: t("moveToBin"), disabled: !ids.length, sub: [
+        ...(this.store.project.bins || []).map((b) => ({ label: b.name, checked: ids.every((id) => this.store.project.media[id]?.bin === b.id), onClick: () => this.moveToBin(ids, b.id) })),
+        { label: t("newBin") + "…", onClick: () => this.newBin() },
+        { label: t("outOfBin"), disabled: !ids.some((id) => this.store.project.media[id]?.bin), onClick: () => this.moveToBin(ids, null) },
+      ] },
       { sep: true },
       { label: t("cut"), hint: mod + "X", disabled: !ids.length, onClick: () => this.cmd.cut() },
       { label: t("copy"), hint: mod + "C", disabled: !ids.length, onClick: () => this.cmd.copy() },
@@ -203,6 +231,63 @@ export class ProjectPanel {
       { sep: true },
       { label: t("selectAll"), hint: mod + "A", onClick: () => this.cmd.selectAll() },
       { label: t("importMedia") + "…", onClick: () => this.importDialog() },
+    ]);
+  }
+
+  // ---------- bins (folders made in the project; a file's record keeps its bin's id) ----------
+  // A bin row or tile takes files dragged from the panel (binId null: out of the bin).
+  binTarget(el, binId) {
+    if (binId) el.dataset.bin = binId;
+    el.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("etm/media")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; el.classList.add("drop"); } });
+    el.addEventListener("dragleave", () => el.classList.remove("drop"));
+    el.addEventListener("drop", (e) => {
+      el.classList.remove("drop");
+      const id = e.dataTransfer.getData("etm/media");
+      if (!id) return;
+      e.preventDefault();
+      this.moveToBin(this.sels.has(id) ? this.selectedIds() : [id], binId);
+    });
+  }
+
+  binTile(b, n) {
+    const el = h("div", { class: "tile bin-tile", title: b.name, ondblclick: () => { this.openBin = b.id; this.render(); } },
+      h("div", { class: "tile-pic folder-pic", html: icon("folder", 34) }),
+      h("div", { class: "tile-name", dir: "auto" }, b.name),
+      h("div", { class: "tile-dur" }, t("nItems", { n })));
+    this.binTarget(el, b.id);
+    return el;
+  }
+
+  // File → New item → Bin: a new bin; the selected files go into it.
+  async newBin() {
+    const p = this.store.project;
+    const name = await promptBox(t("binName"), `${t("bin")} ${(p.bins || []).length + 1}`, t("ok"));
+    if (!name) return;
+    const id = "b" + Math.random().toString(16).slice(2, 10), ids = this.selectedIds();
+    this.store.change((pp) => {
+      pp.bins = [...(pp.bins || []), { id, name }];
+      for (const mid of ids) if (pp.media[mid]) pp.media[mid].bin = id;
+    }, { label: t("newBin") });
+    this.closed.delete("bin:" + id);
+    this.render();
+  }
+
+  moveToBin(ids, binId) {
+    if (!ids.length) return;
+    this.store.change((pp) => { for (const id of ids) { const m = pp.media[id]; if (!m) continue; if (binId) m.bin = binId; else delete m.bin; } }, { label: t("moveToBin") });
+  }
+
+  binMenu(x, y, b) {
+    contextMenu(x, y, [
+      { label: t("openBin"), onClick: () => { this.view = "icon"; localStorage.setItem("etm-bin-view", "icon"); this.openBin = b.id; this.render(); } },
+      { label: t("rename") + "…", onClick: async () => {
+        const name = await promptBox(t("binName"), b.name, t("ok"));
+        if (name) this.store.change((pp) => { const x = (pp.bins || []).find((q) => q.id === b.id); if (x) x.name = name; }, { label: t("rename") });
+      } },
+      { label: t("deleteBin"), onClick: () => this.store.change((pp) => {
+        pp.bins = (pp.bins || []).filter((q) => q.id !== b.id);
+        for (const m of Object.values(pp.media)) if (m.bin === b.id) delete m.bin;     // the files stay in the project
+      }, { label: t("deleteBin") }) },
     ]);
   }
 
