@@ -88,6 +88,7 @@ export const COMMANDS = [
 
   ["import", "file", "import", ["Ctrl+I"]],
   ["save", "file", "k_save", ["Ctrl+S"]],
+  ["saveAs", "file", "saveAs", ["Ctrl+Shift+S"]],
   ["quickExport", "file", "quickExport", ["Ctrl+E"]],
   ["exportFrame", "file", "exportFrame", ["Ctrl+Shift+E"]],
   ["versions", "file", "versions", []],

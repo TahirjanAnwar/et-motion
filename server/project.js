@@ -54,6 +54,38 @@ export class Projects {
     return p;
   }
 
+  // File → Save as: a new project with its own name, made from `project` (the timeline as it is now)
+  // or the saved one. Files the project keeps in its own folder (nested sequences, plugin data) are
+  // copied with it; caches, exports and versions are not. The original stays as it was last saved.
+  saveAs(id, name, project) {
+    const src = this.dir(id), from = project || this.load(id);
+    const p = emptyProject(name);
+    const dst = this.dir(p.id);
+    fs.mkdirSync(dst, { recursive: true });
+    for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+      if (!e.isDirectory() || ["cache", "exports", "versions"].includes(e.name)) continue;
+      fs.cpSync(path.join(src, e.name), path.join(dst, e.name), { recursive: true });
+    }
+    // the copied plugin notes (.json) name the old project: they name the new one now
+    const relink = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const f = path.join(dir, e.name);
+        if (e.isDirectory()) relink(f);
+        else if (e.name.endsWith(".json") && fs.statSync(f).size < 64 * 1024 * 1024) {
+          const txt = fs.readFileSync(f, "utf8");
+          if (txt.includes(id)) fs.writeFileSync(f, txt.split(id).join(p.id));
+        }
+      }
+    };
+    relink(dst);
+    // paths into the old project folder now point into the new one
+    const esc = (s) => JSON.stringify(s).slice(1, -1);
+    const json = JSON.stringify(from).split(esc(src + path.sep)).join(esc(dst + path.sep));
+    const next = { ...JSON.parse(json), id: p.id, name: p.name, app: "ET-MOTION", version: PROJECT_VERSION, rev: 1, created: p.created, modified: p.modified };
+    writeJson(path.join(dst, "project.json"), next);
+    return next;
+  }
+
   load(id) {
     const p = readJson(path.join(this.dir(id), "project.json"));
     if (!p) throw Object.assign(new Error("Project not found"), { status: 404 });

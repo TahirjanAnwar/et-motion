@@ -2,11 +2,15 @@
 // clip.keys = { prop: [{t, v, e}] }, sorted by t.
 //   t: the clip's SOURCE time in seconds (clip.in + offset × speed), so keys stay on the picture when
 //      the clip is trimmed, split, moved or slowed down.
-//   e: how the value leaves and reaches this key: "linear", "ease" (in and out), "easeIn" (slows down
-//      into this key), "easeOut" (starts slowly from this key), "hold" (jumps at the next key) or
-//      "bezier" (its own slopes: si reaching it, so leaving it, in value per source second; the
-//      handles of the value graph).
+//   e: how the value leaves and reaches this key: "linear", "hold" (jumps at the next key), "auto"
+//      (auto bezier: smooth through the keys around it), "bezier" (its own slopes: si reaching it,
+//      so leaving it, in value per source second; the handles of the value graph, moved one by
+//      one), "cont" (continuous bezier: the same, its two handles in one line), "easeIn" (slows
+//      down into this key), "easeOut" (starts slowly from this key) or "ease" (both, older projects).
 // Without keys a property keeps its plain value (clip.motion, clip.opacity, clip.vol).
+// Video effect settings can have keys too: prop "fx:<effect id>:<setting>" (clip.fx[i].p[setting]).
+
+import { fxParams } from "./effects.js";
 
 export const KEY_PROPS = {
   x: { get: (c) => c.motion?.x || 0, set: (c, v) => { c.motion = { ...(c.motion || {}), x: v }; } },
@@ -23,28 +27,39 @@ export const KEY_PROPS = {
 };
 function shprop(k, def) { return { get: (c) => c.sh?.[k] ?? def, set: (c, v) => { c.sh = { ...(c.sh || {}), [k]: v }; } }; }
 function o3prop(k, def) { return { get: (c) => c.o3?.[k] ?? def, set: (c, v) => { c.o3 = { ...(c.o3 || {}), [k]: v }; } }; }
-export const EASES = ["linear", "ease", "easeIn", "easeOut", "hold", "bezier"];
+function fxProp(prop) {
+  const [, id, k] = prop.split(":");
+  const find = (c) => (c.fx || []).find((e) => e.id === id);
+  return { get: (c) => { const e = find(c); return e ? fxParams(e)[k] ?? 0 : 0; }, set: (c, v) => { const e = find(c); if (e) e.p = { ...(e.p || {}), [k]: v }; } };
+}
+// get / set of the plain value of a property (also an effect's setting).
+export const propDef = (prop) => KEY_PROPS[prop] || (prop.startsWith("fx:") ? fxProp(prop) : { get: () => 0, set: () => {} });
+// The key types of the right-click menu, in its order ("ease" stays for older projects).
+export const EASES = ["linear", "bezier", "auto", "cont", "hold", "easeIn", "easeOut"];
+export const isBezier = (e) => e === "bezier" || e === "cont";
 
 export const srcTimeOf = (clip, tl) => (clip.in || 0) + (tl - clip.start) * (clip.speed || 1);
 export const tlTimeOf = (clip, st) => clip.start + (st - (clip.in || 0)) / (clip.speed || 1);
 
 export function keysOf(clip, prop) { const k = clip?.keys?.[prop]; return k && k.length ? k : null; }
-export function hasKeys(clip, props = Object.keys(KEY_PROPS)) { return props.some((p) => keysOf(clip, p)); }
+export function hasKeys(clip, props = null) { return (props || Object.keys(clip?.keys || {})).some((p) => keysOf(clip, p)); }
 
 const slowOut = (e) => e === "ease" || e === "easeOut";
 const slowIn = (e) => e === "ease" || e === "easeIn";
 
 // The slopes (value per source second) leaving key a and reaching key b: 0 at an eased end, the
-// straight line's slope at a linear end, the key's own slope at a bezier key.
-export function segSlopes(a, b) {
+// straight line's slope at a linear end, the key's own slope at a bezier key, the smooth slope at an
+// auto bezier key (keys and i, the index of a, are needed for that one).
+export function segSlopes(a, b, keys = null, i = -1) {
   const dt = b.t - a.t, lin = dt > 0 ? (b.v - a.v) / dt : 0;
-  const s0 = a.e === "bezier" ? a.so ?? 0 : slowOut(a.e) ? 0 : lin;
-  const s1 = b.e === "bezier" ? b.si ?? 0 : slowIn(b.e) ? 0 : lin;
+  const auto = (j, k) => (keys && j >= 0 ? smoothSlope(keys, j) : k.e === "auto" ? 0 : lin);
+  const s0 = isBezier(a.e) ? a.so ?? 0 : a.e === "auto" ? auto(i, a) : slowOut(a.e) ? 0 : lin;
+  const s1 = isBezier(b.e) ? b.si ?? 0 : b.e === "auto" ? auto(i < 0 ? -1 : i + 1, b) : slowIn(b.e) ? 0 : lin;
   return [s0, s1];
 }
 // The cubic of the segment a→b in u = 0..1: v = a.v + c1·u + c2·u² + c3·u³ (Hermite).
-export function segCoefs(a, b) {
-  const dt = b.t - a.t, dv = b.v - a.v, [s0, s1] = segSlopes(a, b);
+export function segCoefs(a, b, keys = null, i = -1) {
+  const dt = b.t - a.t, dv = b.v - a.v, [s0, s1] = segSlopes(a, b, keys, i);
   return [dt * s0, 3 * dv - dt * (2 * s0 + s1), -2 * dv + dt * (s0 + s1)];
 }
 // The smooth slope through key i (for a key that becomes bezier).
@@ -64,14 +79,14 @@ export function valueOfKeys(keys, st) {
   while (i < keys.length - 2 && st >= keys[i + 1].t) i++;
   const a = keys[i], b = keys[i + 1];
   if (a.e === "hold" || b.t <= a.t) return a.v;
-  const u = (st - a.t) / (b.t - a.t), [c1, c2, c3] = segCoefs(a, b);
+  const u = (st - a.t) / (b.t - a.t), [c1, c2, c3] = segCoefs(a, b, keys, i);
   return a.v + u * (c1 + u * (c2 + u * c3));
 }
 
 // Value of a property at timeline time tl.
 export function valueAt(clip, prop, tl) {
   const k = keysOf(clip, prop);
-  return k ? valueOfKeys(k, srcTimeOf(clip, tl)) : KEY_PROPS[prop].get(clip);
+  return k ? valueOfKeys(k, srcTimeOf(clip, tl)) : propDef(prop).get(clip);
 }
 
 export function motionAt(clip, tl) {
@@ -80,6 +95,28 @@ export function motionAt(clip, tl) {
 export const opacityAt = (clip, tl) => valueAt(clip, "opacity", tl);
 export const volAt = (clip, tl) => valueAt(clip, "vol", tl);
 export const motionKeyed = (clip) => hasKeys(clip, ["x", "y", "scale", "rot"]);
+
+// Effects with keys: the clip with its effects' settings at timeline time tl (the same clip when
+// none has keys), for the preview and for the export's pieces.
+export const fxKeyed = (clip) => !!clip?.keys && Object.keys(clip.keys).some((p) => p.startsWith("fx:") && clip.keys[p]?.length);
+export function fxAt(clip, tl) {
+  if (!fxKeyed(clip)) return clip;
+  const st = srcTimeOf(clip, tl);
+  const fx = (clip.fx || []).map((e) => {
+    let p = null;
+    for (const [prop, ks] of Object.entries(clip.keys)) {
+      if (!ks?.length || !prop.startsWith("fx:" + e.id + ":")) continue;
+      (p ||= { ...(e.p || {}) })[prop.slice(4 + e.id.length)] = Math.round(valueOfKeys(ks, st) * 1000) / 1000;
+    }
+    return p ? { ...e, p } : e;
+  });
+  const keys = Object.fromEntries(Object.entries(clip.keys).filter(([p]) => !p.startsWith("fx:")));
+  const out = { ...clip, fx };
+  if (Object.keys(keys).length) out.keys = keys; else delete out.keys;
+  return out;
+}
+// The keys of one effect (props "fx:<id>:..."), e.g. to drop them with the effect.
+export const fxKeyProps = (clip, id) => Object.keys(clip?.keys || {}).filter((p) => p.startsWith("fx:" + id + ":"));
 
 // The key at source time st (within half a frame), or -1.
 export function keyIndex(keys, st, fps) {
@@ -112,19 +149,20 @@ export function toggleKeys(clip, prop, tl, fps) {
     const v = valueAt(clip, prop, tl);
     delete clip.keys[prop];
     if (!Object.keys(clip.keys).length) delete clip.keys;
-    KEY_PROPS[prop].set(clip, v);
-  } else setKey(clip, prop, tl, KEY_PROPS[prop].get(clip), fps);
+    propDef(prop).set(clip, v);
+  } else setKey(clip, prop, tl, propDef(prop).get(clip), fps);
 }
 
 // Sets a property at timeline time tl: a key when it has keys, else the plain value.
 export function setValue(clip, prop, tl, v, fps) {
   if (keysOf(clip, prop)) setKey(clip, prop, tl, v, fps);
-  else KEY_PROPS[prop].set(clip, v);
+  else propDef(prop).set(clip, v);
 }
 
 // Timeline times of all keys of a clip (for the timeline and "next/previous key").
-export function keyTimes(clip, props = Object.keys(KEY_PROPS)) {
+export function keyTimes(clip, props = null) {
   const out = [];
+  props ||= Object.keys(clip?.keys || {});
   for (const p of props) for (const k of keysOf(clip, p) || []) out.push(tlTimeOf(clip, k.t));
   return [...new Set(out.map((x) => Math.round(x * 1000) / 1000))].sort((a, b) => a - b);
 }
@@ -139,7 +177,7 @@ export function keysExpr(keys, st) {
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i], b = keys[i + 1];
     let body;
-    const [c1, c2, c3] = b.t > a.t ? segCoefs(a, b) : [0, 0, 0];
+    const [c1, c2, c3] = b.t > a.t ? segCoefs(a, b, keys, i) : [0, 0, 0];
     if (a.e === "hold" || b.t <= a.t || (Math.abs(c1) < 1e-9 && Math.abs(c2) < 1e-9 && Math.abs(c3) < 1e-9)) body = num(a.v);
     else {
       const u = `clip((${st}-${num(a.t)})/${num(b.t - a.t)},0,1)`;
@@ -159,5 +197,5 @@ export function keysExpr(keys, st) {
 // Expression of a property (keys or plain value) for FFmpeg.
 export function propExpr(clip, prop, st) {
   const k = keysOf(clip, prop);
-  return k ? keysExpr(k, st) : num(KEY_PROPS[prop].get(clip));
+  return k ? keysExpr(k, st) : num(propDef(prop).get(clip));
 }

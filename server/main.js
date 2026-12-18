@@ -217,6 +217,12 @@ route("POST", "/api/projects", async (req) => {
   return p;
 });
 route("GET", "/api/projects/:id", (req, q, { id }) => projects.load(id));
+route("POST", "/api/projects/:id/save-as", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const p = projects.saveAs(id, String(b.name || "").trim().slice(0, 80) || "Untitled", b.project && typeof b.project === "object" ? b.project : null);
+  settings.update({ lastProject: p.id });
+  return p;
+});
 route("PUT", "/api/projects/:id", async (req, q, { id }) => {
   const b = await readJsonBody(req);
   if (!b.project) throw new HttpError(400, "No project");

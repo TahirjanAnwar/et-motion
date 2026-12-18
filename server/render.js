@@ -13,7 +13,7 @@ import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parse
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf, timelineNodes } from "../web/js/edit.js";
 import { colorFx, picFx } from "../web/js/effects.js";
 import { picFxGraph } from "./fxrender.js";
-import { motionKeyed, propExpr, keysOf, valueAt } from "../web/js/keyframes.js";
+import { motionKeyed, propExpr, keysOf, valueAt, fxKeyed, fxAt } from "../web/js/keyframes.js";
 import { blendKind, lut2Expr } from "../web/js/blend.js";
 import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
@@ -142,7 +142,31 @@ export function videoSegments(project) {
     for (const x of [...pts, sg.f1]) { segs.push({ ...sg, f0: s0, f1: x }); s0 = x; }
   }
   for (const sg of segs) sg.layers = upper.filter((u) => u.a < sg.f1 && u.b > sg.f0).map((u) => ({ ...u, a: Math.max(u.a, sg.f0), b: Math.min(u.b, sg.f1) }));
-  return segs;
+  return splitKeyedFx(segs, fps);
+}
+
+// Effects with keys: one piece of the export has still settings, so a piece is cut where a keyed
+// effect setting changes (frame by frame while it moves), and its clips get the settings of its first
+// frame (fxAt; a transition piece: of its middle).
+function splitKeyedFx(segs, fps) {
+  const out = [];
+  for (const sg of segs) {
+    const clips = [sg.clip, sg.next, ...(sg.layers || []).flatMap((u) => [u.clip, u.win?.A, u.win?.B])].filter((c) => c && fxKeyed(c));
+    if (!clips.length) { out.push(sg); continue; }
+    const sig = (f) => JSON.stringify(clips.map((c) => fxAt(c, f / fps).fx));
+    const cuts = [sg.f0];
+    if (!sg.trans) { let prev = sig(sg.f0); for (let f = sg.f0 + 1; f < sg.f1; f++) { const s2 = sig(f); if (s2 !== prev) { cuts.push(f); prev = s2; } } }
+    cuts.push(sg.f1);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const a = cuts[i], b = cuts[i + 1], tl = (sg.trans ? (a + b) / 2 : a) / fps;
+      const fz = (c) => (c && fxKeyed(c) ? fxAt(c, tl) : c);
+      out.push({
+        ...sg, f0: a, f1: b, clip: fz(sg.clip), next: fz(sg.next),
+        layers: (sg.layers || []).filter((u) => u.a < b && u.b > a).map((u) => ({ ...u, a: Math.max(u.a, a), b: Math.min(u.b, b), clip: fz(u.clip), win: u.win ? { ...u.win, A: fz(u.win.A), B: fz(u.win.B) } : u.win })),
+      });
+    }
+  }
+  return out;
 }
 
 // Bakes the colour of a grade stack into <project>/cache/grades/<hash>.cube (relative path for FFmpeg).

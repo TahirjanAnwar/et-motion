@@ -147,7 +147,9 @@ export class Store {
   selectedTransition() {
     const id = [...this.selection].find((x) => x.startsWith("tr:") || x.startsWith("to:"));
     const f = id ? this.findClip(id.slice(3)) : null;
-    return f ? { ...f, side: id.startsWith("to:") ? "out" : "in" } : null;
+    const side = id?.startsWith("to:") ? "out" : "in";
+    // a transition that was removed is not selected any more
+    return f && f.clip[side === "out" ? "transOut" : "trans"] ? { ...f, side } : null;
   }
   select(ids, add = false) {
     if (!add) this.selection.clear();

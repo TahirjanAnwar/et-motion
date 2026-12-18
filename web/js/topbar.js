@@ -50,6 +50,7 @@ export function initTopBar(app) {
       { label: t("importCaptions") + "…", onClick: app.importCaptions },
       { sep: true },
       { label: t("k_save"), hint: K("save"), onClick: app.save },
+      { label: t("saveAs") + "…", hint: K("saveAs"), onClick: app.saveAs },
       { label: t("exportPage"), hint: K("pageExport"), onClick: () => layout.setPage("export") },
       { label: t("quickExport") + "…", hint: K("quickExport"), onClick: app.exportMovie },
       { label: t("exportFrame"), hint: K("exportFrame"), onClick: app.exportFrame },

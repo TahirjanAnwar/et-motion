@@ -4,7 +4,7 @@
 // onto Effect Controls or onto a clip on the timeline (fxdrag.js).
 import { TEMPLATES_3D } from "./obj3d.js";
 import { SHAPES } from "./mesh3d.js";
-import { h, toast } from "./dialogs.js";
+import { h, toast, contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { LOOK_IDS, LOOKS, TEASER_LOOK, GRADE_DEFAULT, TRANSITION_GROUPS } from "./grade.js";
@@ -111,6 +111,18 @@ export class EffectsBrowser {
         const row = h("div", { class: "fxb-item", style: { paddingInlineStart: 34 + depth * 16 + "px" }, title: t("clickOrDrag"), onclick: () => it.run(), draggable: "true" },
           it.sw ? h("span", { class: "sw", style: { background: it.sw } }) : h("span", { class: "sw fxi", html: icon(it.tr ? "film" : "spark", 12) }), h("span", {}, it.name));
         row.addEventListener("dragstart", (e) => startFxDrag(e, it)); row.addEventListener("dragend", endFxDrag);
+        // transitions: right-click → set as the default one (Ctrl+D and the cut menu use it; marked blue)
+        if (it.tr) {
+          const def = (localStorage.getItem("etm.defaultTrans") || "crossDissolve") === it.tr;
+          if (def) { row.classList.add("def"); row.title = t("defaultTransition") + " · " + t("clickOrDrag"); }
+          row.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            contextMenu(e.clientX, e.clientY, [
+              { label: t("setDefaultTrans"), checked: def, onClick: () => { localStorage.setItem("etm.defaultTrans", it.tr); toast(t("defaultTransition") + ": " + it.name, "ok", 1500); this.render(); } },
+              { label: t("applyDefaultTrans") + " (Ctrl+D)", onClick: () => it.run() },
+            ]);
+          });
+        }
         body.append(row);
       }
       return h("div", {}, head, body);

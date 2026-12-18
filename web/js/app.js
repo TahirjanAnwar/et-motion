@@ -27,6 +27,7 @@ import { MeterPanel } from "./meter.js";
 import { PropertiesPanel, GraphicsPanel, SoundPanel } from "./sidepanels.js";
 import { CaptionsPanel } from "./captions.js";
 import { cutAt, removeRange, rippleDelete, rippleOpen, isVideoKind, transKey, videoTracks, graphicsTrack, addTrack } from "./edit.js";
+import { TRANSITIONS } from "./grade.js";
 import { bugReport, initBugButton } from "./bugs.js";
 import { syncDialog, syncCandidates } from "./syncui.js";
 import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
@@ -63,6 +64,22 @@ async function openProject(id) {
     post("/api/settings", { lastProject: id }).catch(() => {});
     viewer.resize();
     timeline.fit();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// File → Save as: the project as it is now under a new name, which is then the open project (the
+// original stays as it was last saved).
+async function saveAs() {
+  const p = store.project;
+  if (!p) return;
+  const name = (await promptBox(t("saveAs"), t("copyOfName", { name: p.name }), t("k_save")))?.trim();
+  if (!name) return;
+  try {
+    const np = await post(`/api/projects/${p.id}/save-as`, { name, project: p });
+    store.load(np);
+    viewer.resize();
+    timeline.fit();
+    toast(t("savedAs", { name: np.name }), "ok", 2500);
   } catch (e) { toast(e.message, "error"); }
 }
 
@@ -321,6 +338,18 @@ function addLight(preset = "burn_warm_08", at = null) {
 // clips, else of all video tracks (V1 first). A clip edge with no clip next to it gets a fade from or
 // to nothing (black on V1, what is below on the upper tracks). `near`: the time to look from (the
 // playhead, or where a transition was dropped).
+// The default transition: Cross Dissolve, or the one set with right-click → Set as default transition
+// in the Effects panel.
+const defaultTrans = () => { const k = localStorage.getItem("etm.defaultTrans"); return k && TRANSITIONS[k] ? k : "crossDissolve"; };
+
+// A transition on one cut: side "in" is clip.trans (the cut before the clip), "out" clip.transOut.
+function putTransition(id, side, type) {
+  const k = transKey(side);
+  store.change(() => { const f = store.findClip(id); if (f) f.clip[k] = { type, dur: f.clip[k]?.dur || 1 }; }, { label: t("tr_" + type) });
+  store.select((side === "out" ? "to:" : "tr:") + id);
+  layout.show("ec");
+}
+
 function addTransition(type = "crossDissolve", near = viewer.t) {
   const fps = store.fps, label = t("tr_" + type), p = store.project;
   const trSel = store.selectedTransition();
@@ -346,10 +375,8 @@ function addTransition(type = "crossDissolve", near = viewer.t) {
   }
   if (!points.size) { toast(t("noCutHere"), "info"); return; }
   const target = [...points.values()].reduce((best, q) => (Math.abs(q.t - near) < Math.abs(best.t - near) - 1e-6 ? q : best));
-  const k = transKey(target.side);
-  store.change(() => { const f = store.findClip(target.id); if (f) f.clip[k] = { type, dur: f.clip[k]?.dur || 1 }; }, { label });
-  store.select((target.side === "out" ? "to:" : "tr:") + target.id);
-  layout.show("ec");
+  putTransition(target.id, target.side, type);
+  void label;
 }
 
 function editPoints() {
@@ -489,7 +516,7 @@ const RUN = {
   rippleTrimNext: () => rippleTrim(true),
   delete: () => cmds.run("del", false),
   rippleDelete: () => cmds.run("del", true),
-  defaultTransition: () => addTransition("crossDissolve"),
+  defaultTransition: () => addTransition(defaultTrans()),
   undo: () => store.undo(),
   redo: () => store.redo(),
   cut: () => cmds.run("cut"),
@@ -538,6 +565,7 @@ const RUN = {
   ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => ["ws" + n, () => { const ws = Object.keys(WORKSPACES)[n - 1]; if (ws) appApi.setWorkspace(ws); }])),
   import: () => bin.importDialog(),
   save: () => store.save().then(() => toast(t("saved"), "ok", 1200)),
+  saveAs: () => saveAs(),
   quickExport: () => exportDialog(store, jobsBar, info),
   exportFrame: () => exportFrame(),
   versions: () => versionsDialog(store),
@@ -668,6 +696,7 @@ const appApi = {
   importCaptions: () => captions.importFile(),
   exportCaptions: () => captions.exportFile(),
   save: () => store.save().then(() => toast(t("saved"), "ok", 1200)),
+  saveAs: () => saveAs(),
   exportMovie: () => exportDialog(store, jobsBar, info),
   exportFrame: () => exportFrame(),
   sequenceSettings: () => { store.select([]); layout.show("ec"); },
@@ -789,9 +818,12 @@ async function main() {
   cmds.add("timeline", clipCmds);
   cmds.add("project", bin.cmd);
   cmds.add("ec", {
-    copy: () => ec.copySelectedFx(),
-    cut: () => { if (ec.copySelectedFx() === false) return false; ec.deleteSelectedFx(); },
-    paste: () => clipboard.kind === "fx" ? ec.pasteFx() : clipCmds.paste(),
+    copy: () => (ec.keySel.length ? ec.copyKeys() : ec.copySelectedFx()),
+    cut: () => {
+      if (ec.keySel.length) { if (!ec.copyKeys()) return false; ec.deleteSelectedKey(); return; }
+      if (ec.copySelectedFx() === false) return false; ec.deleteSelectedFx();
+    },
+    paste: () => clipboard.kind === "keys" ? ec.pasteKeys() : clipboard.kind === "fx" ? ec.pasteFx() : clipCmds.paste(),
     duplicate: () => ec.duplicateSelectedFx(),
     del: () => !!((ec.kfSel && ec.deleteSelectedKey()) || (ec.fxSel && ec.deleteSelectedFx())),
   });
@@ -842,6 +874,15 @@ async function main() {
     else layout.show("ec");
   };
   // right-click on a clip: its own items, then the track's
+  // right-click on a cut between two clips (or a clip's free start or end, or a transition)
+  timeline.onCutMenu = (x, y, cut, trackItems) => {
+    const k = transKey(cut.side);
+    contextMenu(x, y, [
+      { label: t("applyDefaultTrans") + " · " + t("tr_" + defaultTrans()), hint: "Ctrl+D", onClick: () => putTransition(cut.id, cut.side, defaultTrans()) },
+      { label: t("removeTransition"), disabled: !cut.has, onClick: () => store.change(() => { const f = store.findClip(cut.id); if (f) delete f.clip[k]; }, { label: t("removeTransition") }) },
+      { sep: true }, ...trackItems,
+    ]);
+  };
   timeline.onClipMenu = (x, y, clip, track, trackItems) => {
     const vids = videoClips(store);
     const isVid = isVideoKind(track.kind);
@@ -962,4 +1003,4 @@ async function main() {
 
 main().catch((e) => { console.error(e); document.body.append(h("pre", { class: "error pad" }, String(e.stack || e))); });
 
-window.__etm = { store, get viewer() { return viewer; }, get timeline() { return timeline; }, get layout() { return layout; }, get source() { return source; } };
+window.__etm = { store, get viewer() { return viewer; }, get timeline() { return timeline; }, get layout() { return layout; }, get source() { return source; }, get ec() { return ec; } };

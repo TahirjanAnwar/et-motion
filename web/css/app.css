@@ -438,8 +438,22 @@ button.big { padding: 8px 14px; font-size: calc(13px * var(--fs)); width: 100%; 
 
 /* ---------- round 2: keyframes, upper tracks, blend modes ---------- */
 .prop.kf-row, .prop.kf-head { grid-template-columns: 18px minmax(84px, 40%) 1fr auto; }
-#effect-controls.wide .prop { grid-template-columns: 18px minmax(84px, 22%) minmax(70px, 1fr) 66px 45%; }
-#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(84px, 22%) minmax(70px, 1fr) 66px 45%; }
+#effect-controls { --kfpx: 200px; }
+#effect-controls.wide .prop { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 66px var(--kfpx); }
+#effect-controls.wide .prop.kf-row, #effect-controls.wide .prop.kf-head { grid-template-columns: 18px minmax(50px, 22%) minmax(40px, 1fr) 66px var(--kfpx); }
+/* the keyframe timeline: its ruler with the line you drag to resize it, summary keys on section heads */
+.kf-rwrap { position: relative; display: none; }
+#effect-controls.wide .kf-rwrap { display: block; }
+.kf-split { position: absolute; inset-inline-start: -6px; top: -3px; bottom: -3px; width: 7px; cursor: col-resize; z-index: 1; }
+.kf-split::after { content: ""; position: absolute; inset-inline-start: 3px; top: 0; bottom: 0; width: 1px; background: #3a3a3a; }
+.kf-split:hover::after { background: #4f97f2; }
+#effect-controls.wide .fx-head { position: relative; padding-inline-end: calc(var(--kfpx) + 14px); }
+.fx-head .kf-sum { display: none; }
+#effect-controls.wide .fx-head .kf-sum { display: block; position: absolute; right: 8px; top: 3px; height: calc(100% - 6px); width: var(--kfpx); background: #1d1d1d; }
+#effect-controls.wide .fx-head .kf-sum:dir(rtl) { right: auto; left: 10px; }
+.prop-src .kf-tog { margin-inline-start: auto; color: #7d7d7d; font-size: calc(10px * var(--fs)); }
+.prop-src .kf-tog.on { color: #4f97f2; }
+.kf-marquee { position: fixed; z-index: 9999; border: 1px solid #5aa2f5; background: rgba(90,162,245,.12); pointer-events: none; }
 .kf-lane { display: none; width: 100%; height: 20px; background: #1a1a1a; border-radius: 2px; cursor: pointer; }
 .kf-ruler { height: 18px; cursor: col-resize; }
 #effect-controls.wide .kf-lane { display: block; }
@@ -967,3 +981,5 @@ body.dock-dragging, body.dock-dragging * { user-select: none !important; cursor:
 .home-swatches { display: flex; gap: 4px; }
 .home-swatches input[type=color] { flex: 1; height: 38px; padding: 0; border: 1px solid #333; border-radius: 4px; background: none; cursor: pointer; }
 .home-board > p { grid-column: 1 / -1; margin: 0; }
+/* the default transition in the Effects panel */
+.fxb-item.def .sw { outline: 1.5px solid #4f97f2; outline-offset: 1px; border-radius: 2px; }

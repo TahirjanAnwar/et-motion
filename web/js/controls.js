@@ -1,7 +1,7 @@
 // Property rows like a pro editor's panels: collapsible sections with an on/off switch, names on the
 // left, blue values you can drag (or click to type), sliders, switches and selects.
 // Every change goes through the store: live while dragging, one undo step when let go.
-import { h } from "./dialogs.js";
+import { h, confirmBox } from "./dialogs.js";
 import { icon } from "./icons.js";
 import { t } from "./i18n.js";
 import { keysOf, valueAt, setValue, toggleKeys, setKey, removeKeyAt, keyIndex, srcTimeOf, tlTimeOf } from "./keyframes.js";
@@ -140,7 +140,11 @@ export class Props {
     const edit = (fn, label) => store.change(() => { const f = store.findClip(ctx.id); if (f) fn(f.clip); }, { label });
     const r2 = (x) => Math.round(x * 100) / 100;
     const val = this.value(r2(valueAt(c0, prop, tAt())), range, (pp, v) => { const f = store.findClip(ctx.id); if (f) setValue(f.clip, prop, tAt(), v, fps); }, { fmt, label: name, def });
-    const sw = h("button", { class: "stopwatch" + (keyed ? " on" : ""), title: t("toggleAnim"), onclick: () => edit((c) => toggleKeys(c, prop, tAt(), fps), t("toggleAnim") + " · " + name) }, "⏱");
+    // turning the stopwatch off deletes the keys (asked first), keeping the value at the playhead
+    const sw = h("button", { class: "stopwatch" + (keyed ? " on" : ""), title: t("toggleAnim"), onclick: async () => {
+      if (keysOf(clipNow(), prop) && !(await confirmBox(t("stopwatchOff"), t("delete")))) return;
+      edit((c) => toggleKeys(c, prop, tAt(), fps), t("toggleAnim") + " · " + name);
+    } }, "⏱");
     const jump = (dir) => {
       const c = clipNow(); if (!c) return;
       const list = (keysOf(c, prop) || []).map((k) => tlTimeOf(c, k.t)).filter((x) => x >= c.start - 1e-6 && x <= c.start + c.dur + 1e-6);

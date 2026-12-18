@@ -7,7 +7,7 @@ import { sections3d } from "./obj3dui.js";
 import { h, contextMenu, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
-import { keysOf, tlTimeOf, srcTimeOf, EASES, valueAt, segSlopes, smoothSlope } from "./keyframes.js";
+import { keysOf, tlTimeOf, srcTimeOf, EASES, valueAt, segSlopes, smoothSlope, isBezier, propDef, fxKeyProps } from "./keyframes.js";
 import { BLEND_GROUPS } from "./blend.js";
 import { isVideoKind, fitOf } from "./edit.js";
 import { LIGHTS, PALETTES, TITLE_STYLES, END_POS, BARS_DEFAULT, BAR_RATIOS, barsPctOf } from "./fx.js";
@@ -34,7 +34,10 @@ export class EffectControls {
     this.sections = [];
     this.editing = false;
     this.rows = [];
-    this.kfSel = null;                       // the selected key: {id, prop, t}
+    this.keySel = [];                        // the selected keys: [{id, prop, t}]
+    this.lanes = [];                         // the key lanes drawn now (for box selection)
+    this.tlOn = localStorage.getItem("etm.ecTimeline") !== "0";   // the keyframe timeline on the right
+    this.kfw = Number(localStorage.getItem("etm.ecKfw")) || 45;   // its width, % of the panel
     this.fxSel = null;                       // the selected effect: {id (clip), key ("fx:<id>", "sky" ...)}
     this.graphs = new Set();                 // properties whose value graph is open
     this.props = new Props(store, this);
@@ -66,7 +69,20 @@ export class EffectControls {
       }
       if (!this.editing) this.render();
     });
-    new ResizeObserver(() => { const w = this.el.clientWidth; this.el.classList.toggle("wide", w >= 470); this.onTime(); }).observe(el);
+    new ResizeObserver(() => this.fitWide()).observe(el);
+  }
+
+  // The first selected key (or null); setting it selects only that key.
+  get kfSel() { return this.keySel[0] || null; }
+  set kfSel(v) { this.keySel = v ? [v] : []; }
+  isKeySel(id, prop, tt) { return this.keySel.some((s) => s.id === id && s.prop === prop && Math.abs(s.t - tt) < 1e-6); }
+
+  // The keyframe timeline is shown when it is on and the panel is wide enough; its width in pixels.
+  fitWide() {
+    const w = this.el.clientWidth, on = this.tlOn && w >= 320;
+    this.el.classList.toggle("wide", on);
+    if (on) this.el.style.setProperty("--kfpx", Math.round(Math.max(70, Math.min(w - 240, (w * this.kfw) / 100))) + "px");
+    this.onTime();
   }
 
   // The playhead moved: values, ◆ and lanes follow.
@@ -98,7 +114,7 @@ export class EffectControls {
     const name = s.key.startsWith("fx:") ? t("fx_" + (f.clip.fx || []).find((q) => q.id === s.key.slice(3))?.type) : t("effect");
     this.store.change(() => {
       const c = this.store.findClip(s.id)?.clip; if (!c) return;
-      if (s.key.startsWith("fx:")) { c.fx = (c.fx || []).filter((q) => q.id !== s.key.slice(3)); if (!c.fx.length) delete c.fx; }
+      if (s.key.startsWith("fx:")) { c.fx = (c.fx || []).filter((q) => q.id !== s.key.slice(3)); if (!c.fx.length) delete c.fx; dropFxKeys(c, s.key.slice(3)); }
       else if (fields[s.key]) { delete c[fields[s.key]]; if (s.key === "grade") delete c.cnodes; }
     }, { label: t("removeEffect") + " " + name });
     this.fxSel = null;
@@ -111,7 +127,7 @@ export class EffectControls {
     if (!f) return false;
     const c = f.clip, fields = { stab: "stab", matte: "matte", erase: "erase", sky: "sky", relight: "relight", grade: "grade", "trans-in": "trans", "trans-out": "transOut" };
     let data;
-    if (s.key.startsWith("fx:")) { const e = (c.fx || []).find((q) => q.id === s.key.slice(3)); if (!e) return false; data = { fx: structuredClone(e) }; }
+    if (s.key.startsWith("fx:")) { const e = (c.fx || []).find((q) => q.id === s.key.slice(3)); if (!e) return false; data = { fx: structuredClone(e), keys: fxKeysOf(c, e.id) }; }
     else if (fields[s.key] && c[fields[s.key]]) data = { field: fields[s.key], value: structuredClone(c[fields[s.key]]), cnodes: s.key === "grade" && c.cnodes ? structuredClone(c.cnodes) : undefined };
     else return false;
     clipboard.kind = "fx"; clipboard.data = data;
@@ -125,7 +141,7 @@ export class EffectControls {
     this.store.change(() => {
       for (const id of ids) {
         const c = this.store.findClip(id)?.clip; if (!c) continue;
-        if (d.fx) c.fx = [...(c.fx || []), { ...structuredClone(d.fx), id: "e" + Math.random().toString(36).slice(2, 9) }];
+        if (d.fx) { const nid = "e" + Math.random().toString(36).slice(2, 9); c.fx = [...(c.fx || []), { ...structuredClone(d.fx), id: nid }]; putFxKeys(c, nid, d.keys); }
         else { c[d.field] = structuredClone(d.value); if (d.cnodes) c.cnodes = structuredClone(d.cnodes); }
       }
     }, { label: t("paste") });
@@ -139,139 +155,277 @@ export class EffectControls {
       const i = (c.fx || []).findIndex((q) => q.id === s.key.slice(3)); if (i < 0) return;
       const nid = "e" + Math.random().toString(36).slice(2, 9);
       c.fx.splice(i + 1, 0, { ...structuredClone(c.fx[i]), id: nid });
+      putFxKeys(c, nid, fxKeysOf(c, c.fx[i].id));
       this.fxSel = { id: s.id, key: "fx:" + nid };
     }, { label: t("duplicate") });
   }
 
-  // Delete pressed while a key is selected. True when a key was removed.
+  // Delete pressed while keys are selected: they are removed (a setting whose last key goes keeps
+  // that key's value). True when keys were removed.
   deleteSelectedKey() {
-    const k = this.kfSel;
-    if (!k) return false;
+    const sel = this.keySel;
+    if (!sel.length) return false;
     this.store.change(() => {
-      const f = this.store.findClip(k.id);
-      const list = f?.clip.keys?.[k.prop];
-      if (!list) return;
-      const i = list.findIndex((x) => Math.abs(x.t - k.t) < 1e-6);
-      if (i >= 0) list.splice(i, 1);
-      if (!list.length) delete f.clip.keys[k.prop];
-      if (!Object.keys(f.clip.keys).length) delete f.clip.keys;
+      for (const k of sel) {
+        const f = this.store.findClip(k.id);
+        const list = f?.clip.keys?.[k.prop];
+        if (!list) continue;
+        const i = list.findIndex((x) => Math.abs(x.t - k.t) < 1e-6);
+        if (i < 0) continue;
+        const [gone] = list.splice(i, 1);
+        if (!list.length) { delete f.clip.keys[k.prop]; propDef(k.prop).set(f.clip, gone.v); }
+        if (!Object.keys(f.clip.keys).length) delete f.clip.keys;
+      }
     }, { label: t("deleteKey") });
-    this.kfSel = null;
+    this.keySel = [];
     return true;
   }
 
-  // Draws (and handles) the key lane of one property; returns its draw function.
-  lane(canvas, id, prop) {
+  // Ctrl+C on selected keys: they are kept with their times from the first of them.
+  copyKeys() {
+    const sel = this.keySel, c = sel.length && this.store.findClip(sel[0].id)?.clip;
+    if (!c) return false;
+    const items = [];
+    for (const s of sel) {
+      if (s.id !== c.id) continue;
+      const k = (c.keys?.[s.prop] || []).find((x) => Math.abs(x.t - s.t) < 1e-6);
+      if (!k) continue;
+      const fx = s.prop.startsWith("fx:") ? (c.fx || []).find((q) => q.id === s.prop.split(":")[1])?.type || null : null;
+      items.push({ prop: s.prop, fx, tl: tlTimeOf(c, k.t), k: { ...k } });
+    }
+    if (!items.length) return false;
+    const base = Math.min(...items.map((x) => x.tl));
+    clipboard.kind = "keys";
+    clipboard.data = items.map((x) => ({ prop: x.prop, fx: x.fx, dt: x.tl - base, k: x.k }));
+    toast(t("copied"), "ok", 1000);
+    return true;
+  }
+
+  // Ctrl+V of copied keys: on the selected clip, the first at the playhead (an effect's keys go to the
+  // same effect, or the first effect of its kind on this clip).
+  pasteKeys() {
+    const d = clipboard.kind === "keys" && clipboard.data, sel = this.store.selected();
+    if (!d || sel.length !== 1) return false;
+    const id = sel[0].clip.id, fps = this.store.fps, now = this.getTime();
+    let n = 0;
+    this.store.change(() => {
+      const c = this.store.findClip(id)?.clip; if (!c) return;
+      const got = [];
+      for (const it of d) {
+        let prop = it.prop;
+        if (it.fx) {
+          const [, fid, k] = prop.split(":");
+          const e = (c.fx || []).find((q) => q.id === fid) || (c.fx || []).find((q) => q.type === it.fx);
+          if (!e) continue;
+          prop = `fx:${e.id}:${k}`;
+        }
+        const tl = Math.round((now + it.dt) * fps) / fps;
+        if (tl < c.start - 1e-6 || tl > c.start + c.dur + 1e-6) continue;
+        const st = Math.round(srcTimeOf(c, tl) * fps * 1000) / (fps * 1000);
+        c.keys ||= {};
+        const list = (c.keys[prop] || []).filter((x) => Math.abs(x.t - st) >= 0.5 / fps);
+        list.push({ ...structuredClone(it.k), t: st });
+        list.sort((x, y) => x.t - y.t);
+        c.keys[prop] = list;
+        got.push({ id, prop, t: st });
+      }
+      n = got.length;
+      this.keySel = got;
+    }, { label: t("paste") });
+    if (!n) toast(t("pasteKeysNone"), "warn", 2500);
+    return true;
+  }
+
+  // Draws (and handles) one key lane: the keys of one setting, or (summary) the keys of a section's
+  // settings together. Click a key: only it is selected (and the playhead goes to it); Shift or Ctrl +
+  // click adds it or takes it away; dragging moves every selected key; dragging beside the keys draws a
+  // box that selects the keys in it, over all lanes; a click beside them moves the playhead and lets go
+  // of the keys. Returns its draw function.
+  lane(canvas, id, props, { summary = false } = {}) {
+    props = [].concat(props);
     const store = this.store;
     const clip = () => store.findClip(id)?.clip;
     const X = (c, tl, w) => ((tl - c.start) / c.dur) * w;
+    const all = (c) => props.flatMap((p) => (keysOf(c, p) || []).map((k) => ({ prop: p, k })));
+    this.lanes.push({ canvas, id, all });
     const draw = () => {
       const c = clip(); if (!c || !canvas.isConnected) return;
       const dpr = Math.min(2, devicePixelRatio || 1), w = canvas.clientWidth, hh = canvas.clientHeight;
       if (!w) return;
-      if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hh * dpr); }
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hh * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hh * dpr); }
       const g = canvas.getContext("2d");
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, w, hh);
-      g.fillStyle = "rgba(255,255,255,.06)"; g.fillRect(0, hh / 2 - 0.5, w, 1);
-      const keys = keysOf(c, prop) || [];
-      const pts = keys.map((k) => [X(c, tlTimeOf(c, k.t), w), k]);
-      if (pts.length > 1) { g.strokeStyle = "rgba(90,162,245,.45)"; g.beginPath(); g.moveTo(pts[0][0], hh / 2); g.lineTo(pts[pts.length - 1][0], hh / 2); g.stroke(); }
-      for (const [x, k] of pts) {
-        if (x < -6 || x > w + 6) continue;
-        const sel = this.kfSel && this.kfSel.id === id && this.kfSel.prop === prop && Math.abs(this.kfSel.t - k.t) < 1e-6;
-        g.fillStyle = sel ? "#5aa2f5" : "#d6d6d6";
-        g.beginPath();
-        const y = hh / 2;
-        if (k.e === "hold") g.rect(x - 4, y - 4, 8, 8);
-        else if (k.e && k.e !== "linear") g.arc(x, y, 4.5, 0, Math.PI * 2);
-        else { g.moveTo(x, y - 5); g.lineTo(x + 5, y); g.lineTo(x, y + 5); g.lineTo(x - 5, y); g.closePath(); }
-        g.fill();
+      const y = hh / 2, items = all(c);
+      g.fillStyle = "rgba(255,255,255,.06)"; g.fillRect(0, y - 0.5, w, 1);
+      if (summary) {
+        const at = new Map();
+        for (const it of items) {
+          const key = Math.round(it.k.t * 1e4);
+          at.set(key, { t: it.k.t, sel: (at.get(key)?.sel || false) || this.isKeySel(id, it.prop, it.k.t) });
+        }
+        for (const { t: kt, sel } of at.values()) {
+          const x = X(c, tlTimeOf(c, kt), w);
+          if (x < -6 || x > w + 6) continue;
+          g.fillStyle = sel ? "#5aa2f5" : "#8f8f8f";
+          g.beginPath(); keyShape(g, x, y, "linear", 4); g.fill();
+        }
+      } else {
+        const pts = items.map((it) => [X(c, tlTimeOf(c, it.k.t), w), it]);
+        if (pts.length > 1) { g.strokeStyle = "rgba(90,162,245,.45)"; g.beginPath(); g.moveTo(pts[0][0], y); g.lineTo(pts[pts.length - 1][0], y); g.stroke(); }
+        for (const [x, it] of pts) {
+          if (x < -6 || x > w + 6) continue;
+          g.fillStyle = this.isKeySel(id, it.prop, it.k.t) ? "#5aa2f5" : "#d6d6d6";
+          g.beginPath(); keyShape(g, x, y, it.k.e, 5); g.fill();
+        }
       }
       const px = X(c, this.getTime(), w);
       if (px >= 0 && px <= w) { g.fillStyle = "#4f97f2"; g.fillRect(Math.round(px), 0, 1, hh); }
     };
-    const keyAt = (c, x) => {
-      const w = canvas.clientWidth;
+    // the keys under x: the nearest one (a summary lane: every key at that time)
+    const hit = (c, x) => {
+      const w = canvas.clientWidth, items = all(c);
       let best = null;
-      for (const k of keysOf(c, prop) || []) { const d = Math.abs(X(c, tlTimeOf(c, k.t), w) - x); if (d < 7 && (!best || d < best.d)) best = { k, d }; }
-      return best?.k || null;
+      for (const it of items) { const d = Math.abs(X(c, tlTimeOf(c, it.k.t), w) - x); if (d < 7 && (!best || d < best.d)) best = { it, d }; }
+      if (!best) return null;
+      const list = summary ? items.filter((it) => Math.abs(it.k.t - best.it.k.t) < 1e-4) : [best.it];
+      return list.map((it) => ({ id, prop: it.prop, t: it.k.t }));
     };
     canvas.addEventListener("pointerdown", (e) => {
       const c = clip(); if (!c || e.button !== 0) return;
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       canvas.setPointerCapture(e.pointerId);
-      const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, w = r.width;
-      const fps = store.fps;
-      const k = keyAt(c, x);
-      const tOf = (ev) => c.start + ((ev.clientX - r.left) / w) * c.dur;
-      if (!k) {
-        this.kfSel = null;
-        this.seek(Math.max(c.start, Math.min(c.start + c.dur, tOf(e))));
-        const mv = (ev) => this.seek(Math.max(c.start, Math.min(c.start + c.dur, tOf(ev))));
-        const up = () => { canvas.removeEventListener("pointermove", mv); canvas.removeEventListener("pointerup", up); };
-        canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerup", up);
-        draw();
-        return;
-      }
-      this.kfSel = { id, prop, t: k.t };
-      this.seek(tlTimeOf(c, k.t));
-      const snap = store.beginEdit();
-      let moved = false;
-      const kt0 = k.t;
-      const mv = (ev) => {
-        if (!moved && Math.abs(ev.clientX - e.clientX) < 3) return;
-        moved = true; this.editing = true;
-        const tl = Math.round(Math.max(c.start, Math.min(c.start + c.dur, tOf(ev))) * fps) / fps;
-        store.change(() => {
-          const f = store.findClip(id); const list = f?.clip.keys?.[prop]; if (!list) return;
-          const kk = list.find((x) => Math.abs(x.t - this.kfSel.t) < 1e-6); if (!kk) return;
-          kk.t = Math.round(srcTimeOf(f.clip, tl) * fps * 1000) / (fps * 1000);
-          this.kfSel.t = kk.t;
-          list.sort((a, b) => a.t - b.t);
-        }, { undo: false });
-        this.seek(tl);
-        draw();
-      };
-      const up = () => {
-        canvas.removeEventListener("pointermove", mv); canvas.removeEventListener("pointerup", up);
-        this.editing = false;
-        if (moved) store.endEdit(snap, t("moveKey"));
-        void kt0;
-        this.render();
-      };
-      canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerup", up);
-      draw();
+      const r = canvas.getBoundingClientRect(), add = e.shiftKey || e.ctrlKey || e.metaKey;
+      const ks = hit(c, e.clientX - r.left);
+      if (!ks) { this.boxSelect(e, canvas, c, add); return; }
+      const allSel = ks.every((k) => this.isKeySel(k.id, k.prop, k.t));
+      if (add && allSel) this.keySel = this.keySel.filter((s) => !ks.some((k) => k.prop === s.prop && Math.abs(k.t - s.t) < 1e-6 && k.id === s.id));
+      else if (add) this.keySel = [...this.keySel, ...ks.filter((k) => !this.isKeySel(k.id, k.prop, k.t))];
+      else if (!allSel) this.keySel = ks;
+      this.onTime();
+      if (add && allSel) return;
+      if (!add) this.seek(tlTimeOf(c, ks[0].t));
+      this.dragKeys(e, canvas, c, r.width);
     });
+    canvas.addEventListener("click", (e) => e.stopPropagation());
     canvas.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       const c = clip(); if (!c) return;
       const r = canvas.getBoundingClientRect();
-      const k = keyAt(c, e.clientX - r.left);
-      if (!k) return;
-      this.kfSel = { id, prop, t: k.t };
-      draw();
-      this.keyMenu(e, id, prop, k);
+      const ks = hit(c, e.clientX - r.left);
+      if (!ks) return;
+      if (!ks.every((k) => this.isKeySel(k.id, k.prop, k.t))) this.keySel = ks;
+      this.onTime();
+      this.keyMenu(e, id);
     });
     requestAnimationFrame(draw);
     return draw;
   }
 
-  // The right-click menu of a key: its ease, or delete.
-  keyMenu(e, id, prop, k) {
-    const store = this.store;
+  // Drags the selected keys of clip c in time, all by the same amount (a key moved onto another one
+  // takes its place).
+  dragKeys(e, canvas, c, w) {
+    const store = this.store, fps = store.fps, id = c.id;
+    const sel = this.keySel.filter((s) => s.id === id);
+    if (!sel.length) return;
+    const props = [...new Set(sel.map((s) => s.prop))];
+    const orig = Object.fromEntries(props.map((p) => [p, (keysOf(c, p) || []).map((k) => ({ ...k }))]));
+    const moving = Object.fromEntries(props.map((p) => [p, new Set(orig[p].map((k, i) => (sel.some((s) => s.prop === p && Math.abs(s.t - k.t) < 1e-6) ? i : -1)).filter((i) => i >= 0))]));
+    const tls = sel.map((s) => tlTimeOf(c, s.t));
+    const lo = c.start - Math.min(...tls), hi = c.start + c.dur - Math.max(...tls);
+    const x0 = e.clientX;
+    let moved = false, snap = null, dt = 0;
+    const apply = (final) => store.change(() => {
+      const f = store.findClip(id); if (!f) return;
+      const next = [];
+      for (const p of props) {
+        let list = orig[p].map((k, i) => (moving[p].has(i) ? { ...k, t: Math.round(srcTimeOf(f.clip, tlTimeOf(f.clip, k.t) + dt) * fps * 1000) / (fps * 1000), _m: 1 } : { ...k }));
+        if (final) list = list.filter((k) => k._m || !list.some((m) => m._m && Math.abs(m.t - k.t) < 0.5 / fps));
+        list.sort((a, b) => a.t - b.t);
+        for (const k of list) if (k._m) { next.push({ id, prop: p, t: k.t }); delete k._m; }
+        (f.clip.keys ||= {})[p] = list;
+      }
+      this.keySel = next;
+    }, { undo: false });
+    const mv = (ev) => {
+      if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+      if (!moved) { moved = true; snap = store.beginEdit(); this.editing = true; }
+      dt = Math.max(lo, Math.min(hi, Math.round(((ev.clientX - x0) / w) * c.dur * fps) / fps));
+      apply(false);
+      if (sel.length === 1 && this.keySel[0]) this.seek(tlTimeOf(store.findClip(id).clip, this.keySel[0].t));
+      this.onTime();
+    };
+    const up = () => {
+      canvas.removeEventListener("pointermove", mv); canvas.removeEventListener("pointerup", up);
+      if (moved) { apply(true); store.endEdit(snap, t("moveKey")); }
+      this.editing = false;
+      this.render();
+    };
+    canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerup", up);
+  }
+
+  // Dragging beside the keys: a box that selects the keys inside it, over every lane (Shift / Ctrl:
+  // added to the keys already selected). Only a click: the playhead goes there.
+  boxSelect(e, canvas, c, add) {
+    const base = add ? [...this.keySel] : [];
+    const x0 = e.clientX, y0 = e.clientY;
+    let box = null;
+    const mv = (ev) => {
+      if (!box && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+      if (!box) { box = h("div", { class: "kf-marquee" }); document.body.append(box); }
+      const L = Math.min(x0, ev.clientX), R = Math.max(x0, ev.clientX), T = Math.min(y0, ev.clientY), B = Math.max(y0, ev.clientY);
+      Object.assign(box.style, { left: L + "px", top: T + "px", width: R - L + "px", height: B - T + "px" });
+      const got = [...base];
+      for (const ln of this.lanes) {
+        if (!ln.canvas.isConnected) continue;
+        const rr = ln.canvas.getBoundingClientRect();
+        if (!rr.width || rr.bottom < T || rr.top > B) continue;
+        const cc = this.store.findClip(ln.id)?.clip; if (!cc) continue;
+        for (const it of ln.all(cc)) {
+          const x = rr.left + ((tlTimeOf(cc, it.k.t) - cc.start) / cc.dur) * rr.width;
+          if (x >= L - 4 && x <= R + 4 && !got.some((s) => s.id === ln.id && s.prop === it.prop && Math.abs(s.t - it.k.t) < 1e-6)) got.push({ id: ln.id, prop: it.prop, t: it.k.t });
+        }
+      }
+      this.keySel = got;
+      this.onTime();
+    };
+    const up = (ev) => {
+      canvas.removeEventListener("pointermove", mv); canvas.removeEventListener("pointerup", up);
+      if (box) { box.remove(); return; }
+      if (!add) this.keySel = [];
+      const r = canvas.getBoundingClientRect();
+      this.seek(Math.max(c.start, Math.min(c.start + c.dur, c.start + ((ev.clientX - r.left) / r.width) * c.dur)));
+      this.onTime();
+    };
+    canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerup", up);
+  }
+
+  // The right-click menu of the selected keys: how the value moves between keys, copy, paste, delete.
+  keyMenu(e, id) {
+    const store = this.store, sel = this.keySel.filter((s) => s.id === id);
+    const c = store.findClip(id)?.clip;
+    if (!c || !sel.length) return;
+    const keyOf = (s) => (c.keys?.[s.prop] || []).find((x) => Math.abs(x.t - s.t) < 1e-6);
+    const types = new Set(sel.map((s) => keyOf(s)?.e || "linear"));
     const setE = (ease) => store.change(() => {
-      const f = store.findClip(id); const list = f?.clip.keys?.[prop]; if (!list) return;
-      const i = list.findIndex((x) => Math.abs(x.t - k.t) < 1e-6); if (i < 0) return;
-      const kk = list[i];
-      if (ease === "bezier" && kk.e !== "bezier") { const s0 = smoothSlope(list, i); kk.si = s0; kk.so = s0; }
-      if (ease !== "bezier") { delete kk.si; delete kk.so; }
-      kk.e = ease;
+      const f = store.findClip(id); if (!f) return;
+      for (const s of sel) {
+        const list = f.clip.keys?.[s.prop]; if (!list) continue;
+        const i = list.findIndex((x) => Math.abs(x.t - s.t) < 1e-6); if (i < 0) continue;
+        const kk = list[i];
+        if (isBezier(ease)) {
+          if (!isBezier(kk.e)) { const s0 = smoothSlope(list, i); kk.si = s0; kk.so = s0; }
+          else if (ease === "cont") { const m = ((kk.si ?? 0) + (kk.so ?? 0)) / 2; kk.si = m; kk.so = m; }
+        } else { delete kk.si; delete kk.so; }
+        kk.e = ease;
+      }
     }, { label: t("ease_" + ease) });
     contextMenu(e.clientX, e.clientY, [
-      ...EASES.map((ea) => ({ label: t("ease_" + ea), checked: (k.e || "linear") === ea, onClick: () => setE(ea) })),
+      ...EASES.map((ea) => ({ label: t("ease_" + ea), checked: types.size === 1 && types.has(ea), onClick: () => setE(ea) })),
       { sep: true },
-      { label: t("deleteKey"), onClick: () => this.deleteSelectedKey() },
+      { label: t("copy"), hint: "Ctrl+C", onClick: () => this.copyKeys() },
+      { label: t("paste"), hint: "Ctrl+V", disabled: clipboard.kind !== "keys", onClick: () => this.pasteKeys() },
+      { label: t("deleteKey"), hint: "Del", onClick: () => this.deleteSelectedKey() },
     ]);
   }
 
@@ -302,12 +456,12 @@ export class EffectControls {
     // the bezier handles of key i: [{side, st, val}]
     const handles = (keys, i) => {
       const k = keys[i], out = [];
-      if (i > 0) { const p = keys[i - 1], dt = (k.t - p.t) / 3; out.push({ side: "in", st: k.t - dt, val: k.v - segSlopes(p, k)[1] * dt }); }
-      if (i < keys.length - 1) { const n = keys[i + 1], dt = (n.t - k.t) / 3; out.push({ side: "out", st: k.t + dt, val: k.v + segSlopes(k, n)[0] * dt }); }
+      if (i > 0) { const p = keys[i - 1], dt = (k.t - p.t) / 3; out.push({ side: "in", st: k.t - dt, val: k.v - segSlopes(p, k, keys, i - 1)[1] * dt }); }
+      if (i < keys.length - 1) { const n = keys[i + 1], dt = (n.t - k.t) / 3; out.push({ side: "out", st: k.t + dt, val: k.v + segSlopes(k, n, keys, i)[0] * dt }); }
       return out;
     };
-    const isSel = (k) => this.kfSel && this.kfSel.id === id && this.kfSel.prop === prop && Math.abs(this.kfSel.t - k.t) < 1e-6;
-    const showHandles = (k) => k.e === "bezier" || isSel(k);
+    const isSel = (k) => this.isKeySel(id, prop, k.t);
+    const showHandles = (k) => isBezier(k.e) || k.e === "auto" || isSel(k);
     const draw = () => {
       const c = clip(); if (!c || !canvas.isConnected) return;
       const dpr = Math.min(2, devicePixelRatio || 1), cw = canvas.clientWidth, ch = canvas.clientHeight;
@@ -333,10 +487,7 @@ export class EffectControls {
           g.fillStyle = "#e6e6e6"; g.fillRect(hx - 3, hy - 3, 6, 6);
         }
         g.fillStyle = isSel(k) ? "#5aa2f5" : "#d6d6d6"; g.strokeStyle = "#111"; g.lineWidth = 1;
-        g.beginPath();
-        if (k.e === "hold") g.rect(x - 4, y - 4, 8, 8);
-        else if (k.e && k.e !== "linear") g.arc(x, y, 4.5, 0, Math.PI * 2);
-        else { g.moveTo(x, y - 5); g.lineTo(x + 5, y); g.lineTo(x, y + 5); g.lineTo(x - 5, y); g.closePath(); }
+        g.beginPath(); keyShape(g, x, y, k.e, 5);
         g.fill(); g.stroke();
       });
       const px = ((this.getTime() - c.start) / c.dur) * G.w;
@@ -390,13 +541,16 @@ export class EffectControls {
             // slope from the handle: value per source second
             const st = G.S(x), dt = h0.handle === "out" ? Math.max(1e-3, st - k.t) : Math.max(1e-3, k.t - st);
             const slope = h0.handle === "out" ? (G.V(y) - k.v) / dt : (k.v - G.V(y)) / dt;
-            if (k.e !== "bezier") {
+            // a bezier key's handles move one by one; others become continuous bezier (both handles in
+            // one line); Alt breaks them apart
+            if (!isBezier(k.e)) {
               const p = list[i - 1], n = list[i + 1];
-              k.si = p ? segSlopes(p, k)[1] : 0; k.so = n ? segSlopes(k, n)[0] : 0;
-              k.e = "bezier";
+              k.si = p ? segSlopes(p, k, list, i - 1)[1] : 0; k.so = n ? segSlopes(k, n, list, i)[0] : 0;
+              k.e = "cont";
             }
+            if (ev.altKey) k.e = "bezier";
             if (h0.handle === "out") k.so = slope; else k.si = slope;
-            if (!ev.altKey) { if (h0.handle === "out") k.si = slope; else k.so = slope; }
+            if (k.e === "cont") { if (h0.handle === "out") k.si = slope; else k.so = slope; }
           } else {
             const tl = Math.round(Math.max(f.clip.start, Math.min(f.clip.start + f.clip.dur, f.clip.start + (x / r.width) * f.clip.dur)) * fps) / fps;
             k.t = Math.round(srcTimeOf(f.clip, tl) * fps * 1000) / (fps * 1000);
@@ -588,11 +742,15 @@ export class EffectControls {
     const scroll = el.scrollTop;
     el.replaceChildren();
     this.rows = [];
+    this.lanes = [];
     if (!p) return;
     const sel = this.store.selected();
     const trSel = this.store.selectedTransition();
     const src = sel.length === 1 ? (p.media[sel[0].clip.media]?.name || (sel[0].clip.type === "title" ? t("title") : sel[0].clip.type === "3d" ? t("clip3d") : sel[0].clip.type === "shape" ? t("shapeClip") : sel[0].clip.type === "nest" ? (p.nests?.[sel[0].clip.nest]?.name || t("nestedSequence")) : sel[0].clip.type === "adjust" ? t("adjustLayer") : t("light"))) : trSel ? t("transition") : sel.length ? t("nClipsSelected", { n: sel.length }) : t("noClip");
-    el.append(h("div", { class: "prop-src" }, h("span", { class: "chip-sel", dir: "auto" }, t("source") + " · " + src), h("span", { class: "chip-sel", dir: "auto" }, p.name)));
+    el.append(h("div", { class: "prop-src" }, h("span", { class: "chip-sel", dir: "auto" }, t("source") + " · " + src), h("span", { class: "chip-sel", dir: "auto" }, p.name),
+      h("button", { class: "icon-btn kf-tog" + (this.tlOn ? " on" : ""), title: t("kfTimelineView"), onclick: () => {
+        this.tlOn = !this.tlOn; localStorage.setItem("etm.ecTimeline", this.tlOn ? "1" : "0"); this.render(); this.fitWide();
+      } }, "◆")));
     const box = h("div", { class: "props" });
     el.append(box);
     if (trSel && !sel.length) { this.renderTransition(box, trSel.clip, trSel.side); el.scrollTop = scroll; return; }
@@ -615,6 +773,8 @@ export class EffectControls {
       graphOpen: (prop) => this.graphs.has(prop),
       toggleGraph: (prop) => { if (this.graphs.has(prop)) this.graphs.delete(prop); else this.graphs.add(prop); this.render(); },
     };
+    this.ctx = ctx;
+    const sum = (sec, props) => this.summary(sec, c, props);
     const dropKeys = (cl, props) => { if (!cl.keys) return; for (const k of props) delete cl.keys[k]; if (!Object.keys(cl.keys).length) delete cl.keys; };
     const adj = c.type === "adjust";       // an adjustment layer: what it changes is everything below it
     box.append(h("div", { class: "prop-cat" }, adj ? t("adjustLayer") : isVideoKind(track.kind) ? t("video") : track.kind === "overlay" ? t("graphics") : t("audio")),
@@ -622,7 +782,7 @@ export class EffectControls {
 
     if (isVideoKind(track.kind)) {
       box.append(this.laneHead(c));
-      box.append(P.section("motion", t("motion"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.motion; f.clip.push = false; delete f.clip.fit; dropKeys(f.clip, ["x", "y", "scale", "rot"]); } } },
+      box.append(sum(P.section("motion", t("motion"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.motion; f.clip.push = false; delete f.clip.fit; dropKeys(f.clip, ["x", "y", "scale", "rot"]); } } },
         adj ? h("div", { class: "hint small pad-x" }, t("adjustHint")) : P.select(t("frameFit"), fitOf(c, track), [["fill", t("fitFill")], ["fit", t("fitWhole")]], upd((cl, v) => { cl.fit = v; })),
         P.keyed(t("positionX"), ctx, "x", [-8000, 8000, 1], { def: 0 }),
         P.keyed(t("positionY"), ctx, "y", [-8000, 8000, 1], { def: 0 }),
@@ -632,12 +792,12 @@ export class EffectControls {
         P.toggle(t("motionBlur"), c.mblur?.on, upd((cl, v) => { cl.mblur = { angle: 180, samples: 8, ...(cl.mblur || {}), on: v }; })),
         c.mblur?.on ? P.num(t("shutterAngle"), c.mblur.angle ?? 180, [0, 720, 1], upd((cl, v) => { cl.mblur = { ...cl.mblur, angle: v }; }), { def: 180, fmt: (v) => v + "°" }) : null,
         c.mblur?.on ? P.select(t("blurSamples"), String(c.mblur.samples || 8), [["4", "4"], ["8", "8"], ["16", "16"]], upd((cl, v) => { cl.mblur = { ...cl.mblur, samples: Number(v) }; })) : null,
-        c.mblur?.on && !motionKeyed(c) ? h("div", { class: "hint small pad-x" }, t("motionBlurHint")) : null));
+        c.mblur?.on && !motionKeyed(c) ? h("div", { class: "hint small pad-x" }, t("motionBlurHint")) : null), ["x", "y", "scale", "rot"]));
       const blendOpts = BLEND_GROUPS.map((grp) => ({ group: true, items: grp.map((k) => [k, t("bm_" + k)]) }));
-      box.append(P.section("opacity", t("opacity"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
+      box.append(sum(P.section("opacity", t("opacity"), { onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
         P.keyed(t("opacity"), ctx, "opacity", [0, 100, 1], { def: 100, fmt: (v) => v + "%" }),
         track.kind === "layer" ? P.select(t("blendMode"), c.blend || "normal", blendOpts, upd((cl, v) => { if (v === "normal") delete cl.blend; else cl.blend = v; }))
-          : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))));
+          : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))), ["opacity"]));
       const speedRow = P.num(t("speed"), Math.round((c.speed || 1) * 100), [10, 1000, 1], upd((cl, v, pp) => {
         cl.speed = v / 100;
         const lim = media?.duration || Infinity;
@@ -661,23 +821,23 @@ export class EffectControls {
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },
       }, P.buttons(h("button", { class: "small", onclick: () => this.onOpenLumetri?.() }, t("editInLumetri"))));
       box.append(c.grade || c.cnodes ? this.selectable(lumSec, c.id, "grade") : lumSec);
-      for (const e of c.fx || []) if (FX[e.type]) box.append(this.selectable(this.effectSection(c, e), c.id, "fx:" + e.id));
+      for (const e of c.fx || []) if (FX[e.type]) box.append(this.selectable(sum(this.effectSection(c, e), fxKeyProps(c, e.id)), c.id, "fx:" + e.id));
       box.append(this.addEffectRow(c));
       if (c.trans) box.append(this.selectable(P.section("trans-in", t("transitionIn") + " · " + t("tr_" + c.trans.type), { fx: false }, ...this.transitionRows(c, "in")), c.id, "trans-in"));
       if (c.transOut) box.append(this.selectable(P.section("trans-out", t("transitionOut") + " · " + t("tr_" + c.transOut.type), { fx: false }, ...this.transitionRows(c, "out")), c.id, "trans-out"));
       if (media?.audio) {
         box.append(h("div", { class: "prop-cat" }, t("audio")));
-        box.append(P.section("volume", t("volumeSec"), { on: c.sound, onToggle: upd((cl, v) => { cl.sound = v; }) },
+        box.append(sum(P.section("volume", t("volumeSec"), { on: c.sound, onToggle: upd((cl, v) => { cl.sound = v; }) },
           (c.speed || 1) !== 1 && c.sound ? h("div", { class: "warn small pad-x" }, t("soundNeedsRealSpeed")) : null,
-          P.keyed(t("level"), ctx, "vol", [-60, 12, 0.5], { def: 0, fmt: (v) => sign(v) + " dB" })));
+          P.keyed(t("level"), ctx, "vol", [-60, 12, 0.5], { def: 0, fmt: (v) => sign(v) + " dB" })), ["vol"]));
       }
     }
     if (track.kind === "music" || track.kind === "audio") {
       box.append(this.laneHead(c));
-      box.append(P.section("volume", t("volumeSec"), { on: !c.mute, onToggle: upd((cl, v) => { cl.mute = !v; }), onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.vol = 0; f.clip.fadeIn = 0; f.clip.fadeOut = 0; dropKeys(f.clip, ["vol"]); } } },
+      box.append(sum(P.section("volume", t("volumeSec"), { on: !c.mute, onToggle: upd((cl, v) => { cl.mute = !v; }), onReset: () => { const f = this.store.findClip(c.id); if (f) { f.clip.vol = 0; f.clip.fadeIn = 0; f.clip.fadeOut = 0; dropKeys(f.clip, ["vol"]); } } },
         P.keyed(t("level"), ctx, "vol", [-60, 12, 0.5], { def: 0, fmt: (v) => sign(v) + " dB" }),
         P.num(t("fadeIn"), c.fadeIn || 0, [0, 10, 0.1], upd((cl, v) => { cl.fadeIn = v; }), { def: 0, fmt: (v) => v + " s" }),
-        P.num(t("fadeOut"), c.fadeOut || 0, [0, 15, 0.1], upd((cl, v) => { cl.fadeOut = v; }), { def: 0, fmt: (v) => v + " s" })));
+        P.num(t("fadeOut"), c.fadeOut || 0, [0, 15, 0.1], upd((cl, v) => { cl.fadeOut = v; }), { def: 0, fmt: (v) => v + " s" })), ["vol"]));
     }
     if (track.kind === "overlay" && c.type === "light") {
       box.append(P.section("light", t("light"), {},
@@ -747,7 +907,30 @@ export class EffectControls {
     });
     this.rows.push({ update: draw });
     requestAnimationFrame(draw);
-    return h("div", { class: "prop kf-head" }, h("span"), h("span", { class: "name dim" }, t("keyframes")), h("span"), h("span"), cv);
+    // the line between the settings and the keyframe timeline: drag it to make the timeline wider
+    const split = h("div", { class: "kf-split", title: t("kfSplit") });
+    split.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); split.setPointerCapture(e.pointerId);
+      const rtl = getComputedStyle(this.el).direction === "rtl";
+      const mv = (ev) => {
+        const r = this.el.getBoundingClientRect(), left = r.left + this.el.clientLeft, w = this.el.clientWidth;
+        const px = rtl ? ev.clientX - left - 10 : left + w - 8 - ev.clientX;
+        this.kfw = Math.max(15, Math.min(80, (px / w) * 100));
+        this.fitWide();
+      };
+      const up = () => { split.removeEventListener("pointermove", mv); split.removeEventListener("pointerup", up); localStorage.setItem("etm.ecKfw", String(Math.round(this.kfw))); };
+      split.addEventListener("pointermove", mv); split.addEventListener("pointerup", up);
+    });
+    return h("div", { class: "prop kf-head" }, h("span"), h("span", { class: "name dim" }, t("keyframes")), h("span"), h("span"), h("div", { class: "kf-rwrap" }, split, cv));
+  }
+
+  // A section's head shows the keys of its settings together (summary keys) on the keyframe timeline.
+  summary(sec, c, props) {
+    if (!props.some((p) => keysOf(c, p))) return sec;
+    const cv = h("canvas", { class: "kf-lane kf-sum", title: t("keyframes") });
+    sec.firstChild.append(cv);
+    this.rows.push({ update: this.lane(cv, c.id, props, { summary: true }) });
+    return sec;
   }
 
   // side "in": clip.trans (the cut before the clip, or a fade in from nothing); "out": clip.transOut.
@@ -775,6 +958,7 @@ export class EffectControls {
     const set = (k) => (pp, v) => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) x.p = { ...(x.p || {}), [k]: v }; };
     const rows = def.params.map((d) => {
       const label = t("fp_" + d.k);
+      if (d.type === "num" && this.ctx?.id === c.id) return P.keyed(label, this.ctx, `fx:${e.id}:${d.k}`, [d.min, d.max, d.step], { def: d.def });
       if (d.type === "num") return P.num(label, p[d.k], [d.min, d.max, d.step], set(d.k), { def: d.def });
       if (d.type === "color") return P.color(label, p[d.k], set(d.k));
       if (d.type === "bool") return P.toggle(label, p[d.k], set(d.k));
@@ -784,7 +968,7 @@ export class EffectControls {
     const sec = P.section("fx-" + e.id, name, {
       on: e.on !== false,
       onToggle: () => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) x.on = x.on === false; },
-      onReset: () => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) x.p = fxDefaults(x.type); },
+      onReset: () => { const f = this.store.findClip(c.id); const x = f?.clip.fx?.find((q) => q.id === e.id); if (x) { x.p = fxDefaults(x.type); dropFxKeys(f.clip, e.id); } },
     }, ...rows);
     const move = (d) => this.store.change(() => {
       const f = this.store.findClip(c.id); const list = f?.clip.fx; if (!list) return;
@@ -796,6 +980,7 @@ export class EffectControls {
       const f = this.store.findClip(c.id); if (!f?.clip.fx) return;
       f.clip.fx = f.clip.fx.filter((q) => q.id !== e.id);
       if (!f.clip.fx.length) delete f.clip.fx;
+      dropFxKeys(f.clip, e.id);
     }, { label: t("removeEffect") + " " + name });
     const head = sec.firstChild, stop = (fn) => (ev) => { ev.stopPropagation(); fn(); };
     const reset = head.querySelector(".reset");
@@ -858,4 +1043,28 @@ export class EffectControls {
     }
     for (const fn of this.sections) { try { fn(null, null, box); } catch (e) { console.error(e); } }
   }
+}
+
+// The shape of a key by how the value moves on: linear ◆, hold ■, auto bezier ●, bezier ⧗.
+function keyShape(g, x, y, e, r) {
+  if (e === "hold") g.rect(x - r + 1, y - r + 1, 2 * r - 2, 2 * r - 2);
+  else if (e === "auto") g.arc(x, y, r - 0.5, 0, Math.PI * 2);
+  else if (e && e !== "linear") { g.moveTo(x - r + 1, y - r); g.lineTo(x + r - 1, y - r); g.lineTo(x - r + 1, y + r); g.lineTo(x + r - 1, y + r); g.closePath(); }
+  else { g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); }
+}
+
+// The keys of one effect's settings ({setting: keys}), to copy them with it; put them on a new effect.
+function fxKeysOf(c, id) {
+  const out = {};
+  for (const p of fxKeyProps(c, id)) out[p.slice(4 + id.length)] = structuredClone(c.keys[p]);
+  return Object.keys(out).length ? out : undefined;
+}
+function putFxKeys(c, id, keys) {
+  if (!keys) return;
+  c.keys ||= {};
+  for (const [k, list] of Object.entries(keys)) c.keys[`fx:${id}:${k}`] = structuredClone(list);
+}
+function dropFxKeys(c, id) {
+  for (const p of fxKeyProps(c, id)) delete c.keys[p];
+  if (c.keys && !Object.keys(c.keys).length) delete c.keys;
 }

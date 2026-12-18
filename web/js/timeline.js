@@ -825,6 +825,8 @@ export class Timeline {
   trackMenu(e) {
     const h = this.hit(e);
     const tr = h.row?.track;
+    const cut = this.cutAt(h);
+    if (cut && this.onCutMenu) { this.onCutMenu(e.clientX, e.clientY, cut, this.trackItems(tr)); return; }
     if (h.clip && this.onClipMenu) {
       if (!this.store.selection.has(h.clip.id)) this.store.select([h.clip.id]);
       this.onClipMenu(e.clientX, e.clientY, h.clip, tr, this.trackItems(tr));
@@ -834,6 +836,28 @@ export class Timeline {
   }
 
   addTrackMenu(x, y, tr = null) { contextMenu(x, y, this.trackItems(tr)); }
+
+  // A right-click on a cut of a video track (where a clip starts or ends), or on a transition: the cut
+  // as {id, side} (side "in": clip.trans, the cut before the clip; "out": clip.transOut, the end of a
+  // clip with nothing after it), else null.
+  cutAt(h) {
+    const tr = h.row?.track;
+    if (!tr || !isVideoKind(tr.kind) || tr.lock) return null;
+    if (h.trans) { const [k, id] = h.trans.selId.split(":"); return { id, side: k === "to" ? "out" : "in", has: true }; }
+    if (h.fade || h.clip?.type === "adjust" && !h.edge) return null;
+    const fps = this.store.fps, list = tr.clips.slice().sort((a, b) => a.start - b.start);
+    let best = null;
+    list.forEach((c, i) => {
+      const prev = list[i - 1], next = list[i + 1];
+      const touch = (a, b) => a && b && Math.round(b.start * fps) === Math.round((a.start + a.dur) * fps);
+      const near = (tm) => Math.abs(this.x(tm) - h.x) <= EDGE;
+      if (near(c.start) && (!best || Math.abs(this.x(c.start) - h.x) < best.d)) best = { id: c.id, side: "in", d: Math.abs(this.x(c.start) - h.x), has: !!c.trans };
+      const end = c.start + c.dur;
+      if (!touch(c, next) && near(end) && (!best || Math.abs(this.x(end) - h.x) < best.d)) best = { id: c.id, side: "out", d: Math.abs(this.x(end) - h.x), has: !!c.transOut };
+      void prev;
+    });
+    return best;
+  }
 
   trackItems(tr = null) {
     const add = (kind) => this.store.change((p) => addTrack(p, kind), { label: t("addTrack") });

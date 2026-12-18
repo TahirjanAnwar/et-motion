@@ -79,14 +79,20 @@ fonts, blue values):
   has an on/off switch, reset, ▲ ▼ to change the order and ✕ to remove it. With nothing
   selected: the sequence settings. Blue numbers can be dragged or
   clicked to type; double-click resets.
-- **Keyframes**: click the ⏱ stopwatch of Position, Scale, Rotation, Opacity or Volume to animate
-  it. Changing the value at another time adds a key there; ◀ ◆ ▶ go to the previous key, add or
-  remove a key, go to the next. When the panel is wide, the keys show on lanes at the right: drag
-  a key to move it, right-click it for Linear, Ease in and out, Ease in, Ease out or Hold, select
-  it and press `Delete` to remove it. Keys also show as small diamonds on the clip in the timeline.
-  Click the name of an animated value to open its **value graph**: drag a key to change its time
-  and value; choose **Bezier** (right-click) and drag the handles to shape the curve
-  (`Alt` moves one side only).
+- **Keyframes**: click the ⏱ stopwatch of Position, Scale, Rotation, Opacity, Volume or any number
+  of a video effect (blur amount, hue, crop …) to animate it; turning it off again asks first and
+  deletes the keys. Changing the value at another time adds a key there; ◀ ◆ ▶ go to the previous
+  key, add or remove a key, go to the next. The **keyframe timeline** on the right of Effect
+  Controls (◆ button at the top shows or hides it; drag its left edge to make it wider) has a lane
+  per value and the keys of a whole effect together on its title row. Click a key to select it
+  (`Shift` / `Ctrl` + click adds more), or drag a box around keys, also over several lanes; drag
+  selected keys to move them together; `Ctrl+C` / `Ctrl+V` copy them and paste them at the
+  playhead (also onto another clip); `Delete` removes them. Right-click keys for **Linear, Bezier,
+  Auto Bezier, Continuous Bezier, Hold, Ease in or Ease out**. Click the name of an animated value
+  to open its **value graph**: drag a key to change its time and value, drag a handle to shape the
+  curve (a Bezier key's handles move one by one, others move together; `Alt` breaks them apart).
+  Animated effects export exactly as they play. Keys also show as small diamonds on the clip in
+  the timeline.
 - **Video tracks**: V1 plus as many tracks above it as you like (Edit → Add track, or right-click
   a track → Add video track / Add audio track / Delete track). Clips on V2 and
   up are drawn over the tracks below, with their opacity and one of 27 **blend modes** (Normal,
@@ -115,7 +121,10 @@ fonts, blue values):
   to the playhead on the selected clip (or on any unlocked video track). Between two touching clips it is a
   cut transition; at a clip start or end with nothing next to it, the clip fades or wipes in from
   (or out to) the tracks below, or black on V1. Select a transition in the timeline to change its
-  type and length or delete it. `Ctrl+D` adds a Cross Dissolve.
+  type and length or delete it. `Ctrl+D`, or right-click the cut between two clips → **Apply default
+  transition**, adds the default transition (Cross Dissolve; right-click another one in Effects →
+  **Set as default transition** to change it, it gets a blue mark). Right-click a transition to
+  remove it.
 - **Color Scopes**: waveform, RGB parade, vectorscope and histogram, live.
 - **Audio Track Mixer**: volume, mute and solo per track. **Audio Meters** next to the timeline:
   L / R levels (0 to −57 dB) and loudness M, S, I (LUFS) and TP. The timeline's **Mix** value moves
@@ -246,6 +255,8 @@ fonts, blue values):
   out side, the in side, or roll the cut, by a frame or by five.
 - **Keyboard shortcuts** (`Ctrl+Alt+K`, Edit menu): every command with its keys; click a command
   and press new keys, see clashes, reset one or all. Kept with the app's settings.
+- **Save as…** (File menu, `Ctrl+Shift+S`): the project as it is now under a new name, which is then
+  the open project; the original stays as it was last saved.
 - **Project versions** (File menu): the app keeps a copy of the project every few minutes while it
   changes (set the minutes and how many to keep in the dialog), and you can save one with a name.
   Restore or delete any of them; `Ctrl+Z` undoes a restore.
