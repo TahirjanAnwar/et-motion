@@ -123,8 +123,11 @@ fonts, blue values):
 - **Timeline**: the big timecode, then snapping, the captions track, add marker and the wrench
   (display settings: **timeline look**, thumbnails head / head and tail / continuous, waveforms,
   clip names, expand or minimize all tracks). Two looks (also View → Timeline look): **ET-MOTION**
-  and **Classic (colour labels)**: light clips in label colours (video, still, graphics, 3D, light
-  leak, nest, caption, adjustment), dark names, an fx badge, green sound clips with waveforms. Scrollbar handles zoom; the wheel over the track names scrolls.
+  and **Classic (colour labels)**: rounded clips in deep label colours (video and sound teal, music
+  green, still, graphics, 3D, light leak, nest, caption, adjustment), a name strip with the fx badge,
+  a thin opacity / volume line, a picture at the head, light blue sound levels per channel, fade
+  handles on sound clips (drag them to make the fade longer or shorter), a white outline on the
+  selected clips. Scrollbar handles zoom; the wheel over the track names scrolls.
 - **Project / Info / Markers / History** panels: your own **bins** (New item → Bin; drag files in,
   right-click a file → Move to bin; double-click a bin in icon view to open it; rename or delete a
   bin, the files stay) and bins by folder, list or icon view with a size slider, search, import, new
