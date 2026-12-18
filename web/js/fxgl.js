@@ -4,6 +4,7 @@
 // gblur (gaussian), dblur (exponential smear), pixelize, lenscorrection, rgbashift, noise, sobel,
 // convolution (emboss). Sizes come in pixels of this frame (already scaled from 1080 lines).
 import { FX, fxParams, cropParams, lensK1, blurSigma } from "./effects.js";
+import { WIN_DEFAULT, WIN_SHAPES } from "./grade.js";
 
 const VS = `#version 300 es
 in vec2 pos; out vec2 vt;
@@ -12,8 +13,39 @@ void main() { vt = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }`;
 const FS = `#version 300 es
 precision highp float;
 in vec2 vt; out vec4 color;
-uniform sampler2D uSrc, uOrig;
-uniform int uEff; uniform vec4 uP0, uP1; uniform vec2 uRes; uniform float uSeed;
+uniform sampler2D uSrc, uOrig, uImg;
+uniform highp sampler3D uLut;
+uniform int uEff; uniform vec4 uP0, uP1; uniform vec2 uRes; uniform float uSeed, uLutN;
+
+// a Color page window: p0 = shape (0 none, 1 ellipse, 2 rectangle, 3 gradient), invert, soft (0..1),
+// angle (radians); p1 = centre x, y, width, height (parts of the frame). Same maths as grade.js windowAt.
+float win(vec2 p, vec4 a, vec4 b) {
+  if (a.x < 0.5) return 1.0;
+  float asp = uRes.x / uRes.y, c = cos(-a.w), sn = sin(-a.w);
+  vec2 q0 = vec2((p.x - b.x) * asp, p.y - b.y);
+  vec2 q = vec2(c * q0.x - sn * q0.y, sn * q0.x + c * q0.y);
+  float s = max(0.002, a.z), t;
+  if (a.x > 2.5) t = clamp((q.y + s) / (2.0 * s), 0.0, 1.0);
+  else {
+    vec2 ax = max(vec2(1e-4), vec2(b.z * asp, b.w) * 0.5);
+    float d = a.x > 1.5 ? max(abs(q.x) / ax.x, abs(q.y) / ax.y) : length(q / ax);
+    t = clamp((d - 1.0 + s) / (2.0 * s), 0.0, 1.0);
+  }
+  float m = 1.0 - t * t * (3.0 - 2.0 * t);
+  return a.y > 0.5 ? 1.0 - m : m;
+}
+// the vignette of gl.js (p0 = amount, midpoint, roundness, feather)
+float vign(vec4 v, vec2 p) {
+  if (v.x == 0.0) return 0.0;
+  float asp = uRes.x / uRes.y, r = v.z / 100.0;
+  float sx = r >= 0.0 ? mix(1.0, asp, r) : 1.0;
+  float dx = (p.x - 0.5) * 2.0 * sx, dy = (p.y - 0.5) * 2.0;
+  float pw = 2.0 + max(0.0, -r) * 6.0;
+  float d = pow(pow(abs(dx), pw) + pow(abs(dy), pw), 1.0 / pw) / pow(pow(sx, pw) + 1.0, 1.0 / pw);
+  float mid = 0.25 + (v.y / 100.0) * 0.7, fea = 0.05 + (v.w / 100.0) * 0.9;
+  float t = clamp((d - (mid - fea / 2.0)) / fea, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t) * min(1.0, abs(v.x) / 5.0);
+}
 
 vec4 S(sampler2D t, vec2 p) { return texture(t, vec2(p.x, 1.0 - p.y)); }        // image space
 vec4 pm(vec4 c) { return vec4(c.rgb * c.a, c.a); }
@@ -102,6 +134,27 @@ void main() {
            + S(uSrc, p + vec2(0, 1) * px).rgb + 2.0 * S(uSrc, p + vec2(1, 1) * px).rgb;
     o.rgb = clamp(s, 0.0, 1.0);
   }
+  else if (uEff == 15) {                                                                     // a grade (LUT), through a window
+    vec3 g = texture(uLut, (o.rgb * (uLutN - 1.0) + 0.5) / uLutN).rgb;
+    o.rgb = mix(o.rgb, g, win(p, uP0, uP1));
+  }
+  else if (uEff == 16) { float k = vign(uP0, p); o.rgb = uP0.x < 0.0 ? o.rgb * (1.0 - k) : o.rgb + (1.0 - o.rgb) * k; }
+  else if (uEff == 17) {                                                                     // VFX chroma key
+    // FFmpeg colorkey: alpha from the RGB distance to the key colour; then despill
+    float d = length(o.rgb - uP0.rgb) / sqrt(3.0);
+    o.a = uP1.x > 0.0001 ? clamp((d - uP0.w) / uP1.x, 0.0, 1.0) : (d > uP0.w ? 1.0 : 0.0);
+    if (uP1.y > 0.5) {
+      float sp = uP1.y < 1.5 ? max(o.g - (o.r * uP1.z + o.b * (1.0 - uP1.w)), 0.0) : max(o.b - (o.r * uP1.z + o.g * (1.0 - uP1.w)), 0.0);
+      if (uP1.y < 1.5) o.g = max(o.g - sp, 0.0); else o.b = max(o.b - sp, 0.0);
+    }
+  }
+  else if (uEff == 18) {                                                                     // VFX merge (over / under)
+    vec4 f = texture(uImg, p); f.a *= uP0.y;
+    vec4 top = uP0.x > 0.5 ? o : f, bot = uP0.x > 0.5 ? f : o;
+    float a = top.a + bot.a * (1.0 - top.a);
+    o = a > 1e-5 ? vec4((top.rgb * top.a + bot.rgb * bot.a * (1.0 - top.a)) / a, a) : vec4(0.0);
+  }
+  else if (uEff == 19) { o.a *= texture(uImg, p).r; }                                        // VFX mask
   color = o;
 }`;
 
@@ -152,7 +205,7 @@ export class FxGL {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     this.prog = prog;
     this.u = {};
-    for (const n of ["uSrc", "uOrig", "uEff", "uP0", "uP1", "uRes", "uSeed"]) this.u[n] = gl.getUniformLocation(prog, n);
+    for (const n of ["uSrc", "uOrig", "uImg", "uLut", "uLutN", "uEff", "uP0", "uP1", "uRes", "uSeed"]) this.u[n] = gl.getUniformLocation(prog, n);
     this.fbs = new Map();
   }
 
@@ -179,16 +232,20 @@ export class FxGL {
 
   // Runs the effects over frame buffer `input` (already holding the clip's frame) and returns the frame
   // buffer with the result (`out` when there was at least one pass, else `input`).
+  // An entry of the list is an effect of the clip, or {pass: {eff, p0, p1, lut}} (a grade or vignette).
   run(input, list, W, H, k, out) {
     const gl = this.gl;
     const passes = [];
-    for (const e of list) { const ps = passesOf(e, W, H, k); ps.forEach((q, i) => passes.push({ ...q, first: i === 0 })); }
+    for (const e of list) { const ps = e.pass ? [e.pass] : passesOf(e, W, H, k); ps.forEach((q, i) => passes.push({ ...q, first: i === 0 })); }
     if (!passes.length) return input;
     gl.useProgram(this.prog);
     gl.viewport(0, 0, W, H);
     gl.uniform2f(this.u.uRes, W, H);
     gl.uniform1f(this.u.uSeed, Math.floor(performance.now() / 40) % 997);
-    gl.uniform1i(this.u.uSrc, 6); gl.uniform1i(this.u.uOrig, 7);
+    gl.uniform1i(this.u.uSrc, 6); gl.uniform1i(this.u.uOrig, 7); gl.uniform1i(this.u.uLut, 2); gl.uniform1i(this.u.uImg, 12);
+    // the LUT of a grade pass goes on unit 2 (slot A's LUT): put back what was there afterwards
+    gl.activeTexture(gl.TEXTURE2);
+    const keepLut = gl.getParameter(gl.TEXTURE_BINDING_3D);
     let src = input, effIn = input;
     passes.forEach((q, i) => {
       if (q.first) effIn = src;
@@ -198,6 +255,8 @@ export class FxGL {
       gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
       gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, src.tex);
       gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, effIn.tex);
+      if (q.lut) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, q.lut.tex); gl.uniform1f(this.u.uLutN, q.lut.size); }
+      if (q.img) { gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, q.img); }
       gl.uniform1i(this.u.uEff, q.eff);
       gl.uniform4f(this.u.uP0, ...(q.p0 || [0, 0, 0, 0]));
       gl.uniform4f(this.u.uP1, ...(q.p1 || [0, 0, 0, 0]));
@@ -206,7 +265,17 @@ export class FxGL {
     });
     gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, keepLut);
     return src;
   }
 }
 export { FX };
+
+// The pass of a Color page window: the node's LUT mixed in through the window's shape.
+export function windowPass(win, lut) {
+  const w = { ...WIN_DEFAULT, ...win };
+  return { pass: { eff: 15, lut, p0: [WIN_SHAPES[w.shape] || 1, w.inv ? 1 : 0, w.soft / 100, (w.rot * Math.PI) / 180], p1: [w.cx, w.cy, w.w, w.h] } };
+}
+export const lutPass = (lut) => ({ pass: { eff: 15, lut, p0: [0, 0, 0, 0], p1: [0, 0, 0, 0] } });
+export const vignettePass = (v) => ({ pass: { eff: 16, p0: [v.amt, v.mid, v.round, v.feather] } });

@@ -41,7 +41,8 @@ export function initTopBar(app) {
       { label: t("importCaptions") + "…", onClick: app.importCaptions },
       { sep: true },
       { label: t("k_save"), hint: mod + "S", onClick: app.save },
-      { label: t("export") + "…", hint: mod + "E", onClick: app.exportMovie },
+      { label: t("exportPage"), hint: "Shift+8", onClick: () => layout.setPage("export") },
+      { label: t("quickExport") + "…", hint: mod + "E", onClick: app.exportMovie },
       { label: t("exportFrame"), hint: mod + "Shift+E", onClick: app.exportFrame },
       { label: t("exportCaptions") + "…", onClick: app.exportCaptions },
       { sep: true },
@@ -51,16 +52,23 @@ export function initTopBar(app) {
       { label: store.history.length ? `${t("undo")} ${store.history.at(-1).label || ""}` : t("undo"), hint: mod + "Z", disabled: !store.history.length, onClick: () => store.undo() },
       { label: store.future.length ? `${t("redo")} ${store.future.at(-1).label || ""}` : t("redo"), hint: mod + "Y", disabled: !store.future.length, onClick: () => store.redo() },
       { sep: true },
+      { label: t("cut"), hint: mod + "X", onClick: () => app.cmd("cut") },
+      { label: t("copy"), hint: mod + "C", onClick: () => app.cmd("copy") },
+      { label: t("paste"), hint: mod + "V", disabled: !app.canPaste(), onClick: () => app.cmd("paste") },
+      { label: t("pasteInsert"), hint: mod + "Shift+V", disabled: !app.canPaste(), onClick: () => app.cmd("pasteInsert") },
+      { label: t("duplicate"), hint: mod + "Shift+D", onClick: () => app.cmd("duplicate") },
+      { sep: true },
       { label: t("k_addEdit"), hint: mod + "K", onClick: () => app.addEdit(false) },
       { label: t("delete"), hint: "Del", onClick: () => app.deleteSelected(false) },
       { label: t("k_ripple"), hint: "Shift+Del", onClick: () => app.deleteSelected(true) },
-      { label: t("selectAll"), hint: mod + "A", onClick: app.selectAll },
+      { label: t("selectAll"), hint: mod + "A", onClick: () => app.cmd("selectAll") },
       { label: t("deselectAll"), hint: mod + "Shift+A", onClick: () => store.select([]) },
       { sep: true },
       { label: t("addTitle"), onClick: () => app.addTitle("text") },
       { label: t("addLight"), onClick: () => app.addLight() },
       { label: t("addCaption"), onClick: () => app.addCaption() },
       { label: t("addTrack") + "…", onClick: () => { const [x, y] = below($("#menubar [data-menu=edit]")); app.timeline.addTrackMenu(x, y); } },
+      ...(app.pluginItems?.length ? [{ sep: true }, ...app.pluginItems.map((it) => ({ label: it.label, onClick: it.onClick }))] : []),
       { sep: true },
       { label: t("syncSound") + "…", disabled: !app.local, onClick: app.syncSound },
       { label: t("stabilize"), disabled: !app.local, onClick: app.stabilize },
@@ -152,9 +160,12 @@ export function initTopBar(app) {
   $("#btn-phone").onclick = app.phone;
   $("#btn-home").onclick = app.projects;
   $("#btn-project").onclick = app.projects;
-  $("#btn-export").onclick = app.exportMovie;
   $("#page-import").onclick = () => { app.setWorkspace("assembly"); layout.show("project"); app.importMedia(); };
-  $("#page-edit").onclick = () => { if (layout.ws === "assembly") app.setWorkspace("editing"); };
+  $("#page-edit").onclick = () => { if (layout.page !== "edit") layout.setPage("edit"); else if (layout.ws === "assembly") app.setWorkspace("editing"); };
+  for (const pg of ["color", "sound", "vfx", "export"]) $("#page-" + pg).onclick = () => layout.setPage(pg);
+  const showPage = () => { document.querySelectorAll("#pages [data-page]").forEach((b) => b.classList.toggle("on", b.dataset.page === layout.page)); showWs(); };
+  layout.onPage(showPage);
+  showPage();
   // keep the progress dot in step with the jobs
   const dot = $("#progress-dot");
   new MutationObserver(() => { dot.hidden = !app.jobs.items.size; }).observe($("#jobs"), { childList: true });

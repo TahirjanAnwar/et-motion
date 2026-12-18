@@ -1,11 +1,17 @@
 // Audio meters: every sound the preview plays goes through one Web Audio graph. Peak meters (L/R)
 // and loudness (momentary 400 ms, short-term 3 s, integrated) measured with the K-weighting of
 // ITU-R BS.1770 (a high shelf and a high pass, made with two biquad filters).
+// Routing: a clip's sound → its clip effects → its track's bus (Sound page processing, fader, pan,
+// the track's meter) → the master (its processing) → the master volume → the speakers and meters.
+// Sound that is already mixed (the exact preview file, the Source monitor) goes straight to the end.
 import { afxNodes, afxSig } from "./audiofx.js";
+import { stripNodes, stripSig, stripOf, panGains } from "./strip.js";
+import { trackGain } from "./edit.js";
 
-let ctx = null, bus = null, peakL, peakR, kL, kR;
+let ctx = null, bus = null, masterIn = null, peakL, peakR, kL, kR;
+let gateReady = false;
 const attached = new WeakSet();
-const waiting = new Set();
+const waiting = new Map();
 
 function ensure() {
   if (ctx) return ctx;
@@ -15,6 +21,9 @@ function ensure() {
   bus = ctx.createGain();
   bus.gain.value = master;
   bus.connect(ctx.destination);
+  masterIn = ctx.createGain();
+  masterIn.connect(bus);
+  ctx.audioWorklet?.addModule(new URL("./gate-worklet.js", import.meta.url)).then(() => { gateReady = true; rebuildAll(); }).catch((e) => console.warn("gate", e));
   const split = ctx.createChannelSplitter(2);
   bus.connect(split);
   const mk = () => { const a = ctx.createAnalyser(); a.fftSize = 2048; a.smoothingTimeConstant = 0; return a; };
@@ -28,43 +37,115 @@ function ensure() {
     return a;
   };
   kL = kw(0); kR = kw(1);
-  for (const el of waiting) attach(el);
+  for (const [el, o] of waiting) attach(el, o);
   waiting.clear();
+  if (lastProject) updateMix(lastProject);
   return ctx;
 }
 
 // Sends a media element's sound through the meters. Before the first click the browser does not
-// allow audio, so elements wait until resume() is called.
-const sources = new WeakMap();   // element -> {src, fx, sig}
-export function attach(el) {
+// allow audio, so elements wait until resume() is called. raw: sound that is mixed already.
+const sources = new WeakMap();   // element -> {src, fx, sig, track, raw}
+export function attach(el, { raw = false } = {}) {
   if (attached.has(el)) return;
-  if (!ctx) { waiting.add(el); return; }
+  if (!ctx) { waiting.set(el, { raw }); return; }
   try {
     const src = ctx.createMediaElementSource(el);
-    src.connect(bus);
     attached.add(el);
-    sources.set(el, { src, fx: null, sig: "[]" });
-    if (pendingFx.has(el)) { setClipFx(el, pendingFx.get(el)); pendingFx.delete(el); }
+    const s = { src, fx: null, sig: "[]", track: null, raw };
+    sources.set(el, s);
+    src.connect(raw ? bus : masterIn);
+    if (pendingFx.has(el)) { const [c, tr] = pendingFx.get(el); setClipFx(el, c, tr); pendingFx.delete(el); }
   } catch (e) { console.warn("meter", e); }
 }
 
-// The audio clip effects of the clip an element plays (Essential Sound, audio effects): rebuilt only
-// when they change.
+// The audio clip effects of the clip an element plays (Essential Sound, audio effects) and the track
+// it plays on: rebuilt only when they change.
 const pendingFx = new Map();
-export function setClipFx(el, clip) {
+export function setClipFx(el, clip, trackId = null) {
   const s = sources.get(el);
-  if (!s) { if (clip?.afx?.length) pendingFx.set(el, clip); return; }
+  if (!s) { pendingFx.set(el, [clip, trackId]); return; }
+  if (s.raw) return;
   const sig = afxSig(clip);
-  if (sig === s.sig) return;
-  s.sig = sig;
+  if (sig === s.sig && trackId === s.track) return;
+  s.sig = sig; s.track = trackId;
   s.src.disconnect();
   if (s.fx) for (const nd of s.fx.nodes) nd.disconnect();
   s.fx = null;
-  if (sig === "[]") { s.src.connect(bus); return; }
+  const to = trackBus(trackId)?.input || masterIn;
+  if (sig === "[]") { s.src.connect(to); return; }
   s.fx = afxNodes(ctx, clip);
   s.src.connect(s.fx.input);
-  s.fx.output.connect(bus);
+  s.fx.output.connect(to);
 }
+
+// ---------- track buses and the master (the Sound page) ----------
+const buses = new Map();   // track id -> {input, fx, sig, fader, pan, anL, anR, peak}
+let masterFx = null, masterSig = "", lastProject = null;
+function trackBus(id) {
+  if (!id || !ctx) return null;
+  let b = buses.get(id);
+  if (b) return b;
+  const input = ctx.createGain(), fader = ctx.createGain(), pan = ctx.createStereoPanner();
+  const split = ctx.createChannelSplitter(2);
+  const mk = () => { const a = ctx.createAnalyser(); a.fftSize = 1024; a.smoothingTimeConstant = 0; return a; };
+  b = { input, fx: null, sig: "", fader, pan, anL: mk(), anR: mk(), peak: [-90, -90] };
+  input.connect(fader); fader.connect(pan); pan.connect(masterIn);
+  pan.connect(split); split.connect(b.anL, 0); split.connect(b.anR, 1);
+  buses.set(id, b);
+  const tr = lastProject?.tracks.find((x) => x.id === id);
+  if (tr) setBus(b, tr, lastProject);
+  return b;
+}
+function setBus(b, tr, project) {
+  const sig = stripSig(tr.strip) + gateReady;
+  if (sig !== b.sig) {
+    b.sig = sig;
+    b.input.disconnect();
+    if (b.fx) for (const nd of b.fx.nodes) nd.disconnect();
+    b.fx = stripNodes(ctx, tr.strip, gateReady);
+    b.input.connect(b.fx.input === b.fx.output ? b.fader : b.fx.input);
+    if (b.fx.input !== b.fx.output) b.fx.output.connect(b.fader);
+    else b.fx = null;
+  }
+  b.fader.gain.value = trackGain(project, tr);
+  b.pan.pan.value = panGains(stripOf(tr.strip).pan).p;
+}
+// Called whenever the project changes or plays: fader, pan, mute/solo and the processing.
+export function updateMix(project) {
+  lastProject = project;
+  if (!ctx || !project) return;
+  for (const tr of project.tracks) { const b = buses.get(tr.id); if (b) setBus(b, tr, project); }
+  const sig = stripSig(project.settings.master) + gateReady;
+  if (sig !== masterSig) {
+    masterSig = sig;
+    masterIn.disconnect();
+    if (masterFx) for (const nd of masterFx.nodes) nd.disconnect();
+    masterFx = stripNodes(ctx, project.settings.master, gateReady);
+    if (masterFx.input === masterFx.output) { masterFx = null; masterIn.connect(bus); }
+    else { masterIn.connect(masterFx.input); masterFx.output.connect(bus); }
+  }
+}
+function rebuildAll() { for (const b of buses.values()) b.sig = ""; masterSig = ""; if (lastProject) updateMix(lastProject); }
+
+// The peak level (dB, falling slowly) of a track's bus: [L, R].
+const tbuf = new Float32Array(1024);
+export function trackLevel(id, playing) {
+  const b = buses.get(id);
+  if (!b) return [-90, -90];
+  for (let i = 0; i < 2; i++) {
+    let p = -90;
+    if (playing) {
+      (i ? b.anR : b.anL).getFloatTimeDomainData(tbuf);
+      let m = 0; for (let k = 0; k < tbuf.length; k++) { const v = Math.abs(tbuf[k]); if (v > m) m = v; }
+      p = m > 0 ? 20 * Math.log10(m) : -90;
+    }
+    b.peak[i] = Math.max(p, b.peak[i] - 1.2);
+  }
+  return b.peak;
+}
+// The master's level is what the big meter shows.
+export const masterLevel = () => state.peak;
 
 // Master volume (0..1) for what the preview plays; the meters show the level after it.
 let master = 1;

@@ -19,8 +19,75 @@ export const GRADE_DEFAULT = {
   exp: 0, con: 0, hi: 0, sh: 0, wh: 0, bl: 0, sat: 100, temp: 0, tint: 0, inLut: "",
   look: "", lookAmt: 100, lut: "", fade: 0, sharpen: 0, vib: 0,
   curve: null, hc: null, wS: null, wM: null, wH: null, hsl: null,
-  vAmt: 0, vMid: 50, vRound: 0, vFeather: 50, off: null,
+  vAmt: 0, vMid: 50, vRound: 0, vFeather: 50, off: null, pri: null,
 };
+
+// ---------- Color page: primaries, nodes, qualifiers and windows ----------
+// Primaries of a node: four wheels (a point {x, y} in the circle and a master l, -100..100) and the
+// sliders below them.
+export const PRI_DEFAULT = { lift: null, gamma: null, gain: null, offset: null, con: 0, piv: 43.5, sat: 100, hue: 0, temp: 0, tint: 0 };
+export const PRI_RANGES = { con: [-100, 100, 1], piv: [0, 100, 0.5], sat: [0, 200, 1], hue: [-180, 180, 1], temp: [-100, 100, 1], tint: [-100, 100, 1] };
+export const PRI_WHEELS = ["lift", "gamma", "gain", "offset"];
+const wl = (w) => (w?.l || 0) / 100;
+function priFunction(p0) {
+  const p = { ...PRI_DEFAULT, ...(p0 || {}) };
+  const L = wheelRgb(p.lift), Gm = wheelRgb(p.gamma), G = wheelRgb(p.gain), O = wheelRgb(p.offset);
+  const lift = L.map((v) => v * 0.25 + wl(p.lift) * 0.4), gain = G.map((v) => 1 + v * 0.5 + wl(p.gain));
+  const gam = Gm.map((v) => 1 / Math.max(0.1, 1 + v * 0.5 + wl(p.gamma) * 0.6)), off = O.map((v) => v * 0.2 + wl(p.offset) * 0.25);
+  const k = Math.max(0, 1 + p.con / 100), piv = p.piv / 100, sat = Math.max(0, p.sat / 100);
+  const tg = [1 + 0.003 * p.temp, 1 - 0.003 * p.tint, 1 - 0.003 * p.temp];
+  const busy = lift.some(Boolean) || gain.some((v) => v !== 1) || gam.some((v) => v !== 1) || off.some(Boolean) || k !== 1 || sat !== 1 || p.hue || tg.some((v) => v !== 1);
+  if (!busy) return null;
+  return (c) => {
+    let o = c.map((x, i) => {
+      let v = gain[i] * (x + lift[i] * (1 - x));
+      v = Math.pow(Math.max(0, v), gam[i]) + off[i];
+      v = piv + (v * tg[i] - piv) * k;
+      return v;
+    });
+    if (p.hue) { const q = rgbHsl(o.map(clamp01)); q[0] += p.hue / 360; o = hslRgb(q); }
+    if (sat !== 1) o = satMix(o, sat);
+    return o.map(clamp01);
+  };
+}
+
+// A node of the Color page: {id, on, label, g (a grade: pri, curve, hc ...), q (qualifier, like the
+// HSL secondary's range: only the colours inside are changed), win (window)}.
+export const QUAL_DEFAULT = { hue: 25, hueW: 30, hueSoft: 30, satLo: 10, satHi: 100, lumLo: 0, lumHi: 100, soft: 20, invert: false, show: false };
+export const WIN_DEFAULT = { shape: "ellipse", cx: 0.5, cy: 0.5, w: 0.5, h: 0.5, rot: 0, soft: 15, inv: false };
+function nodeFunction(n, getLut) {
+  const f = pixelFunction(n.g || {}, getLut);
+  const q = n.q ? { ...QUAL_DEFAULT, ...n.q } : null;
+  if (!q) return f;
+  return (c) => {
+    const m = hslKey(q, c);
+    if (q.show) return [m, m, m];
+    if (!f || m <= 0) return c;
+    const o = f(c);
+    return c.map((v, i) => clamp01(mix(v, o[i], m)));
+  };
+}
+export const nodeOn = (n) => n && n.on !== false;
+
+// How much of a window covers point (u, v) of the frame (0..1, y down), for a frame of aspect W/H.
+// The preview's shader (fxgl.js) uses the same maths.
+export const WIN_SHAPES = { ellipse: 1, rect: 2, grad: 3 };
+export function windowAt(w0, u, v, aspect) {
+  const w = { ...WIN_DEFAULT, ...w0 };
+  const a = (w.rot * Math.PI) / 180, cs = Math.cos(-a), sn = Math.sin(-a);
+  const x0 = (u - w.cx) * aspect, y0 = v - w.cy;
+  const x = cs * x0 - sn * y0, y = sn * x0 + cs * y0;
+  const s = Math.max(0.002, w.soft / 100);
+  let t;
+  if (w.shape === "grad") t = clamp01((y + s) / (2 * s));
+  else {
+    const ax = Math.max(1e-4, (w.w * aspect) / 2), by = Math.max(1e-4, w.h / 2);
+    const d = w.shape === "rect" ? Math.max(Math.abs(x) / ax, Math.abs(y) / by) : Math.hypot(x / ax, y / by);
+    t = clamp01((d - 1 + s) / (2 * s));
+  }
+  const m = 1 - t * t * (3 - 2 * t);
+  return w.inv ? 1 - m : m;
+}
 
 // The teaser look from the teaser skill (Lumetri: Temperature +6, Tint +2, Contrast +14,
 // Highlights -22, Shadows +8, Saturation 108).
@@ -174,8 +241,10 @@ export function wheelRgb(w) {
 // ---------- the colour of one pixel ----------
 // getLut(path) returns a parsed .cube ({size, data}) or null when it is not loaded (yet).
 export function pixelFunction(g0, getLut = () => null) {
+  if (g0?.node) return nodeFunction(g0.node, getLut);
   const g = { ...GRADE_DEFAULT, ...(g0 || {}) };
   const steps = [];
+  if (g.pri && on(g, "pri")) { const f = priFunction(g.pri); if (f) steps.push(f); }
   if (on(g, "basic")) {
     const inLut = g.inLut ? getLut(g.inLut) : null;
     if (inLut) steps.push((c) => sampleCube(inLut, c));
@@ -277,21 +346,40 @@ export function isNeutral(g0) {
 
 // The grades that apply to a clip, clip first: [clip grade, the clip's colour effects, project look]
 // (neutral ones left out). fx: the clip's colour effects (effects.js colorFx).
-export function gradeStack(look, clipGrade, fx = []) {
+// nodes: the clip's Color page nodes (they come after its Color panel grade, before its colour effects).
+export function gradeStack(look, clipGrade, fx = [], nodes = null) {
   const fxc = fx.length ? { fxc: fx.map((e) => ({ type: e.type, p: e.p })) } : null;
-  return [clipGrade, fxc, look].filter((g) => g && !isNeutral(g));
+  const ns = (nodes || []).filter(nodeOn).map((n) => ({ node: { g: n.g || null, q: n.q || null }, win: n.win || null }));
+  return [clipGrade, ...ns, fxc, look].filter((g) => g && (g.node ? !isNeutralNode(g.node) : !isNeutral(g)));
+}
+function isNeutralNode(n) { return !nodeFunction(n, () => ({ size: 2, data: new Float32Array(24) })); }
+
+// A stack cut where a node has a window: [{stack}] for one LUT over the whole picture, or
+// [{stack}, {win, stack: [node]}, {stack} ...]: the window's node is mixed in through its shape.
+export function colorStages(stack) {
+  const out = [];
+  let cur = [];
+  for (const g of stack) {
+    if (g.node && g.win) { out.push({ stack: cur }); out.push({ win: g.win, stack: [{ node: g.node }] }); cur = []; }
+    else cur.push(g.node ? { node: g.node } : g);
+  }
+  out.push({ stack: cur });
+  return out;
 }
 
 export function stackLuts(stack) {
   const out = new Set();
-  for (const g of stack) { if (g.lut && on(g, "creative")) out.add(g.lut); if (g.inLut && on(g, "basic")) out.add(g.inLut); }
+  for (const g0 of stack) {
+    const g = g0.node ? g0.node.g || {} : g0;
+    if (g.lut && on(g, "creative")) out.add(g.lut); if (g.inLut && on(g, "basic")) out.add(g.inLut);
+  }
   return [...out];
 }
 
 // For a stack: sharpen adds up, the top-most vignette wins (the project look's before the clip's).
 export function spatial(stack) {
   let sharpen = 0, vig = null;
-  for (const g of stack) { const s = spatialOf({ ...GRADE_DEFAULT, ...g }); sharpen += s.sharpen; if (s.vig) vig = s.vig; }
+  for (const g of stack) { if (g.node) continue; const s = spatialOf({ ...GRADE_DEFAULT, ...g }); sharpen += s.sharpen; if (s.vig) vig = s.vig; }
   return { sharpen: Math.min(200, sharpen), vig };
 }
 

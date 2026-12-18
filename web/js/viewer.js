@@ -1,13 +1,14 @@
 // The Program monitor: plays the timeline live (video elements + WebGL grade + overlay canvas + sound),
 // or plays the rendered preview file ("exact preview") when it is up to date.
 import { PictureGL } from "./gl.js";
-import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS } from "./grade.js";
+import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, colorStages } from "./grade.js";
+import { windowPass, lutPass, vignettePass } from "./fxgl.js";
 import { motionAt, opacityAt, volAt, motionKeyed } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { duckGainJs, soundRanges } from "./sound.js";
-import { attach, resume, setClipFx } from "./meter.js";
+import { attach, resume, setClipFx, updateMix } from "./meter.js";
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf } from "./edit.js";
 import { colorFx, picFx } from "./effects.js";
 
@@ -23,7 +24,7 @@ export class Viewer {
     this.glCanvas = document.createElement("canvas"); this.glCanvas.className = "viewer-gl";
     this.ovCanvas = document.createElement("canvas"); this.ovCanvas.className = "viewer-ov";
     this.exact = document.createElement("video"); this.exact.className = "viewer-exact"; this.exact.playsInline = true; this.exact.preload = "auto";
-    attach(this.exact);
+    attach(this.exact, { raw: true });
     this.wrap.append(this.glCanvas, this.exact, this.ovCanvas);
     el.appendChild(this.wrap);
     this.gl = new PictureGL(this.glCanvas);
@@ -52,7 +53,7 @@ export class Viewer {
     this.listeners = new Set(); this.drawListeners = new Set();
     loadFonts().then(() => this.requestDraw());
     new ResizeObserver(() => this.resize()).observe(el);
-    store.on("change", () => { this.exactStale(); this.requestDraw(); });
+    store.on("change", () => { this.exactStale(); this.requestDraw(); updateMix(store.project); });
     store.on("load", () => { this.stopAll(); this.t = 0; this.exactInfo = null; this.useExact = false; this.requestDraw(); });
   }
 
@@ -231,9 +232,10 @@ export class Viewer {
     const p = this.store.project, m = p.media[c.media];
     const v = slot.v, want = this.srcTime(c, this.t), speed = (c.speed || 1) * (this.rate || 1);
     const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && (c.speed || 1) === 1 && m.audio;
-    const g = sound ? dbToGain(volAt(c, this.t)) * trackGain(p, track) : 0;
+    // the track's fader, pan and processing are on its bus (meter.js)
+    const g = sound && trackGain(p, track) > 0 ? dbToGain(volAt(c, this.t)) : 0;
     v.muted = !sound || g <= 0;
-    if (sound) setClipFx(v, c);
+    if (sound) setClipFx(v, c, track?.id);
     if (sound) v.volume = Math.max(0, Math.min(1, g));
     if (this.playing && speed > 0 && speed <= 16) {
       if (v.playbackRate !== speed) v.playbackRate = speed;
@@ -299,12 +301,22 @@ export class Viewer {
     if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
     else if (m?.kind === "image") { const im = this.image(m); if (im) { source = im; sw = im.naturalWidth; sh = im.naturalHeight; } }
     if (!source) return null;
-    const stack = gradeStack(lookFor(this.store.project, c, track), c.grade, colorFx(c));
+    const stack = this.bypass ? [] : gradeStack(lookFor(this.store.project, c, track), c.grade, colorFx(c), c.cnodes);
     const luts = stackLuts(stack);
     const ready = luts.every((x) => this.getLut(x));
-    const key = stack.length ? JSON.stringify(stack) + (ready ? "" : "~") : "";
-    const lut = key ? this.gl.lut(key, () => bakeLut(stack, (x) => this.getLut(x))) : null;
+    const bake = (st) => { const key = st.length ? JSON.stringify(st) + (ready ? "" : "~") : ""; return key ? this.gl.lut(key, () => bakeLut(st, (x) => this.getLut(x))) : null; };
     const sp = spatial(stack);
+    // Color page windows: the first LUT as usual, then each window's node and the LUT after it as passes
+    // (the vignette moves after them); VFX nodes come before all colour (so the first LUT is a pass too)
+    const stages = colorStages(stack), vfx = this.vfxFor?.(c, track, m) || null;
+    let lut, vig = sp.vig, post = [];
+    if (stages.length === 1 && !vfx) lut = bake(stages[0].stack);
+    else {
+      lut = vfx ? null : bake(stages[0].stack);
+      if (vfx) { const l0 = bake(stages[0].stack); if (l0) post.push(lutPass(l0)); }
+      for (const st of stages.slice(1)) { const l = bake(st.stack); if (l) post.push(st.win ? windowPass(st.win, l) : lutPass(l)); }
+      if (vig) { post.push(vignettePass(vig)); vig = null; }
+    }
     const zoom = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (this.t - c.start) / c.dur)) : 1;
     const fit = fitOf(c, track), ps = this.store.project.settings;
     // Stabilize: the correction of this frame (once the analysis is loaded)
@@ -357,7 +369,7 @@ export class Viewer {
         light = { P: lightParams(rl, mw / mh, !!f), depth: f ? { img: f.img, w: f.meta.w, h: f.meta.h } : null };
       }
     }
-    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch, sky, light };
+    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch, sky, light };
   }
 
   // The picture of result `key` for source time t: {img, meta}, or null while it loads (then the
@@ -411,6 +423,7 @@ export class Viewer {
     const p = this.store.project;
     if (!p || (this.useExact && (this.rate || 1) === 1)) return;
     const ranges = soundRanges(p);
+    updateMix(p);
     const want = new Set();
     const normal = (this.rate || 1) === 1;
     for (const tr of p.tracks.filter((t) => t.kind === "music" || t.kind === "audio")) {
@@ -424,12 +437,12 @@ export class Viewer {
         let a = this.audios.get(c.id);
         if (!a) { const el = new Audio(); el.preload = "auto"; el.src = this.mediaUrl(m); attach(el); a = { el, clip: c.id }; this.audios.set(c.id, a); }
         const exp = c.in + (this.t - c.start);
-        let g = dbToGain(volAt(c, this.t)) * tg;
+        let g = dbToGain(volAt(c, this.t));
         const lt = this.t - c.start;
         if (c.fadeIn && lt < c.fadeIn) g *= lt / c.fadeIn;
         if (c.fadeOut && c.dur - lt < c.fadeOut) g *= Math.max(0, (c.dur - lt) / c.fadeOut);
         if (tr.kind === "music" && c.duck !== false) g *= duckGainJs(ranges, this.t, p.settings.duckDb ?? -10, p.settings.ramp ?? 0.8);
-        setClipFx(a.el, c);
+        setClipFx(a.el, c, tr.id);
         a.el.volume = Math.max(0, Math.min(1, g));
         if (this.playing) {
           if (force || Math.abs(a.el.currentTime - exp) > 0.2) { try { a.el.currentTime = exp; } catch { /* loading */ } }

@@ -58,7 +58,7 @@ export class SourceMonitor {
     this.media = null; this.marks = new Map();   // media id -> {in, out}
     this.v = h("video", { playsinline: true, preload: "auto", class: "src-video" });
     this.img = h("img", { class: "src-img", alt: "" });
-    attach(this.v);
+    attach(this.v, { raw: true });
     this.view = h("div", { class: "src-view" }, this.v, this.img, h("div", { class: "empty-hint" }, t("sourceHint")));
     this.name = h("span", { class: "src-name", dir: "auto" });
     this.tc = h("span", { class: "tc blue big", dir: "ltr" }, "00:00:00:00");

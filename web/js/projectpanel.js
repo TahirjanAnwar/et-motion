@@ -1,6 +1,7 @@
 // The lower-left panels: Project (bins with thumbnails, list or icon view, search, drag to the
 // timeline), Info, Markers and History.
-import { h, toast, browse, contextMenu } from "./dialogs.js";
+import { h, toast, browse, contextMenu, confirmBox } from "./dialogs.js";
+import { clipboard } from "./editcmds.js";
 import { post, waitJob } from "./api.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
@@ -17,7 +18,18 @@ export class ProjectPanel {
     this.view = localStorage.getItem("etm-bin-view") || "list";
     this.zoom = Number(localStorage.getItem("etm-bin-zoom")) || 50;
     this.query = ""; this.closed = new Set(); this.sel = null;
-    store.on("change", () => this.render());
+    this.sels = new Set();             // the selected files (click, Ctrl+click, Shift+click)
+    this.shown = [];                   // the files in the order they are listed (for Shift+click)
+    store.on("change", () => { for (const id of [...this.sels]) if (!store.project?.media[id]) this.sels.delete(id); if (this.sel && !store.project?.media[this.sel]) this.sel = null; this.render(); });
+    store.on("load", () => { this.sels.clear(); this.sel = null; });
+    el.addEventListener("contextmenu", (e) => {
+      if (e.target.closest("input, textarea")) return;
+      e.preventDefault();
+      const item = e.target.closest("[data-media]");
+      if (item && !this.sels.has(item.dataset.media)) this.pick(item.dataset.media, {});
+      this.menu(e.clientX, e.clientY);
+    });
+    el.addEventListener("click", (e) => { if (!e.target.closest("[data-media], button, input, .folder, select")) { this.sels.clear(); this.sel = null; this.render(); } });
     this.render();
   }
 
@@ -67,6 +79,7 @@ export class ProjectPanel {
     const groups = new Map();
     for (const m of list) { const f = folderOf(m.path) || t("project"); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(m); }
     const fps = this.store.fps;
+    this.shown = [];
     if (this.view === "list" && list.length) {
       const table = h("table", { class: "bin-table" },
         h("colgroup", {}, h("col", { style: { width: "46%" } }), h("col", { style: { width: "14%" } }), h("col", { style: { width: "22%" } }), h("col", { style: { width: "18%" } })),
@@ -77,13 +90,13 @@ export class ProjectPanel {
         body.append(h("tr", { class: "folder", onclick: () => { open ? this.closed.add(folder) : this.closed.delete(folder); this.render(); } },
           h("td", { colspan: 4 }, h("div", { class: "nm" }, h("span", { class: "lead" }, open ? "▾" : "▸"), h("span", { html: icon("folder", 14) }), h("span", { dir: "auto" }, `${folder} (${items.length})`)))));
         if (!open) continue;
-        for (const m of items) body.append(this.row(m, fps));
+        for (const m of items) { this.shown.push(m.id); body.append(this.row(m, fps)); }
       }
       table.append(body);
       scrollBox.append(table);
     } else if (list.length) {
       const grid = h("div", { class: "bin-grid" });
-      for (const m of list) grid.append(this.tile(m));
+      for (const m of list) { this.shown.push(m.id); grid.append(this.tile(m)); }
       scrollBox.append(grid);
     }
     // FilmCraft's bottom bar: list / icon view, a size slider, then add, import, new item and delete
@@ -103,24 +116,98 @@ export class ProjectPanel {
         sel?.kind === "audio" ? h("button", { class: "small", onclick: () => this.add(sel, "music") }, "♫ " + t("asMusic")) : null,
         ib("folder", t("importMedia") + " (Ctrl+I)", () => this.importDialog()),
         this.newItems.length ? newBtn : null,
-        ib("trash", t("removeMedia"), () => this.removeSelected(), !sel)));
+        ib("trash", t("removeMedia"), () => this.removeSelected(), !this.sels.size)));
     scrollBox.scrollTop = scroll;
   }
 
-  // Takes a file out of the project (the file on disk stays). Only when no clip uses it.
-  removeSelected() {
-    const p = this.store.project, id = this.sel;
-    if (!p?.media[id]) return;
-    const used = p.tracks.some((tr) => tr.clips.some((c) => c.media === id));
-    if (used) { toast(t("mediaInUse"), "info"); return; }
-    this.store.change((pp) => { delete pp.media[id]; }, { label: t("removeMedia") });
-    this.sel = null;
+  // ---------- selection and the edit commands ----------
+  pick(id, e) {
+    if (e.shiftKey && this.sel && this.shown.includes(this.sel)) {
+      const a = this.shown.indexOf(this.sel), b = this.shown.indexOf(id);
+      if (!(e.ctrlKey || e.metaKey)) this.sels.clear();
+      for (const x of this.shown.slice(Math.min(a, b), Math.max(a, b) + 1)) this.sels.add(x);
+    } else if (e.ctrlKey || e.metaKey) { if (this.sels.has(id)) this.sels.delete(id); else this.sels.add(id); this.sel = id; }
+    else { this.sels = new Set([id]); this.sel = id; }
+    const m = this.store.project.media[id];
+    if (m) this.onSelect?.(m);
+    this.render();
+  }
+  selectedIds() { const p = this.store.project; return [...this.sels].filter((id) => p?.media[id]); }
+
+  menu(x, y) {
+    const ids = this.selectedIds(), one = ids.length === 1 ? this.store.project.media[ids[0]] : null, mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    contextMenu(x, y, [
+      { label: t("addAtPlayhead"), disabled: !one, onClick: () => this.add(one) },
+      { label: t("openInSource"), disabled: !one, onClick: () => this.onOpenSource?.(one) },
+      { label: t("openInFolder"), disabled: !one, onClick: () => this.reveal(one) },
+      { sep: true },
+      { label: t("cut"), hint: mod + "X", disabled: !ids.length, onClick: () => this.cmd.cut() },
+      { label: t("copy"), hint: mod + "C", disabled: !ids.length, onClick: () => this.cmd.copy() },
+      { label: t("paste"), hint: mod + "V", disabled: clipboard.kind !== "media", onClick: () => this.cmd.paste() },
+      { label: t("duplicate"), hint: mod + "Shift+D", disabled: !ids.length, onClick: () => this.cmd.duplicate() },
+      { label: t("delete"), hint: "Del", disabled: !ids.length, onClick: () => this.cmd.del() },
+      { sep: true },
+      { label: t("selectAll"), hint: mod + "A", onClick: () => this.cmd.selectAll() },
+      { label: t("importMedia") + "…", onClick: () => this.importDialog() },
+    ]);
+  }
+
+  // Shows the file in its folder on this PC, selected.
+  async reveal(m) {
+    try { await this.store.save(); await post(`/api/projects/${this.store.project.id}/reveal-media`, { media: m.id }); }
+    catch (e) { toast(e.message, "error"); }
+  }
+
+  // What Cut / Copy / Paste / Duplicate / Delete do when the Project panel is in use.
+  get cmd() {
+    const copies = (ids) => this.store.change((p) => {
+      const made = [];
+      for (const id of ids) {
+        const m = clipboard.data?.media?.[id] || p.media[id];
+        if (!m) continue;
+        const nid = "m" + Math.random().toString(16).slice(2, 12);
+        p.media[nid] = { ...structuredClone(m), id: nid, name: m.name.replace(/(\.[^.]*)?$/, (ext) => " " + t("copySuffix") + (ext || "")) };
+        made.push(nid);
+      }
+      this.sels = new Set(made); this.sel = made[0] || null;
+    }, { label: t("duplicate") });
+    return {
+      copy: () => { const ids = this.selectedIds(); if (!ids.length) return false; clipboard.kind = "media"; clipboard.data = { ids, media: Object.fromEntries(ids.map((id) => [id, structuredClone(this.store.project.media[id])])) }; },
+      cut: () => { const ids = this.selectedIds(); if (!ids.length) return false; clipboard.kind = "media"; clipboard.data = { ids, media: Object.fromEntries(ids.map((id) => [id, structuredClone(this.store.project.media[id])])), cut: true }; this.removeSelected(); },
+      paste: () => {
+        if (clipboard.kind !== "media") return false;
+        const p = this.store.project, { ids, cut } = clipboard.data;
+        // a cut file comes back as it was; a copied one as a copy
+        if (cut) { this.store.change((pp) => { for (const id of ids) if (!pp.media[id]) pp.media[id] = structuredClone(clipboard.data.media[id]); this.sels = new Set(ids); }, { label: t("paste") }); clipboard.data = { ...clipboard.data, cut: false }; }
+        else copies(ids.filter((id) => clipboard.data.media[id] || p.media[id]));
+      },
+      duplicate: () => { const ids = this.selectedIds(); if (!ids.length) return false; copies(ids); },
+      del: () => { if (!this.selectedIds().length) return false; this.removeSelected(); },
+      selectAll: () => { this.sels = new Set(this.shown); this.render(); },
+    };
+  }
+
+  // Takes the selected files out of the project (the files on disk stay). Files used by clips on the
+  // timeline are taken out with those clips, after asking.
+  async removeSelected() {
+    const p = this.store.project, ids = this.selectedIds();
+    if (!ids.length) return;
+    const set = new Set(ids);
+    const used = p.tracks.reduce((n, tr) => n + tr.clips.filter((c) => set.has(c.media)).length, 0);
+    if (used && !(await confirmBox(t("mediaInUseAsk", { n: used }), t("delete")))) return;
+    this.store.change((pp) => {
+      for (const id of ids) delete pp.media[id];
+      for (const tr of pp.tracks) tr.clips = tr.clips.filter((c) => !set.has(c.media));
+    }, { label: t("removeMedia") });
+    this.sels.clear(); this.sel = null;
+    this.render();
   }
 
   common(el, m) {
     el.draggable = true;
+    el.dataset.media = m.id;
     el.addEventListener("dragstart", (e) => { e.dataTransfer.setData("etm/media", m.id); e.dataTransfer.effectAllowed = "copy"; });
-    el.addEventListener("click", () => { this.sel = m.id; this.onSelect?.(m); this.render(); });
+    el.addEventListener("click", (e) => this.pick(m.id, e));
     el.addEventListener("dblclick", () => this.onOpenSource?.(m));
     el.title = m.path;
     return el;
@@ -129,7 +216,7 @@ export class ProjectPanel {
   row(m, fps) {
     const thumb = m.kind === "audio" ? h("span", { html: icon("audio", 14) }) : h("img", { class: "thumb", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
     const dur = m.kind === "image" ? "—" : fmtTC(m.duration || 0, Math.round(m.fps || fps));
-    return this.common(h("tr", { class: "item" + (this.sel === m.id ? " sel" : "") },
+    return this.common(h("tr", { class: "item" + (this.sels.has(m.id) ? " sel" : "") },
       h("td", {}, h("div", { class: "nm" }, h("span", { class: "lead" }), thumb, h("span", { dir: "ltr" }, m.name))),
       h("td", { class: "mono" }, m.fps ? (Math.round(m.fps * 100) / 100).toFixed(2) : "—"),
       h("td", { class: "mono" }, dur),
@@ -138,7 +225,7 @@ export class ProjectPanel {
 
   tile(m) {
     const pic = m.kind === "audio" ? h("div", { class: "tile-pic audio", html: icon("audio", 28) }) : h("img", { class: "tile-pic", loading: "lazy", src: `/api/thumb/${m.key}/1`, alt: "" });
-    return this.common(h("div", { class: "tile" + (this.sel === m.id ? " sel" : "") }, pic,
+    return this.common(h("div", { class: "tile" + (this.sels.has(m.id) ? " sel" : "") }, pic,
       h("div", { class: "tile-name", dir: "ltr" }, m.name),
       h("div", { class: "tile-dur", dir: "ltr" }, m.kind === "image" ? "" : fmtTC(m.duration || 0, Math.round(m.fps || 25)))), m);
   }

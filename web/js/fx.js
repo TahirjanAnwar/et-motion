@@ -346,12 +346,32 @@ export function drawCaption(ctx, W, H, c) {
   ctx.restore();
 }
 
+// Cinema bars: {on, ratio ("" = by size, else the picture's shape such as "2.39"), pct (size of one bar,
+// % of the height), y (moves the opening up or down, % of the height), color, opacity}.
+export const BAR_RATIOS = ["2.76", "2.39", "2.35", "2.2", "2", "1.85"];
+export const BARS_DEFAULT = { on: false, ratio: "", pct: 9, y: 0, color: "#000000", opacity: 100 };
+// The bars of a W×H frame in pixels: {top, bot, color, alpha}, or null.
+export function barsBox(bars0, W, H) {
+  if (!bars0?.on) return null;
+  const bars = { ...BARS_DEFAULT, ...bars0 };
+  const b = bars.ratio ? Math.max(0, (H - W / Number(bars.ratio)) / 2) : (H * Math.max(0, bars.pct)) / 100;
+  const dy = (H * (bars.y || 0)) / 100;
+  const top = Math.max(0, Math.min(H, b - dy)), bot = Math.max(0, Math.min(H, b + dy));
+  if (top < 0.5 && bot < 0.5) return null;
+  return { top, bot, color: /^#[0-9a-f]{6}$/i.test(bars.color) ? bars.color : "#000000", alpha: Math.max(0, Math.min(100, bars.opacity)) / 100 };
+}
+// The size of one bar (% of the height) for a ratio, to show beside it.
+export const barsPctOf = (bars, W, H) => { const b = barsBox({ ...bars, on: true, y: 0 }, W, H); return b ? (b.top / H) * 100 : 0; };
+
 export function drawBars(ctx, W, H, bars) {
-  if (!bars?.on || !(bars.pct > 0)) return;
-  const h = (H * bars.pct) / 100;
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, W, h);
-  ctx.fillRect(0, H - h, W, h);
+  const b = barsBox(bars, W, H);
+  if (!b) return;
+  ctx.save();
+  ctx.globalAlpha = b.alpha;
+  ctx.fillStyle = b.color;
+  ctx.fillRect(0, 0, W, b.top);
+  ctx.fillRect(0, H - b.bot, W, b.bot);
+  ctx.restore();
 }
 
 export function lightDuration(preset, fps = 25) { return (LIGHTS[preset]?.frames || 8) / fps; }

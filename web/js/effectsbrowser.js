@@ -1,12 +1,14 @@
 // The Effects panel: presets, Lumetri looks, video effects, video transitions, light leaks and titles.
 // Click an item to apply it: to the selected clips, at the cut nearest the playhead (transitions),
-// or at the playhead (light leaks and titles).
+// or at the playhead (light leaks and titles). Effects, looks and the smart tools can also be dragged
+// onto Effect Controls or onto a clip on the timeline (fxdrag.js).
 import { h, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { LOOK_IDS, LOOKS, TEASER_LOOK, GRADE_DEFAULT, TRANSITION_GROUPS } from "./grade.js";
 import { LIGHTS, PALETTES, TITLE_STYLES } from "./fx.js";
 import { FX, FX_GROUPS, FX_IDS, newFx } from "./effects.js";
+import { startFxDrag, endFxDrag } from "./fxdrag.js";
 
 export class EffectsBrowser {
   constructor(el, store, actions) {
@@ -26,21 +28,25 @@ export class EffectsBrowser {
     }, { label });
   }
 
+  // An item that changes clips: clicked, it works on the selected clips (or the project look); dragged,
+  // on the clip it is dropped on.
+  act(label, fnClip, fnLook) { return { label, clip: fnClip, run: () => this.toClips(label, fnClip, fnLook) }; }
+
   items() {
     const swatch = (fn) => { const c = [0.15, 0.45, 0.8].map((v) => fn([v * 1.05, v, v * 0.92]).map((x) => Math.round(Math.max(0, Math.min(1, x)) * 255))); return `linear-gradient(90deg, rgb(${c[0]}), rgb(${c[1]}), rgb(${c[2]}))`; };
-    const look = (id) => ({ name: t("look_" + id), sw: swatch(LOOKS[id]), run: () => this.toClips(t("look_" + id), (c) => { c.grade = { ...(c.grade || {}), look: id, lookAmt: c.grade?.lookAmt ?? 100 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), look: id }; }) });
+    const look = (id) => ({ name: t("look_" + id), sw: swatch(LOOKS[id]), ...this.act(t("look_" + id), (c) => { c.grade = { ...(c.grade || {}), look: id, lookAmt: c.grade?.lookAmt ?? 100 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), look: id }; }) });
     // the older one-click items, shown first in their group
     const extra = {
       colorFx: [{ name: t("lumetri"), run: () => this.a.openLumetri() }, { name: t("look_blackWhite"), run: () => look("blackWhite").run() }],
-      blur: [{ name: t("sharpen"), run: () => this.toClips(t("sharpen"), (c) => { c.grade = { ...(c.grade || {}), sharpen: 40 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), sharpen: 40 }; }) }],
+      blur: [{ name: t("sharpen"), ...this.act(t("sharpen"), (c) => { c.grade = { ...(c.grade || {}), sharpen: 40 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), sharpen: 40 }; }) }],
       stylize: [
-        { name: t("vignette"), run: () => this.toClips(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
-        { name: t("fadedFilm"), run: () => this.toClips(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
+        { name: t("vignette"), ...this.act(t("vignette"), (c) => { c.grade = { ...(c.grade || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), vAmt: -2.5, vMid: 50, vFeather: 60 }; }) },
+        { name: t("fadedFilm"), ...this.act(t("fadedFilm"), (c) => { c.grade = { ...(c.grade || {}), fade: 35 }; }, (p) => { p.settings.look = { ...(p.settings.look || {}), fade: 35 }; }) },
       ],
-      transform: [{ name: t("pushIn"), run: () => this.toClips(t("pushIn"), (c) => { c.push = true; }) },
-        { name: t("stabilize"), run: () => this.a.stabilize?.() },
-        { name: t("motionBlur"), run: () => this.a.motionBlur?.(true) },
-        { name: t("tracker"), run: () => this.a.trackMotion?.() }],
+      transform: [{ name: t("pushIn"), ...this.act(t("pushIn"), (c) => { c.push = true; }) },
+        { name: t("stabilize"), sel: true, run: () => this.a.stabilize?.() },
+        { name: t("motionBlur"), sel: true, run: () => this.a.motionBlur?.(true) },
+        { name: t("tracker"), sel: true, run: () => this.a.trackMotion?.() }],
     };
     return [
       { id: "presets", name: t("fxPresets"), items: [
@@ -51,18 +57,18 @@ export class EffectsBrowser {
       { id: "video", name: t("fxVideo"), groups: [
         ...FX_GROUPS.map((g) => ({ id: "v-" + g, name: t("fxg_" + g), items: [
           ...(extra[g] || []),
-          ...FX_IDS.filter((k) => FX[k].group === g).map((k) => ({ name: t("fx_" + k), run: () => this.toClips(t("addEffect") + " " + t("fx_" + k), (c) => { c.fx = [...(c.fx || []), newFx(k)]; }) })),
+          ...FX_IDS.filter((k) => FX[k].group === g).map((k) => ({ name: t("fx_" + k), ...this.act(t("addEffect") + " " + t("fx_" + k), (c) => { c.fx = [...(c.fx || []), newFx(k)]; }) })),
         ] })),
         { id: "v-time", name: t("fxTime"), items: [
-          { name: t("slowMo50"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.5; }) },
-          { name: t("slowMo25"), run: () => this.toClips(t("speed"), (c) => { c.speed = 0.25; }) },
-          { name: t("realSpeed"), run: () => this.toClips(t("speed"), (c) => { c.speed = 1; }) },
+          { name: t("slowMo50"), ...this.act(t("speed"), (c) => { c.speed = 0.5; }) },
+          { name: t("slowMo25"), ...this.act(t("speed"), (c) => { c.speed = 0.25; }) },
+          { name: t("realSpeed"), ...this.act(t("speed"), (c) => { c.speed = 1; }) },
         ] },
         { id: "v-smart", name: t("fxSmart"), items: [
-          { name: t("removeBg"), run: () => this.a.removeBg?.() },
-          { name: t("removeObj"), run: () => this.a.removeObj?.() },
-          { name: t("replaceSky"), run: () => this.a.replaceSky?.() },
-          { name: t("relight"), run: () => this.a.relight?.() },
+          { name: t("removeBg"), sel: true, run: () => this.a.removeBg?.() },
+          { name: t("removeObj"), sel: true, run: () => this.a.removeObj?.() },
+          { name: t("replaceSky"), sel: true, run: () => this.a.replaceSky?.() },
+          { name: t("relight"), sel: true, run: () => this.a.relight?.() },
         ] },
       ] },
       { id: "transitions", name: t("fxTransitions"), groups: Object.entries(TRANSITION_GROUPS).map(([g, ids]) => ({
@@ -92,8 +98,11 @@ export class EffectsBrowser {
       const body = h("div", { class: "fxb-items" });
       for (const [, node] of groups) body.append(node);
       for (const it of items) {
-        body.append(h("div", { class: "fxb-item", style: { paddingInlineStart: 34 + depth * 16 + "px" }, title: t("clickToApply"), onclick: () => it.run() },
-          it.sw ? h("span", { class: "sw", style: { background: it.sw } }) : h("span", { class: "sw fxi", html: icon(it.tr ? "film" : "spark", 12) }), h("span", {}, it.name)));
+        const drag = !!(it.clip || it.sel);
+        const row = h("div", { class: "fxb-item", style: { paddingInlineStart: 34 + depth * 16 + "px" }, title: drag ? t("clickOrDrag") : t("clickToApply"), onclick: () => it.run(), draggable: drag ? "true" : null },
+          it.sw ? h("span", { class: "sw", style: { background: it.sw } }) : h("span", { class: "sw fxi", html: icon(it.tr ? "film" : "spark", 12) }), h("span", {}, it.name));
+        if (drag) { row.addEventListener("dragstart", (e) => startFxDrag(e, it)); row.addEventListener("dragend", endFxDrag); }
+        body.append(row);
       }
       return h("div", {}, head, body);
     };

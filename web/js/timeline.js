@@ -4,6 +4,7 @@
 import { overwrite, sourceLimit, splitClip, newClipId } from "./store.js";
 import { PALETTES, lightParams } from "./fx.js";
 import { transitionWindows, edgeWindows, MARK_COLORS, isVideoKind, isSoundKind, addTrack, deleteTrack, canDeleteTrack } from "./edit.js";
+import { isFxDrag, dropFx } from "./fxdrag.js";
 import { keyTimes } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
@@ -58,7 +59,10 @@ export class Timeline {
     this.canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); this.trackMenu(e); });
     this.canvas.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h?.clip) this.onOpen?.(h.clip); else if (h?.mark) this.onMarkOpen?.(h.mark); });
-    this.canvas.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].some((x) => x === "etm/media" || x === "etm/title")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.dropAt = this.hit(e); this.invalidate(); } });
+    this.canvas.addEventListener("dragover", (e) => {
+      if (isFxDrag(e)) { const hh = this.hit(e); if (hh.clip && isVideoKind(hh.row.track.kind)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } return; }
+      if ([...e.dataTransfer.types].some((x) => x === "etm/media" || x === "etm/title")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; this.dropAt = this.hit(e); this.invalidate(); }
+    });
     this.canvas.addEventListener("dragleave", () => { this.dropAt = null; this.invalidate(); });
     this.canvas.addEventListener("drop", (e) => this.drop(e));
     store.on("change", () => { this.layoutRows(); this.invalidate(); });
@@ -847,6 +851,7 @@ export class Timeline {
   // A file dragged from the Project panel: placed on the track under the mouse (overwrite).
   drop(e) {
     e.preventDefault();
+    if (isFxDrag(e)) { const hh = this.hit(e); if (hh.clip && isVideoKind(hh.row.track.kind)) { dropFx(this.store, hh.clip.id); this.store.select([hh.clip.id]); } return; }
     const tpl = e.dataTransfer.getData("etm/title");
     if (tpl) { const h = this.hit(e); this.dropAt = null; this.invalidate(); try { const x = JSON.parse(tpl); this.onTitleDrop?.(x, this.snapT(h.t ?? 0)); } catch { /* not ours */ } return; }
     const id = e.dataTransfer.getData("etm/media");

@@ -1,13 +1,13 @@
 // Effect Controls: the settings of the selected clip (Motion, Opacity and blend mode, Time Remapping,
 // Volume, the title or light leak), of the selected transition, or of the sequence when nothing is
 // selected. Motion, Opacity and Volume can change over time: keyframes, shown on lanes at the right.
-import { h, contextMenu } from "./dialogs.js";
+import { h, contextMenu, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { Props } from "./controls.js";
 import { keysOf, tlTimeOf, srcTimeOf, EASES, valueAt, segSlopes, smoothSlope } from "./keyframes.js";
 import { BLEND_GROUPS } from "./blend.js";
 import { isVideoKind, fitOf } from "./edit.js";
-import { LIGHTS, PALETTES, TITLE_STYLES, END_POS } from "./fx.js";
+import { LIGHTS, PALETTES, TITLE_STYLES, END_POS, BARS_DEFAULT, BAR_RATIOS, barsPctOf } from "./fx.js";
 import { TRANSITIONS, TRANSITION_GROUPS } from "./grade.js";
 import { FX, FX_GROUPS, FX_IDS, newFx, fxDefaults, fxParams } from "./effects.js";
 import { transKey } from "./edit.js";
@@ -19,6 +19,8 @@ import { aiStale, MATTE_DEFAULT, SKY_DEFAULT, relightOf, LIGHT_LOOKS } from "./a
 import { SKY_PRESETS } from "./skylist.js";
 import { icon } from "./icons.js";
 import { fmtTC } from "./timeline.js";
+import { isFxDrag, dropFx } from "./fxdrag.js";
+import { clipboard } from "./editcmds.js";
 
 const sign = (v) => (v > 0 ? "+" : "") + v;
 
@@ -30,9 +32,17 @@ export class EffectControls {
     this.editing = false;
     this.rows = [];
     this.kfSel = null;                       // the selected key: {id, prop, t}
+    this.fxSel = null;                       // the selected effect: {id (clip), key ("fx:<id>", "sky" ...)}
     this.graphs = new Set();                 // properties whose value graph is open
     this.props = new Props(store, this);
-    store.on("select", () => { this.kfSel = null; this.render(); });
+    store.on("select", () => { this.kfSel = null; this.fxSel = null; this.render(); });
+    // effects dragged from the Effects panel are added to the clip shown here
+    const target = () => { const sel = this.store.selected(); return sel.length === 1 && isVideoKind(sel[0].track.kind) ? sel[0].clip : null; };
+    el.addEventListener("dragover", (e) => { if (!isFxDrag(e) || !target()) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; el.classList.add("drop-on"); });
+    el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("drop-on"); });
+    el.addEventListener("drop", (e) => { el.classList.remove("drop-on"); const c = target(); if (!c || !isFxDrag(e)) return; e.preventDefault(); dropFx(this.store, c.id); });
+    // a click beside the effects lets go of the selected one
+    el.addEventListener("pointerdown", (e) => { if (this.fxSel && !e.target.closest(".fx-head.selable")) { this.fxSel = null; el.querySelectorAll(".fx-head.sel").forEach((x) => x.classList.remove("sel")); } });
     store.on("change", () => { if (!this.editing) this.render(); });
     // Stabilize analyses: show their progress on the selected clip
     onStabRun(() => {
@@ -56,6 +66,77 @@ export class EffectControls {
 
   // The playhead moved: values, ◆ and lanes follow.
   onTime() { for (const r of this.rows) r.update(); }
+
+  // An effect's head selects it (Delete / Backspace then removes it); its arrow, or a double click,
+  // opens and closes it.
+  selectable(sec, clipId, key) {
+    const head = sec.firstChild, toggle = head.onclick;
+    head.classList.add("selable");
+    head.querySelector(".chev").onclick = (e) => { e.stopPropagation(); toggle(); };
+    head.ondblclick = (e) => { if (!e.target.closest("button, label, input")) toggle(); };
+    head.onclick = () => {
+      this.fxSel = { id: clipId, key };
+      this.el.querySelectorAll(".fx-head.sel").forEach((x) => x.classList.remove("sel"));
+      head.classList.add("sel");
+    };
+    if (this.fxSel && this.fxSel.id === clipId && this.fxSel.key === key) head.classList.add("sel");
+    return sec;
+  }
+
+  // Delete pressed while an effect is selected: it is removed. True when something was removed.
+  deleteSelectedFx() {
+    const s = this.fxSel;
+    if (!s) return false;
+    const f = this.store.findClip(s.id);
+    if (!f) { this.fxSel = null; return false; }
+    const fields = { stab: "stab", matte: "matte", erase: "erase", sky: "sky", relight: "relight", grade: "grade", "trans-in": "trans", "trans-out": "transOut" };
+    const name = s.key.startsWith("fx:") ? t("fx_" + (f.clip.fx || []).find((q) => q.id === s.key.slice(3))?.type) : t("effect");
+    this.store.change(() => {
+      const c = this.store.findClip(s.id)?.clip; if (!c) return;
+      if (s.key.startsWith("fx:")) { c.fx = (c.fx || []).filter((q) => q.id !== s.key.slice(3)); if (!c.fx.length) delete c.fx; }
+      else if (fields[s.key]) { delete c[fields[s.key]]; if (s.key === "grade") delete c.cnodes; }
+    }, { label: t("removeEffect") + " " + name });
+    this.fxSel = null;
+    return true;
+  }
+
+  // Copy of the selected effect (Ctrl+C); false when none is selected.
+  copySelectedFx() {
+    const s = this.fxSel, f = s && this.store.findClip(s.id);
+    if (!f) return false;
+    const c = f.clip, fields = { stab: "stab", matte: "matte", erase: "erase", sky: "sky", relight: "relight", grade: "grade", "trans-in": "trans", "trans-out": "transOut" };
+    let data;
+    if (s.key.startsWith("fx:")) { const e = (c.fx || []).find((q) => q.id === s.key.slice(3)); if (!e) return false; data = { fx: structuredClone(e) }; }
+    else if (fields[s.key] && c[fields[s.key]]) data = { field: fields[s.key], value: structuredClone(c[fields[s.key]]), cnodes: s.key === "grade" && c.cnodes ? structuredClone(c.cnodes) : undefined };
+    else return false;
+    clipboard.kind = "fx"; clipboard.data = data;
+    toast(t("copied"), "ok", 1000);
+  }
+
+  // Pastes the copied effect on clips (the selected ones by default).
+  pasteFx(ids = this.store.selected().filter((x) => isVideoKind(x.track.kind)).map((x) => x.clip.id)) {
+    const d = clipboard.kind === "fx" && clipboard.data;
+    if (!d || !ids.length) return false;
+    this.store.change(() => {
+      for (const id of ids) {
+        const c = this.store.findClip(id)?.clip; if (!c) continue;
+        if (d.fx) c.fx = [...(c.fx || []), { ...structuredClone(d.fx), id: "e" + Math.random().toString(36).slice(2, 9) }];
+        else { c[d.field] = structuredClone(d.value); if (d.cnodes) c.cnodes = structuredClone(d.cnodes); }
+      }
+    }, { label: t("paste") });
+  }
+
+  duplicateSelectedFx() {
+    const s = this.fxSel;
+    if (!s || !s.key.startsWith("fx:")) return false;
+    this.store.change(() => {
+      const c = this.store.findClip(s.id)?.clip; if (!c) return;
+      const i = (c.fx || []).findIndex((q) => q.id === s.key.slice(3)); if (i < 0) return;
+      const nid = "e" + Math.random().toString(36).slice(2, 9);
+      c.fx.splice(i + 1, 0, { ...structuredClone(c.fx[i]), id: nid });
+      this.fxSel = { id: s.id, key: "fx:" + nid };
+    }, { label: t("duplicate") });
+  }
 
   // Delete pressed while a key is selected. True when a key was removed.
   deleteSelectedKey() {
@@ -564,19 +645,20 @@ export class EffectControls {
       }, { label: t("speed") }) }, Math.round(sp * 100) + "%")));
       const warn = media?.fps && media.fps < 47 && (c.speed || 1) < 1 ? h("div", { class: "warn small pad-x" }, t("slowmoWarn", { fps: Math.round(media.fps) })) : null;
       box.append(P.section("timeremap", t("timeRemap"), { onReset: () => { const f = this.store.findClip(c.id); if (f) f.clip.speed = 1; } }, speedRow, speedBtns, warn));
-      if (c.stab) box.append(this.stabSection(c, upd));
-      if (c.matte) box.append(this.matteSection(c, upd));
-      if (c.erase) box.append(this.eraseSection(c, upd));
-      if (c.sky && media?.kind === "video") box.append(this.skySection(c, upd));
-      if (c.relight && media?.kind === "video") box.append(this.lightSection(c, upd));
-      box.append(P.section("lumetri-link", t("lumetri"), {
+      if (c.stab) box.append(this.selectable(this.stabSection(c, upd), c.id, "stab"));
+      if (c.matte) box.append(this.selectable(this.matteSection(c, upd), c.id, "matte"));
+      if (c.erase) box.append(this.selectable(this.eraseSection(c, upd), c.id, "erase"));
+      if (c.sky && media?.kind === "video") box.append(this.selectable(this.skySection(c, upd), c.id, "sky"));
+      if (c.relight && media?.kind === "video") box.append(this.selectable(this.lightSection(c, upd), c.id, "relight"));
+      const lumSec = P.section("lumetri-link", t("lumetri"), {
         on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },
-      }, P.buttons(h("button", { class: "small", onclick: () => this.onOpenLumetri?.() }, t("editInLumetri")))));
-      for (const e of c.fx || []) if (FX[e.type]) box.append(this.effectSection(c, e));
+      }, P.buttons(h("button", { class: "small", onclick: () => this.onOpenLumetri?.() }, t("editInLumetri"))));
+      box.append(c.grade || c.cnodes ? this.selectable(lumSec, c.id, "grade") : lumSec);
+      for (const e of c.fx || []) if (FX[e.type]) box.append(this.selectable(this.effectSection(c, e), c.id, "fx:" + e.id));
       box.append(this.addEffectRow(c));
-      if (c.trans) box.append(P.section("trans-in", t("transitionIn") + " · " + t("tr_" + c.trans.type), { fx: false }, ...this.transitionRows(c, "in")));
-      if (c.transOut) box.append(P.section("trans-out", t("transitionOut") + " · " + t("tr_" + c.transOut.type), { fx: false }, ...this.transitionRows(c, "out")));
+      if (c.trans) box.append(this.selectable(P.section("trans-in", t("transitionIn") + " · " + t("tr_" + c.trans.type), { fx: false }, ...this.transitionRows(c, "in")), c.id, "trans-in"));
+      if (c.transOut) box.append(this.selectable(P.section("trans-out", t("transitionOut") + " · " + t("tr_" + c.transOut.type), { fx: false }, ...this.transitionRows(c, "out")), c.id, "trans-out"));
       if (media?.audio) {
         box.append(h("div", { class: "prop-cat" }, t("audio")));
         box.append(P.section("volume", t("volumeSec"), { on: c.sound, onToggle: upd((cl, v) => { cl.sound = v; }) },
@@ -718,6 +800,26 @@ export class EffectControls {
     return h("div", { class: "prop add-fx-row" }, h("span"), s);
   }
 
+  // Cinema bars: a picture shape (or a size), where the opening sits, colour and opacity. The bars'
+  // edges can also be dragged on the Program monitor while these settings are shown.
+  barRows(s) {
+    const P = this.props, b = { ...BARS_DEFAULT, ...s.bars };
+    const setB = (k) => (pp, v) => { pp.settings.bars = { ...BARS_DEFAULT, ...(pp.settings.bars || {}), [k]: v }; };
+    const pct = barsPctOf(b, s.width, s.height);
+    return [
+      P.select(t("barsShape"), b.ratio, [["", t("barsCustom")], ...BAR_RATIOS.map((r) => [r, `${Number(r).toFixed(2)} : 1`])], (pp, v) => {
+        const cur = barsPctOf({ ...BARS_DEFAULT, ...pp.settings.bars }, pp.settings.width, pp.settings.height);
+        pp.settings.bars = { ...BARS_DEFAULT, ...(pp.settings.bars || {}), ratio: v, ...(v ? {} : { pct: Math.round(cur * 10) / 10 }) };
+      }),
+      b.ratio ? h("div", { class: "prop" }, h("span"), h("span", { class: "name dim" }, t("barsSize")), h("span", { class: "ctl dim" }, pct.toFixed(1) + "%"))
+        : P.num(t("barsSize"), b.pct, [0, 40, 0.5], setB("pct"), { def: 9, slider: true, fmt: (v) => v + "%" }),
+      P.num(t("barsPos"), b.y, [-20, 20, 0.5], setB("y"), { def: 0, slider: true, fmt: (v) => (v > 0 ? "+" : "") + v + "%" }),
+      P.color(t("color"), b.color, setB("color")),
+      P.num(t("opacity"), b.opacity, [0, 100, 1], setB("opacity"), { def: 100, slider: true, fmt: (v) => v + "%" }),
+      h("div", { class: "hint pad-s" }, t("barsHelp")),
+    ];
+  }
+
   renderSequence(box, p) {
     const P = this.props, s = p.settings;
     const set = (fn) => (pp, v) => fn(pp.settings, v);
@@ -727,8 +829,8 @@ export class EffectControls {
       P.text(t("name"), p.name, (pp, v) => { pp.name = v.slice(0, 80) || pp.name; }),
       P.select(t("frameSize"), `${s.width}x${s.height}`, sizes, set((st, v) => { const [w, hh] = v.split("x").map(Number); st.width = w; st.height = hh; })),
       P.select(t("frameRate"), s.fps, [[24, "24"], [25, "25"], [30, "30"], [50, "50"], [60, "60"]], set((st, v) => { st.fps = Number(v); })),
-      P.toggle(t("cinemaBars"), s.bars?.on, set((st, v) => { st.bars = { ...(st.bars || { pct: 9 }), on: v }; })),
-      s.bars?.on ? P.num(t("barsSize"), s.bars.pct, [1, 25, 0.5], set((st, v) => { st.bars = { ...st.bars, pct: v }; }), { def: 9, fmt: (v) => v + "%" }) : null,
+      P.toggle(t("cinemaBars"), s.bars?.on, set((st, v) => { st.bars = { ...BARS_DEFAULT, ...(st.bars || {}), on: v }; })),
+      ...(s.bars?.on ? this.barRows(s) : []),
       P.num(t("musicUnderSound"), s.duckDb ?? -10, [-30, 0, 1], set((st, v) => { st.duckDb = v; }), { def: -10, fmt: (v) => v + " dB" }),
       P.num(t("duckRamp"), s.ramp ?? 0.8, [0.1, 3, 0.1], set((st, v) => { st.ramp = v; }), { def: 0.8, fmt: (v) => v.toFixed(1) + " s" })));
     for (const fn of this.sections) { try { fn(null, null, box); } catch (e) { console.error(e); } }

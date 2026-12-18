@@ -3,7 +3,7 @@
 export default function (ui) {
   const { h, t, store } = ui;
   const KEY = "etm-wedding-teaser";
-  const panel = ui.addPanel({ id: "main", title: t("name"), icon: "💍" });
+  const panel = ui.addPanel({ id: "main", title: t("name") });
   const saved = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
   let form = { folders: [], music: "", names: "", date: "", studio: "", mono1: "", mono2: "", target: 90, bars: true, look: true, ...saved() };
   const keep = () => localStorage.setItem(KEY, JSON.stringify(form));
@@ -26,7 +26,7 @@ export default function (ui) {
         target: mine.target || form.target, bars: mine.bars ?? form.bars, look: mine.look ?? form.look };
     }
     panel.el.replaceChildren();
-    panel.el.append(h("h3", {}, `💍 ${t("name")}`), h("p", { class: "hint" }, t("help")));
+    panel.el.append(h("h3", {}, t("name")), h("p", { class: "hint" }, t("help")));
 
     // footage folders
     const list = h("div", { class: "tz-list" });

@@ -12,7 +12,8 @@ import { Jobs, Events } from "./jobs.js";
 import { Projects } from "./project.js";
 import { probe, scan, loadScan, levelAt, listMediaFiles, cacheDir } from "./media.js";
 import { analyzeMusic, fitMusic } from "./music.js";
-import { renderProject, overlayPlan, missingOverlayFrames, overlayDir, pruneCache } from "./render.js";
+import { renderProject, overlayPlan, missingOverlayFrames, overlayDir, pruneCache, rangeFrames } from "./render.js";
+import { deliverOf, deliverExt } from "../web/js/deliver.js";
 import { loadPlugins, publicInfo, PLUGINS_DIR } from "./plugins.js";
 import { syncMedia } from "./sync.js";
 import { analyzeShake, loadStab, stabKey, trackPoints } from "./track.js";
@@ -268,7 +269,28 @@ route("POST", "/api/projects/:id/render/prepare", async (req, q, { id }) => {
   const b = await readJsonBody(req);
   const p = projects.load(id);
   const plan = overlayPlan(p, b.res);
-  return { key: plan.key, W: plan.W, H: plan.H, fps: plan.fps, rev: p.rev, missing: missingOverlayFrames(projects.dir(id), plan), total: plan.frames.length };
+  const range = Array.isArray(b.range) && b.range.length === 2 ? b.range.map(Number) : null;
+  const { need } = rangeFrames(p, range);
+  return { key: plan.key, W: plan.W, H: plan.H, fps: plan.fps, rev: p.rev, missing: missingOverlayFrames(projects.dir(id), plan).filter(need), total: plan.frames.length };
+});
+
+// VFX page pictures (text, colour, picture and mask nodes), drawn by the page at the export size.
+route("POST", "/api/projects/:id/render/vfx-missing", async (req, q, { id }) => {
+  const b = await readJsonBody(req);
+  const dir = path.join(projects.dir(id), "cache", "vfx");
+  const keys = (Array.isArray(b.keys) ? b.keys : []).filter((k) => /^[0-9a-f]{16}$/.test(k));
+  return { missing: keys.filter((k) => !fs.existsSync(path.join(dir, k + ".png"))) };
+});
+route("PUT", "/api/projects/:id/render/vfx/:key", async (req, q, { id, key }) => {
+  if (!/^[0-9a-f]{16}$/.test(key)) throw new HttpError(400, "Bad");
+  const buf = await readBody(req, 120 * 1024 * 1024);
+  if (buf.subarray(1, 4).toString() !== "PNG") throw new HttpError(400, "Not a PNG");
+  const dir = path.join(projects.dir(id), "cache", "vfx");
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, key + ".png");
+  fs.writeFileSync(f + ".tmp", buf);
+  fs.renameSync(f + ".tmp", f);
+  return { ok: true };
 });
 
 route("PUT", "/api/projects/:id/render/ov/:key/:frame", async (req, q, { id, key, frame }) => {
@@ -289,18 +311,46 @@ route("POST", "/api/projects/:id/render/start", async (req, q, { id }) => {
   if (jobs.busy("render", id)) throw new HttpError(409, "A render is already running");
   const p = projects.load(id);
   const dir = projects.dir(id);
-  const safe = (p.name || "ET-MOTION").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim() || "ET-MOTION";
+  const clean = (n) => String(n || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/[. ]+$/, "").trim().slice(0, 120);
+  const safe = clean(p.name) || "ET-MOTION";
   const res = Number(b.res) || (kind === "preview" ? 720 : p.settings.height);
-  const out = kind === "preview" ? path.join(dir, "exports", "preview.mp4")
-    : (b.out && isLocal(req) ? b.out : path.join(dir, "exports", `${safe}_${res >= 2160 ? "4K" : res + "p"}.mp4`));
-  const job = jobs.start("render", kind === "preview" ? "Preview" : `Export ${res}p`, async (j) => {
-    const r = await renderProject(ctx, p, dir, { res, ovKey: b.ovKey, out, kind }, j);
+  const deliver = kind === "export" && b.deliver ? deliverOf(b.deliver) : null;
+  const range = Array.isArray(b.range) && b.range.length === 2 ? b.range.map(Number) : null;
+  let out;
+  if (kind === "preview") out = path.join(dir, "exports", "preview.mp4");
+  else if (b.out && isLocal(req)) out = b.out;
+  else {
+    // the Export page: a name and a folder (any folder only from the computer itself)
+    const folder = b.dir && isLocal(req) ? path.resolve(String(b.dir)) : path.join(dir, "exports");
+    const base = clean(b.name) || `${safe}_${res >= 2160 ? "4K" : res + "p"}`;
+    const ext = deliver ? deliverExt(deliver) : ".mp4";
+    out = path.join(folder, base + ext);
+    for (let i = 2; b.unique !== false && fs.existsSync(out) && i < 1000; i++) out = path.join(folder, `${base}_${i}${ext}`);
+  }
+  const title = kind === "preview" ? "Preview" : b.name ? `Export ${clean(b.name)}` : `Export ${res}p`;
+  const job = jobs.start("render", title, async (j) => {
+    const r = await renderProject(ctx, p, dir, { res, ovKey: b.ovKey, out, kind, range, deliver }, j);
     pruneCache(dir);
     const rel = path.relative(path.join(dir, "exports"), r.file);
     if (!rel.startsWith("..") && !path.isAbsolute(rel)) r.url = `/api/projects/${id}/exports/${encodeURIComponent(rel)}?v=${Date.now()}`;
     return { ...r, kind };
   }, { project: id });
   return { job: job.id, out };
+});
+
+// Where exports go when no folder is chosen.
+route("GET", "/api/projects/:id/export-dir", (req, q, { id }) => ({ dir: path.join(projects.dir(id), "exports"), local: isLocal(req) }));
+
+// Shows a rendered file in Explorer / Finder.
+route("POST", "/api/projects/:id/reveal-file", async (req, q, { id }) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  const f = path.resolve(String(b.file || ""));
+  if (!/\.(mp4|mov|m4a|wav)$/i.test(f) || !fs.existsSync(f)) throw new HttpError(404, "Not found");
+  if (process.platform === "win32") spawn("explorer.exe", [`/select,"${f}"`], { detached: true, stdio: "ignore", windowsVerbatimArguments: true }).unref();
+  else if (process.platform === "darwin") spawn("open", ["-R", f], { detached: true, stdio: "ignore" }).unref();
+  else spawn("xdg-open", [path.dirname(f)], { detached: true, stdio: "ignore" }).unref();
+  return { ok: true };
 });
 
 route("GET", "/api/projects/:id/exports/:file", (req, q, { id, file }, res) => {
@@ -327,6 +377,19 @@ route("POST", "/api/projects/:id/reveal", (req, q, { id }) => {
   const dir = path.join(projects.dir(id), "exports");
   fs.mkdirSync(dir, { recursive: true });
   if (process.platform === "win32") spawn("explorer.exe", [dir], { detached: true, stdio: "ignore" }).unref();
+  return { ok: true };
+});
+
+// Shows a file of the project in its folder (Explorer / Finder), with the file selected.
+route("POST", "/api/projects/:id/reveal-media", async (req, q, { id }) => {
+  pcOnly(req);
+  const b = await readJsonBody(req);
+  const m = projects.load(id).media?.[b.media];
+  if (!m?.path) throw Object.assign(new Error("Not found"), { status: 404 });
+  if (!fs.existsSync(m.path)) throw new Error("Missing file: " + m.path);
+  if (process.platform === "win32") spawn("explorer.exe", [`/select,"${m.path}"`], { detached: true, stdio: "ignore", windowsVerbatimArguments: true }).unref();
+  else if (process.platform === "darwin") spawn("open", ["-R", m.path], { detached: true, stdio: "ignore" }).unref();
+  else spawn("xdg-open", [path.dirname(m.path)], { detached: true, stdio: "ignore" }).unref();
   return { ok: true };
 });
 

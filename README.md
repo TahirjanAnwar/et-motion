@@ -21,14 +21,16 @@ Your projects are saved in the `data` folder next to the app (not in the reposit
 It looks and works like a pro editor (dark panels with black gaps, Inter and JetBrains Mono
 fonts, blue values):
 
-- **Top bar**: home, Import / Edit / Export pages, the **File, Edit, View, Window, Help** menus,
-  plugin pages (Wedding Teaser), the project name in the middle ("- Edited" until it is saved),
+- **Top bar**: home, the **Import / Edit / Color / Sound / VFX / Export** pages (`Shift+4…8`), the
+  **File, Edit, View, Window, Help** menus (plugins such as Wedding Teaser are in the Edit menu),
+  the project name in the middle ("- Edited" until it is saved),
   then the **workspace** switcher, language, 📱 use from my phone, quick export, progress (the jobs
   that run), search (opens Effects), listening volume and full screen.
 - **Workspaces**: Editing, Assembly, Color, Effects, Audio, Captions and Graphics
   (`Alt+Shift+1…6`). Each is a set of panels in groups with tabs. Drag the black gaps to resize
   (double-click one to reset), click a tab to show its panel, use the panel's ≡ menu or `` ` `` to
-  maximize it, and Window → any panel to bring it up. Reset the workspace from the switcher.
+  maximize it, the ✕ on a tab (or "Close panel" in its ≡ menu) to close it, and Window → any panel
+  to bring it back. Reset the workspace from the switcher.
 - **Program monitor**: timecode (click it to type one), zoom (Fit, 25–200 %), playback resolution
   (Full, 1/2, 1/4), the wrench menu (Exact preview, safe margins, loop), a ruler with In/Out and
   markers, and the buttons: marker, In, Out, go to In, frame back, play, frame forward, go to Out,
@@ -106,7 +108,37 @@ fonts, blue values):
 - **Keys**: `Space`, `J K L`, `← →`, `↑ ↓` (cuts), `I O X`, `M`, `;` lift, `'` extract,
   `Ctrl+K` add edit, `Q W` ripple trim, `Delete` / `Shift+Delete`, `S` snapping, `+ − \`,
   `` ` `` maximize the panel, `F` match frame. All in Help → Keyboard shortcuts.
-- **Export**: 4K (HEVC 10-bit), 1080p or 720p MP4, loudness set to −14 LUFS for YouTube.
+- **Select, copy and delete**: click, `Ctrl`-click or `Shift`-click clips, files in the Project
+  panel, effects in Effect Controls and nodes on the Color and VFX pages; then `Ctrl+C`, `Ctrl+X`,
+  `Ctrl+V`, `Ctrl+Shift+D` (duplicate) or `Delete` / `Backspace`. Only the selected items change.
+  Effects can be dragged from the Effects panel into Effect Controls.
+- **Open in folder** (right-click a file in the Project panel): shows the file in Explorer.
+- **Cinema bars** (Effect Controls with nothing selected → sequence settings): picture shape
+  (2.76, 2.39, 2.35, 2.2, 2, 1.85 or a custom size), position, colour and opacity; drag the yellow
+  edges on the Program monitor to size them and the middle to move the opening.
+- **Color page**: the clips of the timeline in a strip, a **node graph** (each node its own grade:
+  lift / gamma / gain / offset wheels, contrast, saturation, curves, a colour **qualifier** and a
+  **window** — ellipse, box or gradient — that limits it), and a **gallery** of stills to grab,
+  compare with a wipe and apply to other clips. Copy a grade, paste it, or give it to all clips.
+- **Sound page**: a **console** with one strip per track and the master: EQ picture, gate /
+  compressor / limiter lamps, pan knob, mute, solo, fader and meter. **Track effects**: a 4-band
+  EQ with low and high cut (drag the points, wheel for Q), noise gate, compressor (with its curve),
+  limiter and pan. You hear it while you edit and the export uses the same settings.
+- **VFX page**: a chain of tool nodes on the chosen clip, between MediaIn and MediaOut: **Text**,
+  **Background** (colour or gradient), **Picture**, **Mask** (ellipse or box, soft edge, invert),
+  **Chroma key** (pick the green or blue on the monitor, tolerance, softness, spill removal) and the
+  picture effects (blur, glow and more). The Inspector changes the chosen node; text, pictures and
+  masks can be dragged on the monitor. Nodes can be turned off, renamed, moved, cut, copied,
+  pasted and deleted. The VFX work comes before the colour; preview and export match.
+- **Export page**: **Render Settings** with presets (Custom Export, H.264 Master, H.265 Master,
+  ProRes 422 HQ, YouTube 1080p, Vimeo 1080p), file name, location (**Browse**), **Single clip** or
+  **Individual clips** (one file per clip), the whole timeline or In/Out, and three tabs: **Video**
+  (MP4 or MOV; H.264, H.265, ProRes 422 HQ / 422 / LT, DNxHR HQ; resolution; frame rate; quality or
+  a bitrate), **Audio** (AAC or PCM, bitrate, sample rate, stereo or mono; video off gives a sound
+  file) and **File** (custom or source names, never overwrite). **Add to Render Queue**, then
+  **Render All**: the queue shows each job, the progress and the time left, with **Stop**.
+  The quick export button still makes a 4K (HEVC 10-bit), 1080p or 720p MP4 at once. Loudness is
+  set to −14 LUFS for YouTube.
 - **📱 Use from my phone**: shows a QR code. Scan it with the phone on the same Wi-Fi to watch
   and edit from the phone. The heavy work stays on the PC.
 - **Help → Check for updates**: pulls the newest version from GitHub and restarts. When a new

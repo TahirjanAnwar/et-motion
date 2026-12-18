@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { run, ffmpegPath, hasNvenc, hash, clamp, readJson } from "./util.js";
-import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parseCube, TRANSITIONS, motionOf, hasMotion, vignetteAt } from "../web/js/grade.js";
+import { gradeStack, bakeLut, cubeText, spatial, stackLuts, sharpenAmount, parseCube, TRANSITIONS, motionOf, hasMotion, vignetteAt, colorStages, windowAt } from "../web/js/grade.js";
 import { transitionWindows, edgeWindows, trackGain, videoTracks, lookFor, fitOf } from "../web/js/edit.js";
 import { colorFx, picFx } from "../web/js/effects.js";
 import { picFxGraph } from "./fxrender.js";
@@ -18,8 +18,11 @@ import { blendKind, lut2Expr } from "../web/js/blend.js";
 import { loadScan, levelAt } from "./media.js";
 import { soundRanges, duckGain } from "../web/js/sound.js";
 import { afxFfmpeg } from "../web/js/audiofx.js";
-import { overlayClips } from "../web/js/fx.js";
+import { stripFfmpeg } from "../web/js/strip.js";
+import { hasVfx, vfxGraph, vfxImageKey } from "../web/js/vfx.js";
+import { overlayClips, barsBox } from "../web/js/fx.js";
 import { stabOf, stabBox, stabAt } from "../web/js/stab.js";
+import { deliverOf, deliverPlain, videoArgs, audioArgs, fpsArg } from "../web/js/deliver.js";
 import { loadStab } from "./track.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams, RAYS_N, RAYS_THR, RAYS_DECAY } from "../web/js/aifx.js";
 import { seqMeta, seqDir } from "./matte.js";
@@ -29,7 +32,7 @@ import { firstFrame } from "./frames.js";
 
 export { soundRanges, duckGain };
 
-export const RENDER_VERSION = 6;
+export const RENDER_VERSION = 8;
 export const PUSH_ZOOM = 0.07;
 
 export function outputSize(project, res) {
@@ -170,6 +173,24 @@ function vignetteMask(projectDir, vig, W, H) {
     fs.writeFileSync(dst, buf);
   }
   return "cache/vig/" + name;
+}
+
+// The shape of a Color page window as a gray picture (raw, W×H): how much of the node shows.
+function windowMask(projectDir, win, W, H) {
+  const name = hash({ win, W, H }) + ".gray";
+  const dst = path.join(projectDir, "cache", "win", name);
+  if (!fs.existsSync(dst)) {
+    const buf = Buffer.alloc(W * H);
+    let seed = 11;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      const k = windowAt(win, (x + 0.5) / W, (y + 0.5) / H, W / H);
+      buf[y * W + x] = Math.max(0, Math.min(255, Math.floor(k * 255 + (seed / 0x7fffffff))));
+    }
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, buf);
+  }
+  return "cache/win/" + name;
 }
 
 // Runs of consecutive overlay frames inside [f0, f1).
@@ -384,7 +405,8 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
   const opKeys = keysOf(clip, "opacity");
   const op = clip.opacity ?? 100;
   const pfx = picFx(clip);
-  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha;
+  const vfxOn = hasVfx(clip);
+  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha || vfxOn;
   if (fit) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic`, "format=yuva444p10le", `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`);
   else parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
   if (clip.push) {
@@ -395,19 +417,42 @@ export function clipChain(o, clip, track, f0, N, args, out, flat) {
   if (stab) parts.push(...stab);
   if (alpha) parts.push("format=yuva444p10le");
   parts.push(`tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`, `trim=end_frame=${N}`, "setpts=PTS-STARTPTS");
+  // VFX page nodes, before all colour (their pictures were drawn by the page: cache/vfx/<key>.png)
+  if (vfxOn) {
+    const img = (n) => {
+      const mk = n.p?.src === "picture" ? project.media[n.p.media]?.key || "" : "";
+      const f = path.join("cache", "vfx", vfxImageKey(n, W, H, mk) + ".png");
+      return fs.existsSync(path.join(projectDir, f)) ? f : null;
+    };
+    parts.push("format=yuva444p10le" + vfxGraph(clip, { N, fps, D, args, out, inputCount, img, fxGraph: (list, lab) => picFxGraph(o, list, N, args, lab) }));
+  }
   // colour (on the picture without its alpha)
   const look = lookFor(project, clip, track);
-  const stack = gradeStack(look, clip.grade, colorFx(clip));
+  const stack = gradeStack(look, clip.grade, colorFx(clip), clip.cnodes);
+  const stages = colorStages(stack);
   const sp = spatial(stack);
   const col = [];
   if (alpha) col.push("format=yuva444p10le", "format=yuv444p10le");
   if (sp.sharpen) col.push(`unsharp=5:5:${sharpenAmount(sp.sharpen).toFixed(3)}:5:5:0`);
-  const cube = gradeCube(projectDir, stack);
+  const cube = gradeCube(projectDir, stages[0].stack);
   if (cube) col.push("format=gbrp16le", `lut3d=file=${cube}:interp=tetrahedral`);
   col.push("format=yuv444p10le");
   let graph;
   if (alpha) graph = parts.join(",") + `,split[${out}c][${out}s];[${out}s]format=yuva444p10le,alphaextract[${out}a];[${out}c]` + col.join(",");
   else graph = parts.join(",") + "," + col.join(",");
+  // Color page windows: the node's grade laid over through the window's shape (like the vignette),
+  // then the grade after it
+  stages.slice(1).forEach((st, j) => {
+    const cb = gradeCube(projectDir, st.stack);
+    if (!cb) return;
+    const lut = `format=gbrp16le,lut3d=file=${cb}:interp=tetrahedral,format=yuv444p10le`;
+    if (!st.win) { graph += "," + lut; return; }
+    const mask = windowMask(projectDir, st.win, W, H), mi = inputCount(args), n = `${out}w${j}`;
+    args.push("-f", "rawvideo", "-pix_fmt", "gray", "-s", `${W}x${H}`, "-i", mask);
+    graph += `,split[${n}a][${n}b];[${n}b]${lut},format=yuva444p10le[${n}g];` +
+      `[${mi}:v]loop=loop=${N}:size=1:start=0,setpts=N/(${fps}*TB),trim=end_frame=${N}[${n}m];[${n}g][${n}m]alphamerge[${n}k];` +
+      `[${n}a][${n}k]overlay=format=yuv444p10:eof_action=pass,format=yuv444p10le`;
+  });
   if (sp.vig) {
     const mask = vignetteMask(projectDir, sp.vig, W, H);
     const mi = inputCount(args);
@@ -527,7 +572,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c) } : null;
+  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c), cnodes: c.cnodes || null, vfx: c.vfx || null } : null;
   const layers = (seg.layers || []).map((u) => ({
     c: desc(u.clip), a: u.a, b: u.b, track: u.track.id,
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,
@@ -586,9 +631,11 @@ async function renderSegment(ctx, seg, o, signal) {
     last = `b${i}`;
   });
   const tail = [];
-  if (bars?.on && bars.pct > 0) {
-    const bh = Math.round((H * bars.pct) / 100);
-    tail.push(`drawbox=x=0:y=0:w=iw:h=${bh}:color=black:t=fill`, `drawbox=x=0:y=ih-${bh}:w=iw:h=${bh}:color=black:t=fill`);
+  const bb = barsBox(bars, W, H);
+  if (bb) {
+    const col = `0x${bb.color.slice(1)}@${bb.alpha.toFixed(3)}`, top = Math.round(bb.top), bot = Math.round(bb.bot);
+    if (top > 0) tail.push(`drawbox=x=0:y=0:w=iw:h=${top}:color=${col}:t=fill`);
+    if (bot > 0) tail.push(`drawbox=x=0:y=ih-${bot}:w=iw:h=${bot}:color=${col}:t=fill`);
   }
   tail.push(master && H >= 1440 ? "format=yuv420p10le" : "format=yuv420p");
   graph += `;[${last}]${tail.join(",")}[v]`;
@@ -622,10 +669,13 @@ const clipGain = (c, extraDb) => keysOf(c, "vol")
   ? `volume='pow(10,((${propExpr(c, "vol", `(${(c.in || 0).toFixed(6)}+t*${c.speed || 1})`)})+${extraDb.toFixed(3)})/20)':eval=frame`
   : dbGain((c.vol || 0) + extraDb);
 
-async function mixSound(ctx, project, projectDir, T, signal) {
+export async function mixSound(ctx, project, projectDir, T, signal) {
   const { duckDb = -10, ramp = 0.8 } = project.settings;
   const inputs = [];
   const chains = [];
+  // the sounds of each track are mixed first, then go through the track's processing, fader and pan
+  const groups = new Map();
+  const push = (tr, chain) => { chains.push(chain); if (!groups.has(tr.id)) groups.set(tr.id, { tr, list: [] }); groups.get(tr.id).list.push(chain); };
   const ranges = soundRanges(project);
   const add = (file, opts) => { inputs.push({ file, ...opts }); return inputs.length - 1; };
   const fadeEdges = (c, a, b) => {
@@ -642,7 +692,7 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       const m = project.media[c.media];
       if (!m || !fs.existsSync(m.path) || c.mute || tg === null) continue;
       const i = add(m.path, {});
-      const f = [`atrim=start=${c.in.toFixed(4)}:duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, tg)];
+      const f = [`atrim=start=${c.in.toFixed(4)}:duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, 0)];
       if (c.fadeIn) f.push(`afade=t=in:st=0:d=${c.fadeIn}`);
       if (c.fadeOut) f.push(`afade=t=out:st=${Math.max(0, c.dur - c.fadeOut).toFixed(3)}:d=${c.fadeOut}`);
       f.push(`adelay=${Math.round(c.start * 1000)}:all=1`);
@@ -650,7 +700,7 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       if (fx) f.splice(5, 0, fx);
       const dx = c.duck === false ? "" : duckExpr(ranges, duckDb, ramp);
       if (dx) f.push(dx);
-      chains.push(`[${i}:a]${f.join(",")}`);
+      push(t, `[${i}:a]${f.join(",")}`);
     }
   }
   // camera sound (V1 and the upper video tracks), level-matched to -20 dBFS (at most +6 dB louder)
@@ -664,7 +714,7 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       const match = clamp(-20 - lvl, -12, 6);
       const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
       const fx = afxFfmpeg(c);
-      chains.push(`[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${fx ? fx + "," : ""}${clipGain(c, match + vg)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
+      push(vt, `[${i}:a]atrim=duration=${c.dur.toFixed(4)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,${fx ? fx + "," : ""}${clipGain(c, match)},${fadeEdges(c, c.start, c.start + c.dur)},adelay=${Math.round(c.start * 1000)}:all=1`);
     }
   }
   // extra sounds (voiceover, effects)
@@ -674,13 +724,28 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       const m = project.media[c.media];
       if (!m || c.mute || !fs.existsSync(m.path) || tg === null) continue;
       const i = add(m.path, { ss: c.in, t: c.dur + 0.1 });
-      const f = [`atrim=duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, tg), fadeEdges(c, c.start, c.start + c.dur), `adelay=${Math.round(c.start * 1000)}:all=1`];
+      const f = [`atrim=duration=${c.dur.toFixed(4)}`, "asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo", clipGain(c, 0), fadeEdges(c, c.start, c.start + c.dur), `adelay=${Math.round(c.start * 1000)}:all=1`];
       const fx = afxFfmpeg(c);
       if (fx) f.splice(4, 0, fx);
-      chains.push(`[${i}:a]${f.join(",")}`);
+      push(t, `[${i}:a]${f.join(",")}`);
     }
   }
-  const key = hash({ v: RENDER_VERSION, T, chains, files: inputs.map((x) => [x.file, x.ss, x.t]) });
+  let graph = null;
+  if (chains.length) {
+    const parts = [], outs = [];
+    let k = 0;
+    for (const { tr, list } of groups.values()) {
+      const ins = list.map((ch) => { const l = `s${k++}`; parts.push(`${ch}[${l}]`); return `[${l}]`; });
+      const sum = ins.length > 1 ? `${ins.join("")}amix=inputs=${ins.length}:normalize=0:dropout_transition=0` : `${ins[0]}anull`;
+      const tf = stripFfmpeg(tr.strip, { gainDb: tdb(tr) });
+      parts.push(`${sum}${tf ? "," + tf : ""}[t${outs.length}]`);
+      outs.push(`[t${outs.length}]`);
+    }
+    const mf = stripFfmpeg(project.settings.master, { withPan: false });
+    parts.push(`${outs.join("")}amix=inputs=${outs.length}:normalize=0:dropout_transition=0,apad${mf ? "," + mf : ""},atrim=duration=${T.toFixed(4)}[a]`);
+    graph = parts.join(";");
+  }
+  const key = hash({ v: RENDER_VERSION, T, graph, files: inputs.map((x) => [x.file, x.ss, x.t]) });
   const mix = path.join(projectDir, "cache", `mix_${key}.wav`);
   if (!fs.existsSync(mix)) {
     fs.mkdirSync(path.dirname(mix), { recursive: true });
@@ -689,13 +754,9 @@ async function mixSound(ctx, project, projectDir, T, signal) {
       if (x.ss !== undefined) args.push("-ss", Math.max(0, x.ss).toFixed(4), "-t", x.t.toFixed(4));
       args.push("-i", x.file);
     }
-    let graph;
     if (!chains.length) {
       args.push("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo");
       graph = `[0:a]atrim=duration=${T.toFixed(4)}[a]`;
-    } else {
-      graph = chains.map((c, i) => `${c}[s${i}]`).join(";") + ";" +
-        chains.map((_, i) => `[s${i}]`).join("") + `amix=inputs=${chains.length}:normalize=0:dropout_transition=0,apad,atrim=duration=${T.toFixed(4)}[a]`;
     }
     const script = mix + ".filter.txt";
     fs.writeFileSync(script, graph);
@@ -718,44 +779,99 @@ async function mixSound(ctx, project, projectDir, T, signal) {
 }
 
 // Renders the project. kind: "export" (master) or "preview" (small, fast).
-export async function renderProject(ctx, project, projectDir, { res, ovKey, out, kind = "export" }, job) {
+// The frames [F0, F1) of a range and the video segments it needs (all of them without a range).
+export function rangeFrames(project, range) {
+  const fps = project.settings.fps;
+  const all = videoSegments(project);
+  const endF = all.length ? all[all.length - 1].f1 : Math.round(timelineEnd(project) * fps);
+  let F0 = 0, F1 = endF;
+  if (range) {
+    F0 = clamp(Math.round(Number(range[0]) * fps), 0, endF);
+    F1 = clamp(Math.round(Number(range[1]) * fps), F0, endF);
+  }
+  const segs = all.filter((x) => x.f1 > F0 && x.f0 < F1);
+  const w0 = segs.length ? segs[0].f0 : F0, w1 = segs.length ? segs[segs.length - 1].f1 : F1;
+  return { F0, F1, endF, segs, need: (f) => f >= w0 && f < w1 };
+}
+
+// range: [t0, t1] seconds of the timeline (In/Out or one clip), else all of it.
+// deliver: the Export page's settings; without them (or when they match the master) the cached pieces are
+// copied as they are, otherwise they are encoded once more to the chosen format, codec and frame rate.
+export async function renderProject(ctx, project, projectDir, { res, ovKey, out, kind = "export", range = null, deliver = null }, job) {
   const master = kind === "export";
   const { W, H } = outputSize(project, res);
   const fps = project.settings.fps;
   const T = timelineEnd(project);
   if (T <= 0) throw new Error("The timeline is empty.");
+  const { F0, F1, endF, segs, need } = rangeFrames(project, range);
+  if (F1 - F0 < 1) throw new Error("The range is empty.");
+  const d = deliver ? deliverOf(deliver) : null;
   const plan = overlayPlan(project, res);
-  if (ovKey && ovKey !== plan.key) throw new Error("The overlays changed while rendering. Please try again.");
   let ovDir = null, ovHave = new Set();
-  if (plan.frames.length) {
-    const miss = missingOverlayFrames(projectDir, plan);
+  if (plan.frames.length && (!d || d.video)) {
+    if (ovKey && ovKey !== plan.key) throw new Error("The overlays changed while rendering. Please try again.");
+    // only the pictures of the segments this range uses (a segment's cache key holds its own pictures)
+    const miss = missingOverlayFrames(projectDir, plan).filter(need);
     if (miss.length) throw new Error(`${miss.length} overlay pictures are missing.`);
     ovDir = overlayDir(projectDir, plan.key);
     ovHave = new Set(plan.frames);
   }
-  const segs = videoSegments(project);
-  const total = segs.reduce((s, x) => s + x.f1 - x.f0, 0) || 1;
+  const plain = !d || (!range && deliverPlain(d, H, fps));
+  const total = F1 - F0;
+  const segFrames = segs.reduce((n, x) => n + x.f1 - x.f0, 0) || 1;
+  const vPart = plain ? 0.9 : 0.72;
   const o = { project, projectDir, dataDir: ctx.dataDir, W, H, fps, master, ovDir, ovHave, look: project.settings.look, bars: project.settings.bars };
   const files = [];
   let doneFrames = 0;
-  for (const seg of segs) {
-    job.progress((doneFrames / total) * 0.9, `video ${Math.round((doneFrames / total) * 100)}%`);
-    files.push(await renderSegment(ctx, seg, o, job.signal));
-    doneFrames += seg.f1 - seg.f0;
+  if (!d || d.video) {
+    for (const seg of segs) {
+      job.progress((doneFrames / segFrames) * vPart, `video ${Math.round((doneFrames / segFrames) * 100)}%`);
+      files.push(await renderSegment(ctx, seg, o, job.signal));
+      doneFrames += seg.f1 - seg.f0;
+    }
   }
-  job.progress(0.9, "sound");
-  const { mix, gain, lufs } = await mixSound(ctx, project, projectDir, segs.length ? segs[segs.length - 1].f1 / fps : T, job.signal);
-  const list = path.join(projectDir, "cache", `list_${hash(files)}.txt`);
-  fs.writeFileSync(list, files.map((f) => `file 'seg/${path.basename(f)}'`).join("\n") + "\n");
+  job.progress(vPart, "sound");
+  const { mix, gain, lufs } = await mixSound(ctx, project, projectDir, endF / fps, job.signal);
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const part = out.replace(/\.mp4$/i, "") + ".part.mp4";
-  job.progress(0.95, "joining");
-  await run(ffmpegPath(), ["-hide_banner", "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list, "-i", mix,
-    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", `volume=${gain.toFixed(2)}dB,alimiter=limit=0.891:level=false`,
-    "-c:a", "aac", "-b:a", master ? "320k" : "160k", "-movflags", "+faststart", "-t", (total / fps).toFixed(4), part],
-  { cwd: projectDir, signal: job.signal });
+  const list = path.join(projectDir, "cache", `list_${hash(files)}.txt`);
+  if (files.length) fs.writeFileSync(list, files.map((f) => `file 'seg/${path.basename(f)}'`).join("\n") + "\n");
+  const ext = path.extname(out);
+  const part = out.slice(0, out.length - ext.length) + ".part" + (ext || ".mp4");
+  const af = `volume=${gain.toFixed(2)}dB,alimiter=limit=0.891:level=false`;
+  const dur = (total / fps).toFixed(4);
+  if (plain) {
+    job.progress(0.95, "joining");
+    await run(ffmpegPath(), ["-hide_banner", "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list, "-i", mix,
+      "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", af,
+      "-c:a", "aac", "-b:a", master ? "320k" : "160k", "-movflags", "+faststart", "-t", dur, part],
+    { cwd: projectDir, signal: job.signal });
+  } else {
+    // the final encode: the cached pieces (from the first one's start) and the mix, cut to the range
+    const args = ["-hide_banner", "-v", "error", "-stats", "-nostdin", "-y"];
+    let n = 0, vIn = -1, aIn = -1;
+    if (d.video) { args.push("-ss", ((F0 - segs[0].f0) / fps).toFixed(5), "-t", dur, "-f", "concat", "-safe", "0", "-i", list); vIn = n++; }
+    if (d.audio) { args.push("-ss", (F0 / fps).toFixed(5), "-t", dur, "-i", mix); aIn = n++; }
+    if (vIn >= 0) {
+      args.push("-map", `${vIn}:v`);
+      if (d.fps && d.fps !== fps) args.push("-vf", `fps=${fpsArg(d.fps)}`);
+      args.push(...videoArgs(d, { gpu: hasNvenc() }), "-g", String(Math.round((d.fps || fps) * 2)));
+    }
+    if (aIn >= 0) args.push("-map", `${aIn}:a`, "-af", af, ...audioArgs(d));
+    if (/\.(mp4|mov|m4a)$/i.test(out)) args.push("-movflags", "+faststart");
+    args.push("-t", dur, part);
+    const secs = total / fps;
+    await run(ffmpegPath(), args, {
+      cwd: projectDir, signal: job.signal,
+      onStderr: (line) => {
+        const m = /time=(\d+):(\d+):([\d.]+)/.exec(line);
+        if (m) { const tt = +m[1] * 3600 + +m[2] * 60 + +m[3]; job.progress(vPart + 0.06 + Math.min(1, tt / secs) * (0.99 - vPart - 0.06), `encoding ${Math.round(Math.min(1, tt / secs) * 100)}%`); }
+      },
+    });
+  }
+  fs.rmSync(out, { force: true });
   fs.renameSync(part, out);
-  return { file: out, seconds: Math.round((total / fps) * 100) / 100, width: W, height: H, lufs: lufs === null ? null : Math.round((lufs + gain) * 10) / 10 };
+  const vw = d && !d.video ? 0 : W;
+  return { file: out, seconds: Math.round((total / fps) * 100) / 100, width: vw, height: vw ? H : 0, lufs: lufs === null ? null : Math.round((lufs + gain) * 10) / 10 };
 }
 
 // Removes cached segments and mixes not used for a while (keeps the cache from growing forever).

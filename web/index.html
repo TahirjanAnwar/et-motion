@@ -22,8 +22,11 @@
       <button id="btn-home" class="hd-btn" data-i18n-title="home"><i data-icon="home" data-size="18"></i></button>
       <nav id="pages">
         <button id="page-import" class="page" data-i18n="import">Import</button>
-        <button id="page-edit" class="page on" data-i18n="edit">Edit</button>
-        <button id="btn-export" class="page" data-i18n="export">Export</button>
+        <button id="page-edit" class="page on" data-page="edit" data-i18n="edit">Edit</button>
+        <button id="page-color" class="page" data-page="color" data-i18n="pg_color">Color</button>
+        <button id="page-sound" class="page" data-page="sound" data-i18n="pg_sound">Sound</button>
+        <button id="page-vfx" class="page" data-page="vfx" data-i18n="pg_vfx">VFX</button>
+        <button id="page-export" class="page" data-page="export" data-i18n="export">Export</button>
       </nav>
       <nav id="menubar">
         <button data-menu="file" data-i18n="m_file">File</button>
@@ -32,7 +35,6 @@
         <button data-menu="window" data-i18n="m_window">Window</button>
         <button data-menu="help" data-i18n="m_help">Help</button>
       </nav>
-      <div id="plugin-buttons" class="row"></div>
     </div>
     <button id="btn-project" class="doc-title" data-i18n-title="projects"><span id="proj-name">ET-MOTION</span><span id="save-state"></span></button>
     <div class="top-right">
@@ -127,6 +129,19 @@
     </nav>
   </div>
   <div class="panel-c meter-c" data-panel="meters"><canvas id="meter"></canvas></div>
+  <!-- the Color page -->
+  <div class="panel-c" data-panel="gallery"><div id="gallery" class="cp-gallery"></div></div>
+  <div class="panel-c" data-panel="cnodes"><div id="cnodes" class="cp-nodes"></div></div>
+  <div class="panel-c" data-panel="cstrip"><div id="cstrip" class="cp-strip"></div></div>
+  <div class="panel-c" data-panel="ctools"><div id="ctools" class="cp-tools"></div></div>
+  <!-- the Sound page -->
+  <div class="panel-c" data-panel="console"><div id="console" class="sp-console"></div></div>
+  <div class="panel-c" data-panel="trackfx"><div id="trackfx" class="sp-trackfx"></div></div>
+  <!-- the VFX page -->
+  <div class="panel-c" data-panel="vfxnodes"><div id="vfxnodes" class="vx-nodes"></div></div>
+  <div class="panel-c" data-panel="vfxinspector"><div id="vfxinspector" class="vx-insp"></div></div>
+  <div class="panel-c" data-panel="rsettings"><div id="rsettings" class="rs-panel"></div></div>
+  <div class="panel-c" data-panel="rqueue"><div id="rqueue" class="rq-panel"></div></div>
 </div>
 <script type="module" src="/js/app.js"></script>
 </body>

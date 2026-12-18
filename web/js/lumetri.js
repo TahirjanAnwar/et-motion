@@ -276,10 +276,10 @@ export class Lumetri {
   }
 
   // ---------- colour wheels ----------
-  wheels(g) {
+  wheels(g, list = [["wS", t("shadows")], ["wM", t("midtones")], ["wH", t("highlights")]]) {
     const P = this.props;
     const row = h("div", { class: "wheels" });
-    for (const [k, name] of [["wS", t("shadows")], ["wM", t("midtones")], ["wH", t("highlights")]]) {
+    for (const [k, name] of list) {
       const w = { x: 0, y: 0, l: 0, ...(g[k] || {}) };
       const cv = h("canvas", { width: 120, height: 120, class: "wheel" });
       const draw = () => {

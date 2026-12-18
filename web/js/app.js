@@ -9,6 +9,12 @@ import { h, modal, toast, browse, confirmBox, promptBox, contextMenu } from "./d
 import { lightDuration, TITLE_STYLES, overlayTrack } from "./fx.js";
 import { icon, fillIcons } from "./icons.js";
 import { Layout, WORKSPACES } from "./layout.js";
+import { EditCommands, clipboard } from "./editcmds.js";
+import { ColorPage } from "./colorpage.js";
+import { BarsOverlay } from "./barsui.js";
+import { SoundPage } from "./soundpage.js";
+import { VfxPage } from "./vfxpage.js";
+import { ExportPage } from "./exportpage.js";
 import { initTopBar } from "./topbar.js";
 import { EffectControls } from "./effectcontrols.js";
 import { Lumetri } from "./lumetri.js";
@@ -18,7 +24,7 @@ import { SourceMonitor, ScrubBar, Scopes, AudioMixer } from "./monitors.js";
 import { MeterPanel } from "./meter.js";
 import { PropertiesPanel, GraphicsPanel, SoundPanel } from "./sidepanels.js";
 import { CaptionsPanel } from "./captions.js";
-import { cutAt, removeRange, rippleDelete, isVideoKind, transKey, videoTracks } from "./edit.js";
+import { cutAt, removeRange, rippleDelete, rippleOpen, isVideoKind, transKey, videoTracks } from "./edit.js";
 import { bugReport, initBugButton } from "./bugs.js";
 import { syncDialog, syncCandidates } from "./syncui.js";
 import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
@@ -27,6 +33,9 @@ import { Tracker } from "./tracker.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
+let pageKeys = null;           // keys of the Color / Sound / VFX pages (set when they are made)
+let cmds;                      // Cut / Copy / Paste / Duplicate / Delete for the panel in use
+let colorPage;
 let info, layout, viewer, timeline, ec, tracker, lumetri, effects, bin, infoPanel, markers, historyPanel, source, scopes, mixer, jobsBar, progScrub, props, graphics, captions, sound;
 const EPS = 1e-6;
 
@@ -117,6 +126,50 @@ function deleteSelected(ripple = false) {
   store.change((p) => { const ids = sel.map((s) => s.clip.id); if (ripple) rippleDelete(p, ids); else removeClips(p, ids); }, { label: ripple ? t("hRippleDelete") : t("hDelete") });
   store.select([]);
 }
+
+// ---------- cut, copy, paste, duplicate (editcmds.js) ----------
+// The selected clips with where they are, from the first one's start.
+function copyClips() {
+  const sel = store.selected().filter((x) => !x.track.lock);
+  if (!sel.length) return null;
+  return {
+    t0: Math.min(...sel.map((x) => x.clip.start)), end: Math.max(...sel.map((x) => x.clip.start + x.clip.dur)),
+    items: sel.map((x) => ({ track: x.track.id, kind: x.track.kind, clip: structuredClone(x.clip) })),
+  };
+}
+// Puts copies at time `at`, each on its own track (or one of the same kind): over what is there, or
+// with insert, after opening room on every unlocked track (nothing is covered, all stays in sync).
+function pasteClips(data, at, label, insert = false) {
+  const ids = [];
+  store.change((p) => {
+    if (insert) for (const x of p.tracks) if (!x.lock) rippleOpen(x, at, data.end - data.t0);
+    for (const it of data.items) {
+      const tr = p.tracks.find((x) => x.id === it.track && !x.lock) || p.tracks.find((x) => x.kind === it.kind && !x.lock);
+      if (!tr) continue;
+      const c = { ...structuredClone(it.clip), id: newClipId(), start: Math.max(0, at + (it.clip.start - data.t0)) };
+      overwrite(tr, c); ids.push(c.id);
+    }
+  }, { label });
+  store.select(ids);
+}
+const playhead = () => Math.round(viewer.t * store.fps) / store.fps;
+const clipCmds = {
+  copy: () => { const d = copyClips(); if (!d) return false; clipboard.kind = "clips"; clipboard.data = d; toast(t("copiedN", { n: d.items.length }), "ok", 1200); },
+  cut: () => { const d = copyClips(); if (!d) return false; clipboard.kind = "clips"; clipboard.data = d; deleteSelected(false); },
+  paste: () => {
+    if (clipboard.kind === "clips") { pasteClips(clipboard.data, playhead(), t("paste")); return; }
+    if (clipboard.kind === "fx") return ec.pasteFx(store.selected().map((x) => x.clip.id));
+    return false;
+  },
+  pasteInsert: () => {
+    if (clipboard.kind === "clips") { pasteClips(clipboard.data, playhead(), t("pasteInsert"), true); return; }
+    if (clipboard.kind === "fx") return ec.pasteFx(store.selected().map((x) => x.clip.id));
+    return false;
+  },
+  duplicate: () => { const d = copyClips(); if (!d) return false; pasteClips(d, d.end, t("duplicate"), true); },
+  del: (ripple) => { if (!store.selected().length && !store.selectedTransition()) return false; deleteSelected(ripple); },
+  selectAll: () => appApi.selectAll(),
+};
 
 function ioRange() {
   const p = store.project, io = p?.io;
@@ -269,13 +322,21 @@ function keys(e) {
   const k = e.key, lk = k.length === 1 ? k.toLowerCase() : k, ctrl = e.ctrlKey || e.metaKey, sh = e.shiftKey, alt = e.altKey;
   const srcMon = layout.focusedPanel === "source" && source.media;
   const did = () => e.preventDefault();
+  if (pageKeys?.(e)) { did(); return; }
   // workspaces: Alt+Shift+1..6
   if (alt && sh && /^Digit[1-6]$/.test(e.code)) { did(); const ws = Object.keys(WORKSPACES)[Number(e.code.slice(5)) - 1]; if (ws) appApi.setWorkspace(ws); return; }
+  // pages: Shift+4 Edit, Shift+5 VFX, Shift+6 Color, Shift+7 Sound (like a well-known finishing suite)
+  if (sh && !alt && !ctrl && /^Digit[4-8]$/.test(e.code)) { did(); layout.setPage({ 4: "edit", 5: "vfx", 6: "color", 7: "sound", 8: "export" }[e.code.slice(5)]); return; }
   if (ctrl) {
     if (lk === "z" && !sh) { did(); store.undo(); }
     else if (lk === "y" || (lk === "z" && sh)) { did(); store.redo(); }
     else if (lk === "a" && sh) { did(); store.select([]); }
-    else if (lk === "a") { did(); store.select(store.project.tracks.filter((x) => !x.lock).flatMap((x) => x.clips.map((c) => c.id))); }
+    else if (lk === "a") { did(); cmds.run("selectAll"); }
+    else if (lk === "c") { did(); cmds.run("copy"); }
+    else if (lk === "x" && !sh) { did(); cmds.run("cut"); }
+    else if (lk === "v" && sh) { did(); cmds.run("pasteInsert"); }
+    else if (lk === "v") { did(); cmds.run("paste"); }
+    else if (lk === "d" && sh) { did(); cmds.run("duplicate"); }
     else if (lk === "s") { did(); store.save().then(() => toast(t("saved"), "ok", 1200)); }
     else if (lk === "e" && sh) { did(); exportFrame(); }
     else if (lk === "e") { did(); exportDialog(store, jobsBar, info); }
@@ -309,7 +370,7 @@ function keys(e) {
   else if (lk === "w") rippleTrim(true);
   else if (lk === "f") matchFrame();
   else if (lk === "s") toggleSnap();
-  else if (k === "Delete" || k === "Backspace") { did(); if (!(ec.kfSel && layout.focusedPanel === "ec" && ec.deleteSelectedKey())) deleteSelected(sh); }
+  else if (k === "Delete" || k === "Backspace") { did(); cmds.run("del", sh); }   // only what the panel in use has selected
   else if (k === "+" || k === "=") timeline.zoom(1.4);
   else if (k === "-") timeline.zoom(1 / 1.4);
   else if (k === "\\") timeline.fit();
@@ -348,20 +409,19 @@ function pluginUi(pl) {
     store, get viewer() { return viewer; }, get timeline() { return timeline; }, get jobs() { return jobsBar; },
     api: { get, post }, waitJob, startRender: (o) => startRender(store, jobsBar, o), uploadOverlays: (res, cb) => uploadOverlays(store, res, cb),
     local: info.local,
-    // A tab in the Project panel, and a button for it in the top bar.
-    // A tab in the Project panel's group, and a button for it in the top bar.
-    addPanel({ id, title, icon: ic = "" }) {
+    // A tab in the Project panel's group, and an item for it in the Edit menu (plain names, no icons).
+    addPanel({ id, title }) {
       const name = `${pl.id}-${id || "main"}`;
       const panel = h("section", { id: "panel-" + name, class: "panel on" });
-      layout.addPanel(name, `${ic} ${title}`.trim(), h("div", {}, panel), "project");
-      const show = () => layout.show(name);
-      $("#plugin-buttons").append(h("button", { class: "page", title, onclick: show }, `${ic} ${title}`.trim()));
+      layout.addPanel(name, title, h("div", {}, panel), "project");
+      const show = () => { if (layout.page !== "edit") layout.setPage("edit"); layout.show(name); };
+      appApi.pluginItems.push({ label: title, onClick: show });
       return { el: panel, show };
     },
-    addToolbarButton({ label, icon: ic = "", onClick, title }) {
-      const b = h("button", { class: "page", title: title || label, onclick: onClick }, `${ic} ${label}`.trim());
-      $("#plugin-buttons").append(b);
-      return b;
+    addToolbarButton({ label, onClick }) {
+      const it = { label, onClick };
+      appApi.pluginItems.push(it);
+      return { set hidden(v) { const i = appApi.pluginItems.indexOf(it); if (v && i >= 0) appApi.pluginItems.splice(i, 1); else if (!v && i < 0) appApi.pluginItems.push(it); } };
     },
     addInspectorSection(fn) { ec.addSection(fn); },
     openProject,
@@ -383,6 +443,7 @@ async function loadPlugins() {
 // What the top bar's menus and buttons call.
 const appApi = {
   get layout() { return layout; }, store, get viewer() { return viewer; }, get timeline() { return timeline; }, get jobs() { return jobsBar; }, get info() { return info; },
+  pluginItems: [],                 // the plugins' items in the Edit menu
   projects: () => projectsDialog(openProject),
   importMedia: () => bin.importDialog(),
   importCaptions: () => captions.importFile(),
@@ -392,7 +453,9 @@ const appApi = {
   exportFrame: () => exportFrame(),
   sequenceSettings: () => { store.select([]); layout.show("ec"); },
   addEdit: (all) => addEdit(all),
-  deleteSelected: (ripple) => deleteSelected(ripple),
+  deleteSelected: (ripple) => cmds.run("del", ripple),
+  cmd: (name, ...a) => cmds.run(name, ...a),
+  canPaste: () => !!clipboard.kind,
   selectAll: () => store.select(store.project.tracks.filter((x) => !x.lock).flatMap((x) => x.clips.map((c) => c.id))),
   addTitle: (s) => addTitle(s),
   addLight: () => addLight(),
@@ -489,6 +552,17 @@ async function main() {
     newItems: [[t("title"), () => addTitle()], [t("light"), () => addLight()], [t("caption"), () => captions.add()]] });
   infoPanel = new InfoPanel($("#panel-info"), store, { getBinSel: () => bin.sel });
   bin.onSelect = () => infoPanel.render();
+  // each panel's selection and what the edit keys do with it
+  cmds = new EditCommands(layout);
+  cmds.add("timeline", clipCmds);
+  cmds.add("project", bin.cmd);
+  cmds.add("ec", {
+    copy: () => ec.copySelectedFx(),
+    cut: () => { if (ec.copySelectedFx() === false) return false; ec.deleteSelectedFx(); },
+    paste: () => clipboard.kind === "fx" ? ec.pasteFx() : clipCmds.paste(),
+    duplicate: () => ec.duplicateSelectedFx(),
+    del: () => !!((ec.kfSel && ec.deleteSelectedKey()) || (ec.fxSel && ec.deleteSelectedFx())),
+  });
   markers = new MarkersPanel($("#panel-markers"), store, { getTime: () => viewer.t, seek: (tm) => viewer.seek(tm), saveFile });
   historyPanel = new HistoryPanel($("#panel-history"), store);
   mixer = new AudioMixer($("#mixer"), store);
@@ -499,6 +573,14 @@ async function main() {
   sound = new SoundPanel($("#sound"), store, { getTime: () => viewer.t });
   new MeterPanel($("#meter"), () => viewer.playing || (source.v && !source.v.paused));
   progScrub = new ScrubBar($("#prog-scrub"), { duration: () => Math.max(1, store.end()), time: () => viewer.t, seek: (tm) => { viewer.pause(); viewer.seek(tm); }, io: () => store.project?.io, marks: () => store.project?.marks, fps: () => store.fps });
+  new BarsOverlay(store, { viewer, layout });
+  // the Color page
+  colorPage = new ColorPage({ store, viewer, layout, cmds });
+  // the Sound and VFX pages
+  new SoundPage({ store, viewer, layout, cmds });
+  const vfxPage = new VfxPage({ store, viewer, layout, cmds, colorPage });
+  new ExportPage({ store, layout, jobsBar, cmds, info });
+  pageKeys = (e) => colorPage.keys(e) || vfxPage.keys(e);
   layout.onTab(panelShown);
   layout.apply(layout.ws, false);
   initTopBar(appApi);
@@ -529,6 +611,11 @@ async function main() {
         { label: t("relight"), disabled: !vids.length, onClick: appApi.relight },
       ] : []),
       { sep: true },
+      { label: t("cut"), hint: "Ctrl+X", onClick: () => clipCmds.cut() },
+      { label: t("copy"), hint: "Ctrl+C", onClick: () => clipCmds.copy() },
+      { label: t("paste"), hint: "Ctrl+V", disabled: !clipboard.kind, onClick: () => clipCmds.paste() },
+      { label: t("pasteInsert"), hint: "Ctrl+Shift+V", disabled: clipboard.kind !== "clips", onClick: () => clipCmds.pasteInsert() },
+      { label: t("duplicate"), hint: "Ctrl+Shift+D", onClick: () => clipCmds.duplicate() },
       { label: t("delete"), hint: "Del", onClick: () => deleteSelected(false) },
       { label: t("k_ripple"), hint: "Shift+Del", onClick: () => deleteSelected(true) },
       { sep: true },

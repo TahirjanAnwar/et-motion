@@ -28,17 +28,31 @@ export const WORKSPACES = {
     T(["graphics", "properties"])),
 };
 
+// The pages beside Edit (like a colour suite, a sound suite and a compositor), each with its own tools.
+export const PAGES = {
+  color: () => V(0.56, H(0.17, T(["gallery"]), H(0.7, T(["program"]), T(["cnodes"]))),
+    V({ first: 118 }, T(["cstrip"]), H(0.66, T(["ctools"]), T(["scopes"])))),
+  sound: () => V(0.56, H(0.27, T(["program", "project"]), bottom()), H(0.64, T(["console"]), T(["trackfx"]))),
+  vfx: () => H(0.75, V(0.56, T(["program"]), V({ first: 118 }, T(["cstrip"]), T(["vfxnodes"]))), T(["vfxinspector"])),
+  export: () => H(0.24, T(["rsettings"]), H(0.7, V(0.58, T(["program"]), bottom()), T(["rqueue"]))),
+};
+export const PAGE_IDS = ["edit", "color", "sound", "vfx", "export"];
+
 // The tab names (i18n keys).
 const TITLES = {
   source: "source", ec: "effectControls", mixer: "audioMixer", scopes: "scopes", program: "program", project: "project", info: "info",
   markers: "markers", history: "history", effects: "effects", color: "lumetri", properties: "properties", graphics: "essentialGraphics",
   text: "textPanel", sound: "essentialSound", timeline: "timeline", tools: "tools", meters: "meters", tracker: "tracker",
+  gallery: "gallery", cnodes: "nodes", cstrip: "clipsStrip", ctools: "colorTools", console: "soundConsole", trackfx: "trackFx",
+  vfxnodes: "nodes", vfxinspector: "inspector", rsettings: "renderSettings", rqueue: "renderQueue",
 };
 const RAILS = new Set(["tools", "meters"]);   // groups drawn without tabs, only a grip
 
 export class Layout {
   constructor() {
     this.ws = WORKSPACES[localStorage.getItem("etm-ws")] ? localStorage.getItem("etm-ws") : "editing";
+    this.page = PAGES[localStorage.getItem("etm-page")] ? localStorage.getItem("etm-page") : "edit";
+    this.pageListeners = new Set();
     this.store = document.getElementById("panels");
     this.root = document.getElementById("work");
     this.extra = [];               // plugin panels: {id, title, near}
@@ -55,7 +69,7 @@ export class Layout {
       const el = e.target.closest("[title]");
       hint.textContent = el && el.title ? el.title : this.baseHint;
     });
-    this.apply(this.ws, false);
+    this.build_();
   }
 
   // ---------- the panel in use ----------
@@ -71,32 +85,49 @@ export class Layout {
   setHint(text) { this.baseHint = text; document.getElementById("status-hint").textContent = text; }
   onTab(fn) { this.listeners.add(fn); }
 
-  // ---------- workspaces ----------
-  key(name) { return "etm-dock-" + name; }
-  saved() { try { return JSON.parse(localStorage.getItem(this.key(this.ws)) || "{}"); } catch { return {}; } }
-  save(patch) { localStorage.setItem(this.key(this.ws), JSON.stringify({ ...this.saved(), ...patch })); }
+  // ---------- workspaces and pages ----------
+  // The sizes and front tabs are kept per workspace of the Edit page and per other page.
+  key() { return this.page === "edit" ? "etm-dock-" + this.ws : "etm-dock-page-" + this.page; }
+  saved() { try { return JSON.parse(localStorage.getItem(this.key()) || "{}"); } catch { return {}; } }
+  save(patch) { localStorage.setItem(this.key(), JSON.stringify({ ...this.saved(), ...patch })); }
+  onPage(fn) { this.pageListeners.add(fn); }
 
+  // A workspace of the Edit page (choosing one goes to the Edit page).
   apply(name, save = true) {
     this.ws = WORKSPACES[name] ? name : "editing";
-    if (save) localStorage.setItem("etm-ws", this.ws);
+    if (save) { localStorage.setItem("etm-ws", this.ws); this.setPage("edit", false); }
+    this.build_();
+  }
+
+  // Edit, Color, Sound, VFX or Export.
+  setPage(page, build = true) {
+    this.page = PAGES[page] ? page : "edit";
+    localStorage.setItem("etm-page", this.page);
+    if (build) this.build_();
+  }
+
+  build_() {
     document.body.dataset.ws = this.ws;
+    document.body.dataset.page = this.page;
     const st = this.saved();
     this.sizes = st.sizes || {};
     this.actives = st.actives || {};
+    this.closed = new Set(st.closed || []);   // panels closed with their tab's ✕ (Window menu brings them back)
     // park every panel, then build the tree
     for (const el of this.root.querySelectorAll(".panel-c")) this.store.append(el);
     this.root.replaceChildren();
     this.groups = [];
     this.focused = null;
-    this.tree = WORKSPACES[this.ws]();
+    this.tree = this.page === "edit" ? WORKSPACES[this.ws]() : PAGES[this.page]();
     this.root.append(this.build(this.tree, "r"));
     for (const g of this.groups) this.renderTabs(g);
     const first = this.groups.find((g) => g.tabs.includes("timeline")) || this.groups[0];
     if (first) this.focus(first.el);
     for (const g of this.groups) for (const fn of this.listeners) fn(g.active, true);
+    for (const fn of this.pageListeners) fn(this.page);
     window.dispatchEvent(new Event("resize"));
   }
-  resetWorkspace() { localStorage.removeItem(this.key(this.ws)); this.apply(this.ws); }
+  resetWorkspace() { localStorage.removeItem(this.key()); this.build_(); }
 
   build(node, path) {
     if (node.tabs) return this.group(node, path);
@@ -147,8 +178,8 @@ export class Layout {
   }
 
   group(node, path) {
-    const tabs = [...node.tabs];
-    for (const x of this.extra) if (tabs.includes(x.near) && !tabs.includes(x.id)) tabs.push(x.id);
+    const tabs = node.tabs.filter((id) => !this.closed.has(id));
+    for (const x of this.extra) if (node.tabs.includes(x.near) && !tabs.includes(x.id) && !this.closed.has(x.id)) tabs.push(x.id);
     const rail = tabs.length === 1 && RAILS.has(tabs[0]);
     const el = document.createElement("section");
     el.className = "pane" + (rail ? " rail" : "");
@@ -186,17 +217,25 @@ export class Layout {
           m.onclick = (e) => { e.stopPropagation(); this.panelMenu(g, m); };
           b.append(m);
         }
+        const x = document.createElement("span");
+        x.className = "tab-close";
+        x.title = t("closePanel");
+        x.textContent = "✕";
+        x.onclick = (e) => { e.stopPropagation(); this.close(id); };
+        b.append(x);
         b.onclick = () => this.show(id);
         g.nav.append(b);
       }
     }
     for (const id of g.tabs) this.panel(id)?.classList.toggle("on", id === g.active);
+    if (!g.tabs.length && !g.rail) g.nav.append(Object.assign(document.createElement("span"), { className: "tab-empty", textContent: t("panelsClosed") }));
   }
 
   panelMenu(g, anchor) {
     const r = anchor.getBoundingClientRect();
     contextMenu(r.left, r.bottom + 2, [
       { label: g.el.classList.contains("maxed") ? t("restoreFrame") : t("maximizeFrame"), onClick: () => this.maximize(g.el) },
+      { label: t("closePanel"), disabled: !g.active, onClick: () => this.close(g.active) },
       { label: t("resetWorkspace"), onClick: () => this.resetWorkspace() },
     ]);
   }
@@ -213,10 +252,41 @@ export class Layout {
   isShown(id) { const g = this.groupOf(id); return !!g && g.active === id; }
   has(id) { return !!this.groupOf(id); }
 
+  // Closes a panel (its tab's ✕): the next tab of its group comes to the front. Remembered for this
+  // workspace or page until the panel is shown again (Window menu) or the workspace is reset.
+  close(id) {
+    const g = this.groupOf(id);
+    if (!g || g.rail) return;
+    const i = g.tabs.indexOf(id);
+    g.tabs.splice(i, 1);
+    const el = this.panel(id);
+    if (el) { el.classList.remove("on"); this.store.append(el); }
+    this.closed.add(id);
+    if (g.active === id) g.active = g.tabs[Math.min(i, g.tabs.length - 1)] || null;
+    this.actives[g.path] = g.active;
+    this.save({ closed: [...this.closed], actives: this.actives });
+    this.renderTabs(g);
+    if (g.active) for (const fn of this.listeners) fn(g.active, true);
+    window.dispatchEvent(new Event("resize"));
+  }
+
   // Bring a panel to the front of its group; a panel the workspace has no place for joins the
   // group of the Effect Controls (else the Project panel) until the workspace changes.
   show(id) {
     let g = this.groupOf(id);
+    if (!g && this.closed.has(id)) {
+      // a closed panel goes back to its own place
+      this.closed.delete(id);
+      this.save({ closed: [...this.closed] });
+      const near = this.extra.find((x) => x.id === id)?.near;
+      g = this.groups.find((x) => x.node.tabs.includes(id) || (near && x.node.tabs.includes(near)));
+      if (g && this.panel(id)) {
+        const order = g.node.tabs;
+        g.tabs.push(id);
+        g.tabs.sort((a, b) => (order.indexOf(a) < 0 ? 99 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 99 : order.indexOf(b)));
+        g.body.append(this.panel(id));
+      }
+    }
     if (!g) {
       g = this.groupOf("ec") || this.groupOf("project") || this.groups.find((x) => !x.rail);
       if (!g || !this.panel(id)) return;
@@ -240,6 +310,6 @@ export class Layout {
     this.store.append(el);
     this.extra.push({ id, title, near });
     const g = this.groupOf(near);
-    if (g) { g.tabs.push(id); g.body.append(el); this.renderTabs(g); }
+    if (g && !this.closed.has(id)) { g.tabs.push(id); g.body.append(el); this.renderTabs(g); }
   }
 }

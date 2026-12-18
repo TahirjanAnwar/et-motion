@@ -1,7 +1,6 @@
 {
   "id": "wedding-teaser",
   "version": "1.0.0",
-  "icon": "💍",
   "name": { "en": "Wedding Teaser", "ug": "توي تىزېرى", "tr": "Düğün Fragmanı", "ar": "إعلان الزفاف", "nl": "Bruiloft-teaser" },
   "description": {
     "en": "Makes a 1.5 minute cinematic wedding teaser from your footage and a song, cut on the beat.",

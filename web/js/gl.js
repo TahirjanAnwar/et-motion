@@ -378,8 +378,9 @@ export class PictureGL {
     gl.uniform4f(this.u["mtp" + s], mt ? 1 : 0, mt ? mt.lo : 0, mt ? mt.hi : 1, mt?.inv ? 1 : 0);
     this.upload(10 + i, this.ptTex[i], pt ? pt.img : null, this.upPt, i);
     gl.uniform4f(this.u["pr" + s], pt ? pt.rect[0] : 0, pt ? pt.rect[1] : 0, pt ? pt.rect[2] : 0, pt ? pt.rect[3] : 0);
-    if (L.pfx?.length) {
-      // the clip's frame without Motion into a frame buffer, then its effects, then use the result
+    if (L.pfx?.length || L.post?.length || L.vfx) {
+      // the clip's frame without Motion into a frame buffer, then its VFX nodes (L.vfx), its Color page
+      // windows and vignette (L.post) and its effects, then use the result
       gl.uniform4f(this.u["mot" + s], 0, 0, 1, 0);
       gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), 1, lut.size, flip);
       const prep = this.fx.fb("fxprep", W, H);
@@ -388,7 +389,9 @@ export class PictureGL {
       gl.uniform1f(this.u.aspect, W / H);
       gl.uniform1i(this.u.uMode, 2); gl.uniform1i(this.u.uSlot, i);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      const res = this.fx.run(prep, L.pfx, W, H, H / 1080, "fxout" + i);
+      const made = L.vfx ? L.vfx(this, prep, W, H, i) : prep;
+      if (!made) return false;
+      const res = this.fx.run(made, [...(L.post || []), ...(L.pfx || [])], W, H, H / 1080, "fxout" + i);
       gl.useProgram(this.prog);
       gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, res.tex);
       gl.activeTexture(gl.TEXTURE2 + i); gl.bindTexture(gl.TEXTURE_3D, this.identity.tex);

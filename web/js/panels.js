@@ -5,6 +5,7 @@ import { t } from "./i18n.js";
 import { newClipId, overwrite } from "./store.js";
 import { drawOverlays, loadFonts, overlayClips } from "./fx.js";
 import { fmtTime } from "./timeline.js";
+import { liveVfx, needsImage, vfxImageKey, drawVfxImage } from "./vfx.js";
 
 // ---------- jobs bar ----------
 export class JobsBar {
@@ -29,10 +30,11 @@ export class JobsBar {
 
 // ---------- rendering (export and exact preview) ----------
 // Draws the overlay frames the server is missing and uploads them. Returns the overlay key.
-export async function uploadOverlays(store, res, onProgress, isCancelled) {
+// range: [t0, t1] when only part of the timeline is exported (only the pictures it needs are drawn).
+export async function uploadOverlays(store, res, onProgress, isCancelled, range = null) {
   await store.save();
   const p = store.project;
-  const prep = await post(`/api/projects/${p.id}/render/prepare`, { res });
+  const prep = await post(`/api/projects/${p.id}/render/prepare`, { res, range });
   if (prep.missing.length) {
     await loadFonts();
     const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(prep.W, prep.H) : Object.assign(document.createElement("canvas"), { width: prep.W, height: prep.H });
@@ -52,7 +54,39 @@ export async function uploadOverlays(store, res, onProgress, isCancelled) {
     }
     await Promise.all(queue);
   }
+  await uploadVfx(p, prep.W, prep.H);
   return prep.key;
+}
+
+// The VFX page's drawn pictures (text, colour, picture, mask nodes) at the export size, the ones the
+// server does not have yet.
+async function uploadVfx(p, W, H) {
+  const want = new Map();
+  for (const tr of p.tracks) for (const c of tr.clips || []) for (const n of liveVfx(c)) {
+    if (!needsImage(n)) continue;
+    const mk = n.p?.src === "picture" ? p.media[n.p.media]?.key || "" : "";
+    want.set(vfxImageKey(n, W, H, mk), n);
+  }
+  if (!want.size) return;
+  const { missing } = await post(`/api/projects/${p.id}/render/vfx-missing`, { keys: [...want.keys()] });
+  if (!missing.length) return;
+  await loadFonts();
+  const pics = new Map();
+  for (const k of missing) {
+    const n = want.get(k);
+    if (n.p?.src !== "picture" || pics.has(n.p.media)) continue;
+    const im = new Image();
+    im.src = `/api/media/${p.id}/${n.p.media}`;
+    try { await im.decode(); pics.set(n.p.media, im); } catch { pics.set(n.p.media, null); }
+  }
+  const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(W, H) : Object.assign(document.createElement("canvas"), { width: W, height: H });
+  const ctx = canvas.getContext("2d");
+  for (const k of missing) {
+    if (!drawVfxImage(ctx, want.get(k), W, H, (id) => pics.get(id))) continue;
+    const blob = canvas.convertToBlob ? await canvas.convertToBlob({ type: "image/png" }) : await new Promise((r) => canvas.toBlob(r, "image/png"));
+    const r = await fetch(`/api/projects/${p.id}/render/vfx/${k}`, { method: "PUT", body: blob });
+    if (!r.ok) throw new Error("Upload failed");
+  }
 }
 
 export async function startRender(store, jobsBar, { res, kind }) {
