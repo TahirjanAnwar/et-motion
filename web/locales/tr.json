@@ -1510,5 +1510,21 @@
  "cropLeft": "Soldan Kırp",
  "cropTop": "Üstten Kırp",
  "cropRight": "Sağdan Kırp",
- "cropBottom": "Alttan Kırp"
+ "cropBottom": "Alttan Kırp",
+ "masks": "Maskeler",
+ "mask": "Maske",
+ "maskEllipse": "Elips maske oluştur",
+ "maskRect": "4 noktalı maske oluştur",
+ "maskPen": "Kalemle maske çiz (monitörde noktalara tıklayın; eğri için sürükleyin; kapatmak için ilk noktaya tıklayın veya Enter'a basın)",
+ "maskPick": "Bu maskeyi monitörde değiştirmek için tıklayın",
+ "maskInverted": "Ters çevrilmiş",
+ "maskDelete": "Maskeyi sil",
+ "maskPath": "Maske Yolu",
+ "maskPathHint": "Maskeyi monitörde değiştirin; kronometre açıkken her değişiklik oynatma kafasında bir anahtar kare oluşturur",
+ "maskFeather": "Maske Yumuşatma",
+ "maskOpacity": "Maske Opaklığı",
+ "maskExpansion": "Maske Genişletme",
+ "maskMoveHint": "Maskeyi taşımak için sürükleyin",
+ "maskAdd": "Maske ekle",
+ "maskChange": "Maskeyi değiştir"
 }

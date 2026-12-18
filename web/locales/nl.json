@@ -1510,5 +1510,21 @@
  "cropLeft": "Links bijsnijden",
  "cropTop": "Boven bijsnijden",
  "cropRight": "Rechts bijsnijden",
- "cropBottom": "Onder bijsnijden"
+ "cropBottom": "Onder bijsnijden",
+ "masks": "Maskers",
+ "mask": "Masker",
+ "maskEllipse": "Ellipsmasker maken",
+ "maskRect": "Masker met 4 punten maken",
+ "maskPen": "Masker tekenen met de pen (klik punten op de monitor; sleep voor een bocht; klik het eerste punt of druk op Enter om te sluiten)",
+ "maskPick": "Klik om dit masker op de monitor te wijzigen",
+ "maskInverted": "Omgekeerd",
+ "maskDelete": "Masker verwijderen",
+ "maskPath": "Maskerpad",
+ "maskPathHint": "Wijzig het masker op de monitor; met de stopwatch aan maakt elke wijziging een sleutel bij de afspeelkop",
+ "maskFeather": "Maskerdoezelaar",
+ "maskOpacity": "Maskerdekking",
+ "maskExpansion": "Maskeruitbreiding",
+ "maskMoveHint": "Sleep om het masker te verplaatsen",
+ "maskAdd": "Masker toevoegen",
+ "maskChange": "Masker wijzigen"
 }

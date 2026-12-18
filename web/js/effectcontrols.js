@@ -3,6 +3,8 @@
 // selected. Motion, Opacity and Volume can change over time: keyframes, shown on lanes at the right.
 import { cf } from "./ui.js";
 import { sectionsShape } from "./shapeui.js";
+import { maskRows } from "./maskui.js";
+import { maskProps } from "./masks.js";
 import { sections3d } from "./obj3dui.js";
 import { h, contextMenu, toast } from "./dialogs.js";
 import { t } from "./i18n.js";
@@ -822,7 +824,8 @@ export class EffectControls {
       box.append(sum(P.section("opacity", t("opacity"), { defaultOpen: false, fxOn: !c.off?.opacity, onFx: upd((cl, v) => setOff(cl, "opacity", !v)), onReset: () => { const f = this.store.findClip(c.id); if (f) { delete f.clip.opacity; delete f.clip.blend; dropKeys(f.clip, ["opacity"]); } } },
         P.keyed(t("opacity"), ctx, "opacity", [0, 100, 1], { def: 100, fmt: (v) => v + "%" }),
         track.kind === "layer" ? P.select(t("blendMode"), c.blend || "normal", blendOpts, upd((cl, v) => { if (v === "normal") delete cl.blend; else cl.blend = v; }))
-          : h("div", { class: "hint small pad-x" }, t("blendOnUpper"))), ["opacity"]));
+          : h("div", { class: "hint small pad-x" }, t("blendOnUpper")),
+        ...maskRows(P, ctx, c, this.store)), ["opacity", ...(c.masks || []).flatMap((m) => maskProps(m.id))]));
       // Speed (Time Remapping) is a keyframe row like Position: keys make a speed ramp (keyframes.js
       // time map). A new speed switches Time Remapping on; without keys it also shortens the clip when
       // the footage would run out (with keys the clip keeps its length and the last frame holds).

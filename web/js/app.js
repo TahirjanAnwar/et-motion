@@ -41,6 +41,7 @@ import { versionsDialog } from "./versions.js";
 import { TrimMonitor, pointAt } from "./trimmon.js";
 import "./shapes.js";
 import { ShapeOverlay } from "./shapeui.js";
+import { MaskOverlay, maskState } from "./maskui.js";
 import { Nesting } from "./nestui.js";
 import { exportTimeline as exportTimelineFile, parseTimeline, neededPaths, placeTimeline } from "./interchange.js";
 import { srcTimeOf } from "./keyframes.js";
@@ -49,6 +50,7 @@ const $ = (s) => document.querySelector(s);
 const store = new Store();
 let trimMon = null;            // the trim monitor (trimmon.js)
 let shapeUi = null;            // drawing and changing shapes on the Program monitor (shapeui.js)
+let maskUi = null;             // Opacity masks on the Program monitor (maskui.js)
 let nesting = null;            // nested sequences (nestui.js)
 let pageKeys = null;           // keys of the Color / Sound / VFX pages (set when they are made)
 let cmds;                      // Cut / Copy / Paste / Duplicate / Delete for the panel in use
@@ -554,6 +556,7 @@ const RUN = {
   fit: () => timeline.fit(),
   maximize: () => layout.maximize(),
   escape: () => {
+    if (maskUi?.cancel()) return;
     if (shapeUi?.cancel()) return;
     if (trimMon?.isOpen) trimMon.close();
     else if (document.querySelector(".pane.maxed")) layout.maximize();
@@ -579,6 +582,7 @@ function keys(e) {
   if (e.target.closest?.("input, select, textarea") || document.querySelector(".modal-back")) return;
   if (!store.project) return;
   if (pageKeys?.(e)) { e.preventDefault(); return; }
+  if (maskUi?.keys(e)) { e.preventDefault(); return; }
   if (shapeUi?.keys(e)) { e.preventDefault(); return; }
   const id = commandFor(e);
   if (!id || !RUN[id]) return;
@@ -847,6 +851,8 @@ async function main() {
   ec.onOpenNest = (c) => nesting.open(c);
   store.on("load", () => setTimeout(() => nesting.make(), 1500));
   shapeUi = new ShapeOverlay(store, { viewer, layout, getTool: () => timeline.tool, setTool, add: (kind, sh) => addShape(kind, sh) });
+  maskUi = new MaskOverlay(store, { viewer, layout });
+  maskState.on(() => ec.render());          // the active mask and the pen show in Effect Controls too
   // the Color page
   colorPage = new ColorPage({ store, viewer, layout, cmds });
   // the Sound and VFX pages

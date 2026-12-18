@@ -37,6 +37,8 @@ uniform int mbNA, mbNB;           // motion blur samples (1 = off)
 uniform sampler2D mtA, mtB, ptA, ptB;
 uniform vec4 mtpA, mtpB;          // Remove Background: on, lo, hi, invert (the matte's levels)
 uniform vec4 prA, prB;            // Remove Object: where its picture goes (x, y, w, h as parts; w = 0: none)
+uniform sampler2D mkA, mkB;       // Opacity masks (masks.js), in the clip's own frame
+uniform vec4 mkpA, mkpB;          // x = 1: the mask is on
 
 float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
@@ -57,7 +59,7 @@ float inBox(vec2 s) { return step(0.0, s.x) * step(s.x, 1.0) * step(0.0, s.y) * 
 // One clip at frame point p (0..1): its colour and its cover (picture × transparency × opacity).
 // Colour effects and the vignette happen in the clip's own frame, before Motion (like other editors).
 vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 mo2, vec4 crop, vec4 fx, vec4 vig, vec2 texel, vec4 stab,
-           sampler2D mt, vec4 mtp, sampler2D pt, vec4 pr, vec2 p) {
+           sampler2D mt, vec4 mtp, sampler2D pt, vec4 pr, sampler2D mk, vec4 mkp, vec2 p) {
   // Motion: the frame point p back to the clip: position, rotation, scale (width and height), anchor
   vec2 q = vec2((p.x - 0.5) * aspect, p.y - 0.5) - mot.xy;
   float c = cos(-mot.w), s = sin(-mot.w);
@@ -90,6 +92,7 @@ vec4 layer(sampler2D tex, sampler3D lut, vec4 cover, vec4 mot, vec4 mo2, vec4 cr
     float m = clamp((texture(mt, st).r - mtp.y) / max(0.001, mtp.z - mtp.y), 0.0, 1.0);
     al *= mtp.w > 0.5 ? 1.0 - m : m;
   }
+  if (mkp.x > 0.5) al *= texture(mk, fp).r;             // Opacity masks: before Motion, so they move with the clip
   if (cover.w > 0.5) col = texture(lut, (col * (fx.z - 1.0) + 0.5) / fx.z).rgb;
   float k = vignette(vig, fp);
   col = vig.x < 0.0 ? col * (1.0 - k) : col + (1.0 - col) * k;
@@ -104,7 +107,7 @@ vec4 A(vec2 p) {
   for (int i = 0; i < 16; i++) {
     if (i >= mbNA) break;
     float u = mbNA > 1 ? (float(i) + 0.5) / float(mbNA) - 0.5 : 0.0;
-    vec4 l = layer(texA, lutA, coverA, motA + mbA * u, mo2A, cropA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, p);
+    vec4 l = layer(texA, lutA, coverA, motA + mbA * u, mo2A, cropA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, mkA, mkpA, p);
     acc += vec4(l.rgb * l.a, l.a);
   }
   return acc / float(max(1, mbNA));
@@ -115,7 +118,7 @@ vec4 B(vec2 p) {
   for (int i = 0; i < 16; i++) {
     if (i >= mbNB) break;
     float u = mbNB > 1 ? (float(i) + 0.5) / float(mbNB) - 0.5 : 0.0;
-    vec4 l = layer(texB, lutB, coverB, motB + mbB * u, mo2B, cropB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, p);
+    vec4 l = layer(texB, lutB, coverB, motB + mbB * u, mo2B, cropB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, mkB, mkpB, p);
     acc += vec4(l.rgb * l.a, l.a);
   }
   return acc / float(max(1, mbNB));
@@ -199,8 +202,8 @@ vec4 trans(vec2 p) {
 
 void main() {
   if (uMode == 2) {                                 // one clip's frame, straight colour (for its effects)
-    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, mo2B, cropB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, uv)
-                       : layer(texA, lutA, coverA, motA, mo2A, cropA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, uv);
+    color = uSlot == 1 ? layer(texB, lutB, coverB, motB, mo2B, cropB, fxB, vigB, texelB, stabB, mtB, mtpB, ptB, prB, mkB, mkpB, uv)
+                       : layer(texA, lutA, coverA, motA, mo2A, cropA, fxA, vigA, texelA, stabA, mtA, mtpA, ptA, prA, mkA, mkpA, uv);
     return;
   }
   vec4 o = nLayers < 1 ? vec4(0.0) : nLayers < 2 ? A(uv) : trans(uv);
@@ -215,7 +218,7 @@ void main() {
   color = vec4(o.rgb, 1.0);                         // V1 over black
 }`;
 
-const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "mo2", "crop", "fx", "vig", "texel", "stab", "mb", "mbN", "mt", "mtp", "pt", "pr"];
+const LAYER_UNIFORMS = ["tex", "lut", "cover", "mot", "mo2", "crop", "fx", "vig", "texel", "stab", "mb", "mbN", "mt", "mtp", "pt", "pr", "mk", "mkp"];
 const PARAMS = (gl) => [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]];
 
 export class PictureGL {
@@ -270,6 +273,24 @@ export class PictureGL {
     this.ptTex = [0, 1].map(() => this.plainTex());
     this.upMt = [null, null]; this.upPt = [null, null];
     gl.uniform1i(this.u.mtA, 8); gl.uniform1i(this.u.mtB, 9); gl.uniform1i(this.u.ptA, 10); gl.uniform1i(this.u.ptB, 11);
+    // Opacity masks (units 12, 13): one channel, made by masks.js
+    this.mkTex = [0, 1].map(() => this.plainTex());
+    this.mkVer = [null, null];
+    gl.uniform1i(this.u.mkA, 12); gl.uniform1i(this.u.mkB, 13);
+  }
+
+  // The clip's mask picture (L.mask = {data: Uint8Array, w, h, ver}) on unit 12 / 13; false: none.
+  setMask(i, mask) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE12 + i); gl.bindTexture(gl.TEXTURE_2D, this.mkTex[i]);
+    if (!mask) return false;
+    if (this.mkVer[i] !== mask.ver) {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, mask.w, mask.h, 0, gl.RED, gl.UNSIGNED_BYTE, mask.data);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      this.mkVer[i] = mask.ver;
+    }
+    return true;
   }
 
   get ok() { return !!this.gl; }
@@ -387,6 +408,7 @@ export class PictureGL {
     gl.uniform4f(this.u["mtp" + s], mt ? 1 : 0, mt ? mt.lo : 0, mt ? mt.hi : 1, mt?.inv ? 1 : 0);
     this.upload(10 + i, this.ptTex[i], pt ? pt.img : null, this.upPt, i);
     gl.uniform4f(this.u["pr" + s], pt ? pt.rect[0] : 0, pt ? pt.rect[1] : 0, pt ? pt.rect[2] : 0, pt ? pt.rect[3] : 0);
+    gl.uniform4f(this.u["mkp" + s], 0, 0, 0, 0);          // the mask comes in the last pass (below)
     if (L.pfx?.length || L.post?.length || L.vfx) {
       // the clip's frame without Motion into a frame buffer, then its VFX nodes (L.vfx), its Color page
       // windows and vignette (L.post) and its effects, then use the result
@@ -417,6 +439,7 @@ export class PictureGL {
     gl.uniform4f(this.u["mo2" + s], m.scale ? (m.sx ?? m.scale) / m.scale : 1, (m.ax || 0) / fh, (m.ay || 0) / fh, 0);
     const cr = L.crop;
     gl.uniform4f(this.u["crop" + s], cr ? cr.l : 0, cr ? cr.t : 0, cr ? cr.r : 0, cr ? cr.b : 0);
+    gl.uniform4f(this.u["mkp" + s], this.setMask(i, L.mask) ? 1 : 0, 0, 0, 0);
     // motion blur: L.mb = {d: Motion at the shutter's end minus its start, n: samples}
     const mb = L.mb;
     if (mb && mb.n > 1) {

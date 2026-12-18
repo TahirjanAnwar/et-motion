@@ -1133,3 +1133,17 @@ html.rtl-text body { text-align: left; }
 html.rtl-text body *:not(svg, svg *, canvas) { unicode-bidi: plaintext; }
 html.rtl-text :is(.mi-label, .bin-table th, .sky-tile span, .ver-table th, .home-table th, .xp-link, .imp-place) { text-align: left; }
 html.rtl-text :is(.lum-row .val, .slider .val, .menu button .mi-hint, .sync-res, .ver-act, .tm-head .tm-name:last-child) { text-align: right; }
+/* Opacity masks (maskui.js): the buttons, one header per mask, the yellow mask on the monitor */
+.mask-tools .ctl { gap: 4px; }
+.mask-new { min-width: 24px; height: 20px; font-size: calc(13px * var(--fs)); color: #cfcfcf; border-radius: 3px; }
+.mask-new:hover, .mask-new.on { color: #fff; background: #3d3d3d; }
+.mask-new.on { outline: 1px solid #f5c518; }
+.prop.mask-head { cursor: pointer; border-top: 1px solid #2a2a2a; }
+.prop.mask-head .chev { color: #9a9a9a; font-size: calc(10px * var(--fs)); text-align: center; }
+.prop.mask-head .name { color: #dcdcdc; font-weight: 600; }
+.prop.mask-head.active .name { color: #f5c518; }
+.prop.mask-head:hover { background: #262626; }
+.mask-ov { z-index: 5; }
+.mask-ov.drawing { cursor: crosshair; }
+.mask-ov .sh-catch { pointer-events: all; cursor: crosshair; }
+

@@ -40,8 +40,15 @@ function fxProp(prop) {
   const find = (c) => (c.fx || []).find((e) => e.id === id);
   return { get: (c) => { const e = find(c); return e ? fxParams(e)[k] ?? 0 : 0; }, set: (c, v) => { const e = find(c); if (e) e.p = { ...(e.p || {}), [k]: v }; } };
 }
-// get / set of the plain value of a property (also an effect's setting).
-export const propDef = (prop) => KEY_PROPS[prop] || (prop.startsWith("fx:") ? fxProp(prop) : { get: () => 0, set: () => {} });
+// Opacity masks (masks.js): "mask:<id>:path" (the point list, field pts), ":feather", ":opacity", ":exp".
+function maskProp(prop) {
+  const [, id, k0] = prop.split(":"), k = k0 === "path" ? "pts" : k0;
+  const DEF = { pts: null, feather: 10, opacity: 100, exp: 0 };
+  const find = (c) => (c.masks || []).find((m) => m.id === id);
+  return { get: (c) => find(c)?.[k] ?? DEF[k], set: (c, v) => { if (find(c)) c.masks = c.masks.map((m) => (m.id === id ? { ...m, [k]: v } : m)); } };
+}
+// get / set of the plain value of a property (also an effect's setting or a mask's).
+export const propDef = (prop) => KEY_PROPS[prop] || (prop.startsWith("fx:") ? fxProp(prop) : prop.startsWith("mask:") ? maskProp(prop) : { get: () => 0, set: () => {} });
 // The key types of the right-click menu, in its order ("ease" stays for older projects).
 export const EASES = ["linear", "bezier", "auto", "cont", "hold", "easeIn", "easeOut"];
 export const isBezier = (e) => e === "bezier" || e === "cont";
@@ -132,8 +139,18 @@ export function valueOfKeys(keys, st) {
   while (i < keys.length - 2 && st >= keys[i + 1].t) i++;
   const a = keys[i], b = keys[i + 1];
   if (a.e === "hold" || b.t <= a.t) return a.v;
+  if (Array.isArray(a.v)) return pathBetween(a, b, (st - a.t) / (b.t - a.t));
   const u = (st - a.t) / (b.t - a.t), [c1, c2, c3] = segCoefs(a, b, keys, i);
   return a.v + u * (c1 + u * (c2 + u * c3));
+}
+
+// A mask path between two keys (lists of points [x, y, ix, iy, ox, oy]): point by point, eased like
+// the keys say (the same number of points; otherwise the first list until the second key).
+function pathBetween(a, b, u) {
+  if (!Array.isArray(b.v) || a.v.length !== b.v.length) return a.v;
+  const s0 = slowOut(a.e) ? 0 : 1, s1 = slowIn(b.e) ? 0 : 1;
+  const w = s0 * (u * u * u - 2 * u * u + u) + (-2 * u * u * u + 3 * u * u) + s1 * (u * u * u - u * u);
+  return a.v.map((p, i) => p.map((x, j) => x + ((b.v[i][j] ?? x) - x) * w));
 }
 
 // Value of a property at timeline time tl.
@@ -189,7 +206,11 @@ export function liveParts(clip) {
   if (!off?.motion && !off?.opacity && !off?.color) return clip;
   const out = { ...clip }, drop = [];
   if (off.motion) { delete out.motion; out.push = false; delete out.mblur; drop.push("x", "y", "scale", "rot", "ax", "ay", "sw", "cl", "ct", "cr", "cb"); }
-  if (off.opacity) { delete out.opacity; delete out.blend; drop.push("opacity"); }
+  if (off.opacity) {
+    delete out.opacity; delete out.blend; drop.push("opacity");
+    for (const m of out.masks || []) drop.push(...["path", "feather", "opacity", "exp"].map((k) => `mask:${m.id}:${k}`));
+    delete out.masks;                                        // the masks are part of Opacity
+  }
   if (off.color) { delete out.grade; delete out.cnodes; }      // the Color page's work on the clip
   if (out.keys) {
     out.keys = { ...out.keys };

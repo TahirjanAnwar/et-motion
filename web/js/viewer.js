@@ -7,6 +7,7 @@ import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts, cropAt, srcTi
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
+import { hasMasks, maskAlpha, maskSig } from "./masks.js";
 import { nestSounds } from "./nest.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume, setClipFx, updateMix } from "./meter.js";
@@ -349,6 +350,21 @@ export class Viewer {
     return null;
   }
 
+  // A clip's Opacity masks as a picture the size of the monitor (masks.js), made again only when
+  // they or (with keys) the time change.
+  maskFor(c) {
+    if (!hasMasks(c)) return null;
+    const W = this.gl.canvas.width, H = this.gl.canvas.height;
+    this.masks ||= new Map();
+    const sig = maskSig(c, this.t) + "|" + W + "x" + H, old = this.masks.get(c.id);
+    if (old?.sig === sig) return old.mask;
+    const data = maskAlpha(c, this.t, W, H);
+    const mask = data ? { data, w: W, h: H, ver: (this.maskVer = (this.maskVer || 0) + 1) } : null;
+    this.masks.set(c.id, { sig, mask });
+    if (this.masks.size > 24) this.masks.delete(this.masks.keys().next().value);
+    return mask;
+  }
+
   layerFor(l) {
     if (l.empty) return { empty: true };
     const { media: m, slot, track } = l;
@@ -427,7 +443,7 @@ export class Viewer {
         light = { P: lightParams(rl, mw / mh, !!f), depth: f ? { img: f.img, w: f.meta.w, h: f.meta.h } : null };
       }
     }
-    return { source, adjust: source === "below", sw, sh, fit: source === "below" ? "fill" : fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), crop: cropAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(fxAt(c, this.t)), stab, mb, matte, patch, sky, light };
+    return { source, adjust: source === "below", sw, sh, fit: source === "below" ? "fill" : fit, lut, sharpen: sp.sharpen, vig, post, vfx, zoom, motion: motionAt(c, this.t), crop: cropAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(fxAt(c, this.t)), stab, mb, matte, patch, sky, light, mask: this.maskFor(c) };
   }
 
   // The picture of result `key` for source time t: {img, meta}, or null while it loads (then the

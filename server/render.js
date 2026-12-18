@@ -25,6 +25,8 @@ import { nestSounds } from "../web/js/nest.js";
 import { stabOf, stabBox, stabAt } from "../web/js/stab.js";
 import { deliverOf, deliverPlain, videoArgs, audioArgs, fpsArg } from "../web/js/deliver.js";
 import { loadStab } from "./track.js";
+import { maskInput } from "./maskrender.js";
+import { hasMasks } from "../web/js/masks.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams, RAYS_N, RAYS_THR, RAYS_DECAY } from "../web/js/aifx.js";
 import { seqMeta, seqDir } from "./matte.js";
 import { skyPreset } from "./skies.js";
@@ -474,8 +476,8 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
   const op = clip.opacity ?? 100;
   const pfx = picFx(clip);
   const vfxOn = hasVfx(clip);
-  const crop = cropOf(clip);
-  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha || vfxOn || !!crop;
+  const crop = cropOf(clip), masked = hasMasks(clip);
+  const alpha = !flat || image || fit || keyed || still || opKeys || op < 100 || pfx.length > 0 || !!ai?.alpha || vfxOn || !!crop || masked;
   if (fit) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic`, "format=yuva444p10le", `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`);
   else if (!adjust) parts.push(`scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${W}:${H}`);
   if (clip.push) {
@@ -539,6 +541,16 @@ export function clipChain(o, clip, track, f0, N, args, out, flat, below = null) 
   if (crop) {
     const cL = Math.round(W * crop.l), cT = Math.round(H * crop.t), cR = Math.round(W * crop.r), cB = Math.round(H * crop.b);
     graph += `,crop=${Math.max(2, W - cL - cR)}:${Math.max(2, H - cT - cB)}:${cL}:${cT},pad=${W}:${H}:${cL}:${cT}:color=black@0`;
+  }
+  // Opacity masks (masks.js): their picture multiplies the clip's alpha on its own frame, before Motion
+  // (so they move with the clip, as in the preview)
+  if (masked) {
+    const mi = inputCount(args);
+    maskInput(o, clip, f0, N, args);
+    graph += `[${out}pm];[${mi}:v]format=gray,scale=${W}:${H}:flags=bilinear,setpts=PTS-STARTPTS,trim=end_frame=${N}[${out}mk];` +
+      `[${out}pm]split[${out}p1][${out}p2];[${out}p2]alphaextract,format=gray[${out}pa];` +
+      `[${out}pa][${out}mk]blend=all_mode=multiply,format=gray10le[${out}pb];` +
+      `[${out}p1][${out}pb]alphamerge,format=yuva444p10le`;
   }
   // Motion
   const k = H / project.settings.height;
@@ -653,7 +665,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { ...(c.type ? { type: c.type } : {}), in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c), cnodes: c.cnodes || null, vfx: c.vfx || null } : null;
+  const desc = (c) => c ? { ...(c.type ? { type: c.type } : {}), in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c), cnodes: c.cnodes || null, vfx: c.vfx || null, masks: c.masks || null } : null;
   const layers = (seg.layers || []).map((u) => ({
     c: desc(u.clip), a: u.a, b: u.b, track: u.track.id,
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,

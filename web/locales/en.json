@@ -1510,5 +1510,21 @@
  "cropLeft": "Crop Left",
  "cropTop": "Crop Top",
  "cropRight": "Crop Right",
- "cropBottom": "Crop Bottom"
+ "cropBottom": "Crop Bottom",
+ "masks": "Masks",
+ "mask": "Mask",
+ "maskEllipse": "Create ellipse mask",
+ "maskRect": "Create 4-point mask",
+ "maskPen": "Draw a mask with the pen (click points on the monitor; drag for a curve; click the first point or press Enter to close)",
+ "maskPick": "Click to change this mask on the monitor",
+ "maskInverted": "Inverted",
+ "maskDelete": "Delete mask",
+ "maskPath": "Mask Path",
+ "maskPathHint": "Change the mask on the monitor; with the stopwatch on, every change makes a key at the playhead",
+ "maskFeather": "Mask Feather",
+ "maskOpacity": "Mask Opacity",
+ "maskExpansion": "Mask Expansion",
+ "maskMoveHint": "Drag to move the mask",
+ "maskAdd": "Add mask",
+ "maskChange": "Change mask"
 }
