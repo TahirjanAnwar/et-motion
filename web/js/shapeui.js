@@ -35,7 +35,7 @@ export class ShapeOverlay {
     const sel = this.store.selected();
     if (sel.length !== 1 || sel[0].clip.type !== "shape" || sel[0].track.lock) return null;
     const c = sel[0].clip, tl = this.viewer.t;
-    return tl >= c.start - 1e-6 && tl < c.start + c.dur ? c : null;
+    return tl >= c.start - 1e-4 && tl < c.start + c.dur - 1e-4 ? c : null;
   }
 
   // the tool changed (from app.js)

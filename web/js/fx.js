@@ -298,8 +298,9 @@ export const OVERLAY_DRAW = {};
 // Everything on the overlay track at time t (seconds on the timeline).
 export function drawOverlays(ctx, W, H, clips, t) {
   for (const c of clips) {
-    if (t < c.start || t >= c.start + c.dur) continue;
-    if (c.win && (t < c.win[0] || t >= c.win[1])) continue;      // inside a nest: only within the nest clip
+    // (1e-4: a time a hair before a clip's first frame still counts as that frame)
+    if (t < c.start - 1e-4 || t >= c.start + c.dur - 1e-4) continue;
+    if (c.win && (t < c.win[0] - 1e-4 || t >= c.win[1] - 1e-4)) continue;      // inside a nest: only within the nest clip
     const lt = t - c.start;
     if (c.nestOp !== undefined && c.nestOp < 100) {
       // a faded nest: drawn on its own layer, then laid on with the nest's opacity

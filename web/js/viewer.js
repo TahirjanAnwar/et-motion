@@ -136,6 +136,9 @@ export class Viewer {
 
   seek(t) {
     this.t = Math.max(0, Math.min(t, Math.max(0, this.duration)));
+    // a resting playhead is on a whole frame, as in the big editors (a clip made at the playhead,
+    // which starts on a frame, is then under it: not a hair after it)
+    if (!this.playing) this.t = Math.min(this.store.snapFrame(this.t), Math.max(0, this.duration));
     if (this.playing) { this.startWall = performance.now(); this.startT = this.t; this.syncSound(true); }
     if (this.useExact) this.exact.currentTime = this.t;
     this.requestDraw();
@@ -188,7 +191,7 @@ export class Viewer {
       this.t = this.exact.currentTime;
       const span = this.loopOn ? this.loopSpan() : null;
       if (span && (this.t >= span[1] || this.exact.ended)) { this.exact.currentTime = this.t = span[0]; this.exact.play().catch(() => {}); }
-      else if (this.exact.ended || this.t >= this.duration) { this.playing = false; this.looping = false; this.tell(); return; }
+      else if (this.exact.ended || this.t >= this.duration) { this.playing = false; this.looping = false; this.t = this.store.snapFrame(Math.min(this.t, this.duration)); this.tell(); return; }
     } else {
       this.t = this.startT + ((performance.now() - this.startWall) / 1000) * rate;
       const span = this.loopOn && rate > 0 ? this.loopSpan() : null;
