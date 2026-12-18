@@ -841,8 +841,15 @@ export class EffectControls {
       if (c.erase) box.append(this.selectable(this.eraseSection(c, upd), c.id, "erase"));
       if (c.sky && media?.kind === "video") box.append(this.selectable(this.skySection(c, upd), c.id, "sky"));
       if (c.relight && media?.kind === "video") box.append(this.selectable(this.lightSection(c, upd), c.id, "relight"));
+      // Color's fx switches the clip's whole colour work (sliders and Color page nodes) off and on
+      // (an older "all off" made by the switch that was here before counts as off too)
+      const SECS = ["basic", "creative", "curves", "wheels", "hsl", "vig", "all"];
       const lumSec = P.section("lumetri-link", t("lumetri"), { defaultOpen: false,
-        on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
+        fxOn: !c.off?.color && !c.grade?.off?.all,
+        onFx: upd((cl, v) => {
+          setOff(cl, "color", !v);
+          if (v && cl.grade?.off?.all) { const o = { ...cl.grade.off }; for (const k of SECS) delete o[k]; cl.grade = { ...cl.grade, off: Object.keys(o).length ? o : null }; }
+        }),
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },
       }, P.buttons(h("button", { class: "small", onclick: () => this.onOpenLumetri?.() }, t("editInLumetri"))));
       box.append(c.grade || c.cnodes ? this.selectable(lumSec, c.id, "grade") : lumSec);

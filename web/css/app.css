@@ -133,10 +133,10 @@ body:not([data-page="edit"]) .ws-switch { display: none; }
 .fx-head:hover { background: #232323; }
 .fx-head .chev { transition: transform .12s; color: #9a9a9a; }
 .fx-head.open .chev { transform: rotate(90deg); }
-.fx-head .fx { font: italic 600 calc(11px * var(--fs))/1 var(--font); color: #cfcfcf; width: 14px; }
-.fx-head .fx.fx-btn { cursor: pointer; border-radius: 2px; text-align: center; }
-.fx-head .fx.fx-btn:hover { color: #fff; background: #3a3a3a; }
-.fx-head .fx.off { color: #6a6a6a; text-decoration: line-through; }
+.fx-head .fx { font: italic 700 calc(12px * var(--fs))/1 "Segoe UI", system-ui, sans-serif; color: #6c6c6c; width: 20px; height: 18px; display: inline-grid; place-items: center; flex: none; border-radius: 3px; }
+.fx-head .fx.fx-btn { cursor: pointer; color: #dcdcdc; }
+.fx-head .fx.fx-btn:hover { color: #fff; background: #404040; }
+.fx-head .fx.fx-btn.off { color: #777; text-decoration: line-through; text-decoration-thickness: 2px; }
 .fx-head.fx-off .fx-title { color: #8a8a8a; }
 .fx-head .reset { margin-inline-start: auto; color: #8a8a8a; }
 .fx-body { display: none; padding: 0 0 4px; }
