@@ -51,7 +51,7 @@
  "drawingEffects": "ئۈنۈملەرنى سىزىۋاتىدۇ",
  "startExport": "چىقىرىشنى باشلاش",
  "exportRunning": "چىقىرىۋاتىدۇ… ئىشلەۋېرىشىڭىز مۇمكىن.",
- "exportDone": "تامام: {s} سېكۇنت، {w}×{h}",
+ "exportDone": "چىقىرىش تاماملاندى",
  "download": "چۈشۈرۈش",
  "openFolder": "قىسقۇچنى ئېچىش",
  "cancelled": "ۋاز كېچىلدى",
@@ -1451,5 +1451,16 @@
  "downloadingUpdate": "يېڭى نەشرى چۈشۈرۈلۈۋاتىدۇ…",
  "macUpdateOpened": "يېڭى نەشرى Finder كۆزنىكىدە ئېچىلدى. ET-MOTION دىن چېكىنىپ، يېڭى ET-MOTION نى Applications قا سۆرەپ Replace نى تاللاڭ، ئاندىن قايتا ئېچىڭ. تۈرلىرىڭىز ساقلىنىپ قالىدۇ.",
  "installingUpdate": "قاچىلىنىۋاتىدۇ… ET-MOTION ئۆزى قايتا ئېچىلىدۇ، بۇ كۆزنەك يېڭىلىنىدۇ.",
- "updateSlow": "يېڭى نەشرى تېخى جاۋاب بەرمىدى. بۇ كۆزنەكنى تاقاپ ET-MOTION نى Start تىزىملىكىدىن قايتا ئېچىڭ."
+ "updateSlow": "يېڭى نەشرى تېخى جاۋاب بەرمىدى. بۇ كۆزنەكنى تاقاپ ET-MOTION نى Start تىزىملىكىدىن قايتا ئېچىڭ.",
+ "destinations": "مەنزىللەر",
+ "mediaFile": "مېدىيا ھۆججىتى",
+ "settingsWord": "تەڭشەكلەر",
+ "preset": "تەييار تەڭشەك",
+ "generalWord": "ئادەتتىكى",
+ "onePerClip": "ھەر كلىپقا بىر ھۆججەت",
+ "outputWord": "چىقىرىلما",
+ "estSize": "مۆلچەرلەنگەن ھۆججەت چوڭلۇقى",
+ "exportFailed": "چىقىرىش مەغلۇپ بولدى",
+ "exportSettings": "چىقىرىش تەڭشىكى",
+ "exportSummary": "چىقىرىش"
 }

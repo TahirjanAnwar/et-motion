@@ -1,6 +1,8 @@
-// The Export page: Render Settings on the left (presets, file name and folder, single clip or one file per
-// clip, and the Video / Audio / File tabs), the monitor and timeline in the middle, and the Render Queue on
-// the right (jobs, Render All, progress with the time left, Stop).
+// The Export page, laid out like the big editors' export screen: on the left the Destinations (Media
+// File) and its Settings (file name, folder, preset, format, then Video / Audio / General), in the
+// middle the picture (the Program monitor), and under it the Range, what goes in (Source), what comes
+// out (Output, estimated size), the progress and one Export button. (The Render Queue panel still works
+// from the Window menu of older layouts.)
 import { h, toast, browse, contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
 import { get, post, waitJob } from "./api.js";
@@ -13,19 +15,35 @@ const fmtTime = (s) => {
   return (hh ? hh + ":" + String(mm).padStart(2, "0") : String(mm).padStart(2, "0")) + ":" + String(ss).padStart(2, "0");
 };
 const fpsText = (f, tl) => (f ? String(f) : t("sameAsTimeline") + ` (${tl})`);
+const OPEN_KEY = "etm-xp-open";
+
+// About how big the file gets (bytes): the bit rate when it is set, else a usual rate for the codec
+// and quality at this size and frame rate.
+export function estimateBytes(d, { W, H, fps }, seconds) {
+  const o = deliverOf(d), f = o.fps || fps, px = W * H * f;
+  let vb = 0, ab = 0;
+  if (o.video) {
+    if (CODECS[o.vcodec].quality) {
+      vb = o.quality === "bitrate" ? o.mbps * 1e6 : px * ({ best: 0.2, high: 0.12, medium: 0.07, low: 0.04 }[o.quality] ?? 0.1) * (o.vcodec === "h265" ? 0.6 : 1);
+    } else vb = px * ({ prores_hq: 3.54, prores: 2.37, prores_lt: 1.64, dnxhr_hq: 3.5 }[o.vcodec] ?? 2.5);
+  }
+  if (o.audio) ab = o.acodec === "aac" ? o.abr * 1000 : o.rate * (o.acodec === "pcm24" ? 24 : 16) * o.channels;
+  return ((vb + ab) * seconds) / 8;
+}
+const sizeText = (b) => (b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1024 ** 2)) + " MB");
 
 export class ExportPage {
   constructor({ store, layout, jobsBar, cmds, info }) {
     this.store = store; this.layout = layout; this.jobsBar = jobsBar; this.info = info;
-    this.el = { set: document.getElementById("rsettings"), queue: document.getElementById("rqueue") };
+    this.el = { set: document.getElementById("rsettings"), queue: document.getElementById("rqueue"), sum: document.getElementById("rsummary") };
     this.d = deliverOf(JSON.parse(localStorage.getItem("etm-deliver") || "{}"));
     this.dir = localStorage.getItem("etm-deliver-dir") || "";
-    this.tab = localStorage.getItem("etm-deliver-tab") || "video";
+    try { this.open = new Set(JSON.parse(localStorage.getItem(OPEN_KEY) || '["video","audio"]')); } catch { this.open = new Set(["video", "audio"]); }
     this.mode = "single"; this.useIO = false; this.name = "";
-    this.jobs = []; this.sel = new Set(); this.run = null;
+    this.jobs = []; this.sel = new Set(); this.run = null; this.last = null;
     this.defDir = ""; this.local = false;
     store.on("load", () => this.load());
-    store.on("change", () => { if (this.on()) this.renderSettings(); });
+    store.on("change", () => { if (this.on()) { this.renderSettings(); this.renderSummary(); } });
     layout.onPage(() => { if (this.on()) this.render(); });
     cmds.add("rqueue", {
       del: () => { if (!this.sel.size) return false; this.remove([...this.sel]); },
@@ -37,7 +55,7 @@ export class ExportPage {
 
   async load() {
     const p = this.store.project; if (!p) return;
-    this.name = p.name || "ET-MOTION";
+    this.name = p.name || "ET-MOTION"; this.last = null;
     try { this.jobs = JSON.parse(localStorage.getItem("etm-rq-" + p.id) || "[]"); } catch { this.jobs = []; }
     for (const j of this.jobs) if (j.status === "running") j.status = "stopped";
     try { const r = await get(`/api/projects/${p.id}/export-dir`); this.defDir = r.dir; this.local = r.local; } catch { /* offline */ }
@@ -47,7 +65,7 @@ export class ExportPage {
   setD(patch) {
     this.d = deliverOf({ ...this.d, ...patch });
     localStorage.setItem("etm-deliver", JSON.stringify(this.d));
-    this.renderSettings();
+    this.renderSettings(); this.renderSummary();
   }
   size(res = this.d.res) {
     const { width, height } = this.store.project.settings;
@@ -56,89 +74,126 @@ export class ExportPage {
   }
   io() { const io = this.store.project?.io; return io && io.out > io.in ? [io.in, io.out] : null; }
 
-  render() { if (!this.on() || !this.store.project) return; this.renderSettings(); this.renderQueue(); }
+  render() { if (!this.on() || !this.store.project) return; this.renderSettings(); this.renderSummary(); this.renderQueue(); }
 
-  // ---------- Render Settings ----------
+  // ---------- Destinations and Settings ----------
   renderSettings() {
     const box = this.el.set; if (!box || !this.store.project) return;
     const ae = document.activeElement;
     if (ae && box.contains(ae) && ae.tagName === "INPUT" && ae.type === "text") return;   // typing a name
     const p = this.store.project, d = this.d, fps = p.settings.fps;
-    const cur = presetOf(d);
-    const presets = h("div", { class: "rs-presets" }, ...PRESETS.map((pr) => h("button", {
-      class: "rs-preset" + (cur === pr.id ? " on" : ""), title: t("ps_" + pr.id),
-      onclick: () => { if (pr.d) this.setD({ ...pr.d, video: true, audio: true }); else this.setD({}); },
-    }, h("span", { class: "rs-pico" }, { custom: "⚙", h264: "H.264", h265: "H.265", prores: "PR", youtube: "▶", vimeo: "V" }[pr.id]), h("span", { class: "rs-pname" }, t("ps_" + pr.id)))));
-
-    const row = (name, ...ctl) => h("div", { class: "prop" }, h("span"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, ...ctl));
+    const row = (name, ...ctl) => h("div", { class: "xp-row" }, h("span", { class: "xp-lbl" }, name), h("span", { class: "xp-ctl" }, ...ctl));
     const sel = (value, opts, on) => { const s = h("select", {}, ...opts.map(([v, txt, dis]) => h("option", { value: v, selected: String(v) === String(value), disabled: !!dis }, txt))); s.onchange = () => on(s.value); return s; };
-    const tog = (on, set) => { const cb = h("input", { type: "checkbox", checked: !!on }); cb.onchange = () => set(cb.checked); return h("label", { class: "switch" }, cb, h("span")); };
+    const tog = (on, set, title = "") => { const cb = h("input", { type: "checkbox", checked: !!on }); cb.onchange = () => set(cb.checked); return h("label", { class: "switch", title, onclick: (e) => e.stopPropagation() }, cb, h("span")); };
+    // a section like VIDEO / AUDIO: a line that opens and closes, with its own switch
+    const section = (key, title, on, setOn, rows) => {
+      const open = this.open.has(key);
+      const head = h("div", { class: "xp-sec" + (open ? " open" : ""), onclick: () => {
+        if (this.open.has(key)) this.open.delete(key); else this.open.add(key);
+        localStorage.setItem(OPEN_KEY, JSON.stringify([...this.open])); this.renderSettings();
+      } }, h("span", { class: "xp-chev" }, "›"), h("span", { class: "xp-sec-t" }, title), setOn ? tog(on, setOn) : null);
+      return h("div", { class: "xp-sec-w" }, head, open ? h("div", { class: "xp-sec-b" + (on === false ? " off" : "") }, ...rows) : null);
+    };
 
-    const nameIn = h("input", { type: "text", value: this.name, dir: "auto", class: "rs-name" });
-    nameIn.addEventListener("input", () => { this.name = nameIn.value; });
-    nameIn.addEventListener("change", () => { this.name = nameIn.value.trim() || p.name; this.renderSettings(); });
+    // the destinations: the media file (the only one here)
+    const dest = h("div", { class: "xp-dest" },
+      h("div", { class: "xp-dhead" }, t("destinations")),
+      h("div", { class: "xp-ditem on" }, h("span", { class: "xp-dico" }, "⤓"), h("span", { class: "xp-dname" }, t("mediaFile")), h("span", { class: "xp-dcheck" }, "✓")));
+
+    const nameIn = h("input", { type: "text", value: this.name, dir: "auto", class: "xp-name" });
+    nameIn.addEventListener("input", () => { this.name = nameIn.value; this.renderSummary(); });
+    nameIn.addEventListener("change", () => { this.name = nameIn.value.trim() || p.name; this.renderSettings(); this.renderSummary(); });
     nameIn.addEventListener("keydown", (e) => e.stopPropagation());
-    const dirIn = h("input", { type: "text", value: this.dir || this.defDir, dir: "ltr", readOnly: true, class: "rs-dir", title: this.dir || this.defDir });
-    const browseBtn = h("button", { class: "small", disabled: !this.local, title: this.local ? "" : t("onlyOnPc"), onclick: async () => {
-      const r = await browse({ title: t("location"), mode: "folder", start: this.dir || this.defDir });
+    const where = this.dir || this.defDir;
+    const dirBtn = h("button", { class: "xp-link", dir: "ltr", title: this.local ? t("browseBtn") + "…" : t("onlyOnPc"), disabled: !this.local, onclick: async () => {
+      const r = await browse({ title: t("location"), mode: "folder", start: where });
       if (r?.folder) { this.dir = r.folder; localStorage.setItem("etm-deliver-dir", r.folder); this.renderSettings(); }
-    } }, t("browseBtn") + "…");
+    } }, where || "…");
+    const cur = presetOf(d);
+    const presetSel = sel(cur, PRESETS.map((pr) => [pr.id, t("ps_" + pr.id)]), (v) => { const pr = PRESETS.find((x) => x.id === v); if (pr?.d) this.setD({ ...pr.d, video: true, audio: true }); else this.setD({}); });
 
-    const seg = (value, opts, on) => h("div", { class: "rs-seg" }, ...opts.map(([v, txt]) => h("button", { class: value === v ? "on" : "", onclick: () => on(v) }, txt)));
-    const io = this.io();
-    const top = [
-      row(t("fileName"), nameIn),
-      row(t("location"), dirIn, browseBtn),
-      h("div", { class: "rs-mode" }, seg(this.mode, [["single", t("singleClip")], ["clips", t("individualClips")]], (v) => { this.mode = v; this.renderSettings(); })),
-      row(t("range"), sel(this.useIO && io ? "io" : "all", [["all", t("entireTimeline")], ["io", t("inOutRange"), !io]], (v) => { this.useIO = v === "io"; this.renderSettings(); })),
+    const heights = [...new Set([p.settings.height, 2160, 1440, 1080, 720, 540])].filter((x) => x <= p.settings.height).sort((a, b) => b - a);
+    const vrows = [
+      row(t("codec"), sel(d.vcodec, Object.keys(CODECS).filter((k) => CODECS[k].formats.includes(d.format)).map((k) => [k, t("vc_" + k)]), (v) => this.setD({ vcodec: v }))),
+      row(t("resolution"), sel(d.res && d.res < p.settings.height ? d.res : 0, heights.map((H) => { const s = this.size(H); return [H === p.settings.height ? 0 : H, `${s.W}×${s.H}` + (H === p.settings.height ? ` (${t("sameAsTimeline")})` : "")]; }), (v) => this.setD({ res: Number(v) }))),
+      row(t("frameRate"), sel(d.fps, FPS_LIST.map((f) => [f, fpsText(f, fps)]), (v) => this.setD({ fps: Number(v) }))),
     ];
-    const tabs = h("div", { class: "rs-tabs" }, ...["video", "audio", "file"].map((k) => h("button", { class: this.tab === k ? "on" : "", onclick: () => { this.tab = k; localStorage.setItem("etm-deliver-tab", k); this.renderSettings(); } }, t("rt_" + k))));
-    const rows = [];
-    if (this.tab === "video") {
-      const heights = [...new Set([p.settings.height, 2160, 1440, 1080, 720, 540])].filter((x) => x <= p.settings.height).sort((a, b) => b - a);
-      rows.push(row(t("exportVideo"), tog(d.video, (v) => this.setD({ video: v }))));
-      if (d.video) {
-        rows.push(
-          row(t("format"), sel(d.format, FORMATS.map((f) => [f, f === "mov" ? "QuickTime (MOV)" : "MP4"]), (v) => this.setD({ format: v, vcodec: CODECS[d.vcodec].formats.includes(v) ? d.vcodec : "h264" }))),
-          row(t("codec"), sel(d.vcodec, Object.keys(CODECS).filter((k) => CODECS[k].formats.includes(d.format)).map((k) => [k, t("vc_" + k)]), (v) => this.setD({ vcodec: v }))),
-          row(t("resolution"), sel(d.res && d.res < p.settings.height ? d.res : 0, heights.map((H) => { const s = this.size(H); return [H === p.settings.height ? 0 : H, `${s.W}×${s.H}` + (H === p.settings.height ? ` (${t("sameAsTimeline")})` : "")]; }), (v) => this.setD({ res: Number(v) }))),
-          row(t("frameRate"), sel(d.fps, FPS_LIST.map((f) => [f, fpsText(f, fps)]), (v) => this.setD({ fps: Number(v) }))));
-        if (CODECS[d.vcodec].quality) {
-          rows.push(row(t("quality"), sel(d.quality, QUALITIES.map((q) => [q, t("q_" + q)]), (v) => this.setD({ quality: v }))));
-          if (d.quality === "bitrate") {
-            const mb = h("input", { type: "number", min: 1, max: 400, step: 1, value: d.mbps, class: "rs-num" });
-            mb.onchange = () => this.setD({ mbps: Number(mb.value) });
-            mb.addEventListener("keydown", (e) => e.stopPropagation());
-            rows.push(row(t("bitrate"), mb, h("span", { class: "dim small" }, "Mb/s")));
-          }
-        }
+    if (CODECS[d.vcodec].quality) {
+      vrows.push(row(t("quality"), sel(d.quality, QUALITIES.map((q) => [q, t("q_" + q)]), (v) => this.setD({ quality: v }))));
+      if (d.quality === "bitrate") {
+        const mb = h("input", { type: "number", min: 1, max: 400, step: 1, value: d.mbps, class: "xp-num" });
+        mb.onchange = () => this.setD({ mbps: Number(mb.value) });
+        mb.addEventListener("keydown", (e) => e.stopPropagation());
+        vrows.push(row(t("bitrate"), mb, h("span", { class: "dim small" }, "Mb/s")));
       }
-    } else if (this.tab === "audio") {
-      rows.push(row(t("exportAudio"), tog(d.audio, (v) => this.setD({ audio: v }))));
-      if (d.audio) {
-        const fmt = d.video ? d.format : "mov";
-        rows.push(row(t("codec"), sel(d.acodec, Object.keys(ACODECS).map((k) => [k, t("ac_" + k), !ACODECS[k].formats.includes(fmt)]), (v) => this.setD({ acodec: v }))));
-        if (d.acodec === "aac") rows.push(row(t("bitrate"), sel(d.abr, ABITRATES.map((b) => [b, b + " kb/s"]), (v) => this.setD({ abr: Number(v) }))));
-        rows.push(row(t("sampleRate"), sel(d.rate, RATES.map((r) => [r, r + " Hz"]), (v) => this.setD({ rate: Number(v) }))),
-          row(t("channels"), sel(d.channels, [[2, t("stereo")], [1, t("mono")]], (v) => this.setD({ channels: Number(v) }))));
-        if (!d.video) rows.push(h("div", { class: "hint pad-s" }, t("audioOnlyHelp")));
-      }
-    } else {
-      rows.push(row(t("fileNameUses"), sel(d.naming, [["custom", t("customName")], ["source", t("sourceName")]], (v) => this.setD({ naming: v }))),
-        row(t("uniqueNames"), tog(d.unique, (v) => this.setD({ unique: v }))),
-        h("div", { class: "hint pad-s" }, t("fileTabHelp")));
     }
-    const items = this.items();
-    const sz = this.size();
-    const len = items.reduce((s, it) => s + ((it.range ? it.range[1] - it.range[0] : this.store.end())), 0);
-    const foot = h("div", { class: "rs-foot" },
-      h("div", { class: "rs-sum", dir: "ltr" }, deliverSummary(d, { ...sz, fps }, t)),
-      h("div", { class: "rs-sum dim" }, (this.mode === "clips" ? t("nFilesOut", { n: items.length }) + " · " : "") + fmtTime(len) + " · " + (items[0] ? items[0].name + deliverExt(d) : "")),
-      h("button", { class: "primary rs-add", disabled: !items.length, onclick: () => this.addJob() }, t("addToQueue")));
-    box.replaceChildren(h("div", { class: "rs" }, presets, h("div", { class: "rs-body" }, ...top, tabs, h("div", { class: "rs-tab" }, ...rows)), foot));
+    const fmt = d.video ? d.format : "mov";
+    const arows = [row(t("codec"), sel(d.acodec, Object.keys(ACODECS).map((k) => [k, t("ac_" + k), !ACODECS[k].formats.includes(fmt)]), (v) => this.setD({ acodec: v })))];
+    if (d.acodec === "aac") arows.push(row(t("bitrate"), sel(d.abr, ABITRATES.map((b) => [b, b + " kb/s"]), (v) => this.setD({ abr: Number(v) }))));
+    arows.push(row(t("sampleRate"), sel(d.rate, RATES.map((r) => [r, r + " Hz"]), (v) => this.setD({ rate: Number(v) }))),
+      row(t("channels"), sel(d.channels, [[2, t("stereo")], [1, t("mono")]], (v) => this.setD({ channels: Number(v) }))));
+    if (!d.video) arows.push(h("div", { class: "hint xp-hint" }, t("audioOnlyHelp")));
+    const grows = [
+      row(t("onePerClip"), tog(this.mode === "clips", (v) => { this.mode = v ? "clips" : "single"; this.renderSettings(); this.renderSummary(); }, t("individualClips"))),
+      this.mode === "clips" ? row(t("fileNameUses"), sel(d.naming, [["custom", t("customName")], ["source", t("sourceName")]], (v) => this.setD({ naming: v }))) : null,
+      row(t("uniqueNames"), tog(d.unique, (v) => this.setD({ unique: v }))),
+    ];
+
+    const settings = h("div", { class: "xp-set" },
+      h("div", { class: "xp-shead" }, h("span", { class: "dim" }, t("settingsWord") + ":"), h("b", {}, t("mediaFile"))),
+      h("div", { class: "xp-top" },
+        row(t("fileName"), nameIn),
+        row(t("location"), dirBtn),
+        row(t("preset"), presetSel),
+        row(t("format"), sel(d.format, FORMATS.map((f) => [f, f === "mov" ? "QuickTime (MOV)" : "MP4"]), (v) => this.setD({ format: v, vcodec: CODECS[d.vcodec].formats.includes(v) ? d.vcodec : "h264" })))),
+      section("video", t("video"), d.video, (v) => this.setD({ video: v }), vrows),
+      section("audio", t("audio"), d.audio, (v) => this.setD({ audio: v }), arows),
+      section("general", t("generalWord"), null, null, grows));
+    box.replaceChildren(h("div", { class: "xp" },
+      h("div", { class: "xp-srcline" }, h("span", { class: "dim" }, t("source") + ":"), h("span", { class: "xp-srcname", dir: "auto" }, "▦ " + p.name)),
+      h("div", { class: "xp-cols" }, dest, settings)));
   }
 
-  // The files one job makes: the whole range, or one per clip of the lowest video track.
+  // ---------- Range, Source / Output, Export ----------
+  renderSummary() {
+    const box = this.el.sum; if (!box || !this.store.project) return;
+    const p = this.store.project, d = this.d, fps = p.settings.fps, io = this.io();
+    const items = this.items(), sz = this.size();
+    const len = items.reduce((s, it) => s + (it.range ? it.range[1] - it.range[0] : this.store.end()), 0);
+    const rangeSel = h("select", {}, h("option", { value: "all", selected: !(this.useIO && io) }, t("entireTimeline")), h("option", { value: "io", selected: !!(this.useIO && io), disabled: !io }, t("inOutRange")));
+    rangeSel.onchange = () => { this.useIO = rangeSel.value === "io"; this.renderSummary(); };
+    const audioIn = `48000 Hz · ${t("stereo")}`;
+    const src = h("div", { class: "xp-info" },
+      h("div", { class: "xp-ih" }, t("source") + ": ", h("span", { dir: "auto" }, p.name)),
+      h("div", {}, h("span", { class: "xp-k" }, t("video") + ":"), h("span", { dir: "ltr" }, `${p.settings.width}×${p.settings.height} · ${fps} fps · ${fmtTime(this.store.end())}`)),
+      h("div", {}, h("span", { class: "xp-k" }, t("audio") + ":"), h("span", { dir: "ltr" }, audioIn)));
+    const vOut = d.video ? `${t("vc_" + d.vcodec)} · ${sz.W}×${sz.H} · ${d.fps || fps} fps` + (CODECS[d.vcodec].quality ? " · " + (d.quality === "bitrate" ? `${d.mbps} Mb/s` : t("q_" + d.quality)) : "") + (this.local ? "" : "") : "—";
+    const aOut = d.audio ? (d.acodec === "aac" ? `AAC · ${d.abr} kb/s` : d.acodec === "pcm24" ? "PCM 24-bit" : "PCM 16-bit") + ` · ${d.rate} Hz · ${d.channels === 1 ? t("mono") : t("stereo")}` : "—";
+    const out = h("div", { class: "xp-info" },
+      h("div", { class: "xp-ih" }, t("outputWord")),
+      h("div", {}, h("span", { class: "xp-k" }, t("video") + ":"), h("span", { dir: "ltr" }, vOut)),
+      h("div", {}, h("span", { class: "xp-k" }, t("audio") + ":"), h("span", { dir: "ltr" }, aOut)),
+      h("div", {}, h("span", { class: "xp-k" }, t("estSize") + ":"), h("span", { dir: "ltr" }, "≈ " + sizeText(estimateBytes(d, { ...sz, fps }, len)))),
+      h("div", { class: "dim small", dir: "auto" }, (this.mode === "clips" ? t("nFilesOut", { n: items.length }) + " · " : "") + fmtTime(len) + " · " + (items[0] ? items[0].name + deliverExt(d) : "")));
+    // progress, or how the last export went
+    const status = h("div", { class: "xp-status" });
+    if (this.run) {
+      status.append(h("div", { class: "xp-bar" }, h("i")), h("div", { class: "xp-ptext small" }, t("renderingNow")),
+        h("button", { class: "danger small", onclick: () => this.stop() }, "■ " + t("stop")));
+    } else if (this.last) {
+      const L = this.last;
+      status.append(h("div", { class: L.ok ? "xp-ok" : "xp-err" }, L.ok ? "✓ " + t("exportDone") : (L.stopped ? t("renderStopped") : t("exportFailed") + (L.error ? ": " + L.error : ""))));
+      if (L.ok && L.files?.length && this.local) status.append(h("button", { class: "small", onclick: () => post(`/api/projects/${p.id}/reveal-file`, { file: L.files[L.files.length - 1] }).catch((e) => toast(e.message, "error")) }, t("openInFolder")));
+    }
+    const canGo = !this.run && items.length && (d.video || d.audio);
+    box.replaceChildren(h("div", { class: "xp-sum" },
+      h("div", { class: "xp-range" }, h("span", { class: "xp-k" }, t("range")), rangeSel),
+      h("div", { class: "xp-infos" }, src, out),
+      h("div", { class: "xp-foot" }, status, h("button", { class: "primary xp-go", disabled: !canGo, onclick: () => this.exportNow() }, t("export")))));
+    this.drawProgress();
+  }
+
+  // The files one export makes: the whole range, or one per clip of the lowest video track.
   items() {
     const p = this.store.project, io = this.useIO ? this.io() : null;
     const name = (this.name || p.name || "ET-MOTION").trim();
@@ -156,16 +211,28 @@ export class ExportPage {
     return out;
   }
 
-  addJob() {
+  makeJob() {
     const items = this.items();
-    if (!items.length) { toast(t("nothingToRender"), "error"); return; }
+    if (!items.length) { toast(t("nothingToRender"), "error"); return null; }
     const p = this.store.project;
     const n = this.jobs.reduce((m, j) => Math.max(m, j.n || 0), 0) + 1;
-    const pr = presetOf(this.d);
-    this.jobs.push({
-      id: "rj" + Date.now().toString(36), n, project: p.name, preset: pr, d: this.d, res: this.d.res || p.settings.height, dir: this.dir || "",
+    return {
+      id: "rj" + Date.now().toString(36), n, project: p.name, preset: presetOf(this.d), d: this.d, res: this.d.res || p.settings.height, dir: this.dir || "",
       summary: deliverSummary(this.d, { ...this.size(), fps: p.settings.fps }, t), items, status: "queued", done: 0, files: [],
-    });
+    };
+  }
+  // The Export button: this export, now.
+  async exportNow() {
+    if (this.run) return;
+    const job = this.makeJob(); if (!job) return;
+    this.last = null;
+    await this.runJobs([job]);
+    this.last = { ok: job.status === "done", stopped: job.status === "stopped", error: job.error, files: job.files };
+    this.renderSummary();
+  }
+  addJob() {
+    const job = this.makeJob(); if (!job) return;
+    this.jobs.push(job);
     this.saveJobs(); this.renderQueue();
     this.layout.show("rqueue");
     toast(t("addedToQueue"), "ok", 1400);
@@ -224,7 +291,15 @@ export class ExportPage {
   drawProgress() {
     const r = this.run; if (!r) return;
     const p = r.total ? Math.min(1, (r.doneItems + (r.itemP || 0)) / r.total) : 0;
-    const el = this.el.queue;
+    const spent0 = (Date.now() - r.t0) / 1000;
+    const left0 = p > 0.01 && spent0 > 3 ? fmtTime((spent0 / p) * (1 - p)) : "--:--";
+    const sum = this.el.sum;
+    if (sum) {
+      sum.querySelectorAll(".xp-bar i").forEach((i) => { i.style.width = (p * 100).toFixed(1) + "%"; });
+      const pt = sum.querySelector(".xp-ptext");
+      if (pt) pt.textContent = `${t("renderingNow")} ${Math.round(p * 100)}% · ${t("timeLeft", { t: left0 })}` + (r.step ? ` · ${r.step}` : "");
+    }
+    const el = this.el.queue; if (!el) return;
     el.querySelectorAll(".rq-foot .rq-bar i").forEach((i) => { i.style.width = (p * 100).toFixed(1) + "%"; });
     const job = this.jobs.find((j) => j.id === r.job);
     if (job) {
@@ -244,6 +319,12 @@ export class ExportPage {
     if (this.run) return;
     const list = this.jobs.filter((j) => j.status !== "done");
     if (!list.length) { toast(t("queueEmpty")); return; }
+    await this.runJobs(list);
+  }
+
+  // Renders the jobs one by one (progress under the picture and in the queue); Stop stops them.
+  async runJobs(list) {
+    if (this.run) return;
     const pid = this.store.project.id;
     this.run = { stop: false, cur: null, job: null, t0: Date.now(), total: list.reduce((n, j) => n + j.items.length - (j.done || 0), 0), doneItems: 0, itemP: 0, step: "" };
     const tick = setInterval(() => this.drawProgress(), 1000);
@@ -252,7 +333,7 @@ export class ExportPage {
         if (this.run.stop) break;
         this.run.job = job.id; this.run.itemP = 0;
         job.status = "running"; job.error = null; job.files = job.files || []; job.done = job.done || 0;
-        this.saveJobs(); this.renderQueue();
+        this.saveJobs(); this.renderQueue(); this.renderSummary();
         try {
           let key = null;
           if (job.d.video) {
@@ -281,14 +362,15 @@ export class ExportPage {
           job.error = e.cancelled ? null : e.message;
           if (e.cancelled) this.run.stop = true;
         }
-        this.saveJobs(); this.renderQueue();
+        this.saveJobs(); this.renderQueue(); this.renderSummary();
       }
     } finally {
       clearInterval(tick);
       const stopped = this.run.stop, n = list.filter((j) => j.status === "done").length;
       this.run = null;
-      this.renderQueue();
-      toast(stopped ? t("renderStopped") : t("renderAllDone", { n }), stopped ? "info" : "ok");
+      this.renderQueue(); this.renderSummary();
+      if (list.length === 1 && !stopped) toast(list[0].status === "done" ? t("exportDone") : t("exportFailed"), list[0].status === "done" ? "ok" : "error");
+      else toast(stopped ? t("renderStopped") : t("renderAllDone", { n }), stopped ? "info" : "ok");
     }
   }
   stop() {

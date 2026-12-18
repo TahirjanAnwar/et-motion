@@ -51,7 +51,7 @@
  "drawingEffects": "رسم المؤثرات",
  "startExport": "بدء التصدير",
  "exportRunning": "جارٍ التصدير… يمكنك متابعة العمل.",
- "exportDone": "تم: {s} ث، {w}×{h}",
+ "exportDone": "اكتمل التصدير",
  "download": "تنزيل",
  "openFolder": "فتح المجلد",
  "cancelled": "أُلغي",
@@ -1451,5 +1451,16 @@
  "downloadingUpdate": "جارٍ تنزيل الإصدار الجديد…",
  "macUpdateOpened": "الإصدار الجديد مفتوح في نافذة Finder. أغلق ET-MOTION، واسحب ET-MOTION الجديد إلى التطبيقات واختر استبدال، ثم افتحه من جديد. تبقى مشاريعك.",
  "installingUpdate": "جارٍ التثبيت… سيبدأ ET-MOTION من جديد تلقائيًا وتُعاد تحميل هذه النافذة.",
- "updateSlow": "لم يستجب الإصدار الجديد بعد. أغلق هذه النافذة وشغّل ET-MOTION من جديد من قائمة ابدأ."
+ "updateSlow": "لم يستجب الإصدار الجديد بعد. أغلق هذه النافذة وشغّل ET-MOTION من جديد من قائمة ابدأ.",
+ "destinations": "الوجهات",
+ "mediaFile": "ملف الوسائط",
+ "settingsWord": "الإعدادات",
+ "preset": "إعداد مسبق",
+ "generalWord": "عام",
+ "onePerClip": "ملف لكل مقطع",
+ "outputWord": "الإخراج",
+ "estSize": "الحجم التقديري للملف",
+ "exportFailed": "فشل التصدير",
+ "exportSettings": "إعدادات التصدير",
+ "exportSummary": "تصدير"
 }

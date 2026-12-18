@@ -51,7 +51,7 @@
  "drawingEffects": "drawing effects",
  "startExport": "Start export",
  "exportRunning": "Exporting… You can keep working.",
- "exportDone": "Done: {s} s, {w}×{h}",
+ "exportDone": "Export finished",
  "download": "Download",
  "openFolder": "Open folder",
  "cancelled": "Cancelled",
@@ -1451,5 +1451,16 @@
  "downloadingUpdate": "Downloading the new version…",
  "macUpdateOpened": "The new version is open in a Finder window. Quit ET-MOTION, drag the new ET-MOTION onto Applications and choose Replace, then open it again. Your projects stay.",
  "installingUpdate": "Installing… ET-MOTION starts again by itself and this window reloads.",
- "updateSlow": "The new version did not answer yet. Close this window and start ET-MOTION again from the Start menu."
+ "updateSlow": "The new version did not answer yet. Close this window and start ET-MOTION again from the Start menu.",
+ "destinations": "Destinations",
+ "mediaFile": "Media File",
+ "settingsWord": "Settings",
+ "preset": "Preset",
+ "generalWord": "General",
+ "onePerClip": "One file per clip",
+ "outputWord": "Output",
+ "estSize": "Estimated file size",
+ "exportFailed": "Export failed",
+ "exportSettings": "Export Settings",
+ "exportSummary": "Export"
 }

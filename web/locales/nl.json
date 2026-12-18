@@ -51,7 +51,7 @@
  "drawingEffects": "effecten tekenen",
  "startExport": "Export starten",
  "exportRunning": "Bezig met exporteren… Je kunt doorwerken.",
- "exportDone": "Klaar: {s} s, {w}×{h}",
+ "exportDone": "Export klaar",
  "download": "Downloaden",
  "openFolder": "Map openen",
  "cancelled": "Geannuleerd",
@@ -1451,5 +1451,16 @@
  "downloadingUpdate": "De nieuwe versie wordt gedownload…",
  "macUpdateOpened": "De nieuwe versie staat open in een Finder-venster. Sluit ET-MOTION af, sleep de nieuwe ET-MOTION naar Apps en kies Vervang, en open hem opnieuw. Je projecten blijven.",
  "installingUpdate": "Installeren… ET-MOTION start vanzelf opnieuw en dit venster laadt opnieuw.",
- "updateSlow": "De nieuwe versie reageert nog niet. Sluit dit venster en start ET-MOTION opnieuw vanuit het Startmenu."
+ "updateSlow": "De nieuwe versie reageert nog niet. Sluit dit venster en start ET-MOTION opnieuw vanuit het Startmenu.",
+ "destinations": "Bestemmingen",
+ "mediaFile": "Mediabestand",
+ "settingsWord": "Instellingen",
+ "preset": "Voorinstelling",
+ "generalWord": "Algemeen",
+ "onePerClip": "Eén bestand per clip",
+ "outputWord": "Uitvoer",
+ "estSize": "Geschatte bestandsgrootte",
+ "exportFailed": "Export mislukt",
+ "exportSettings": "Exportinstellingen",
+ "exportSummary": "Exporteren"
 }

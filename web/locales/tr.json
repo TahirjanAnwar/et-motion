@@ -51,7 +51,7 @@
  "drawingEffects": "efektler çiziliyor",
  "startExport": "Dışa aktarmayı başlat",
  "exportRunning": "Dışa aktarılıyor… Çalışmaya devam edebilirsiniz.",
- "exportDone": "Bitti: {s} sn, {w}×{h}",
+ "exportDone": "Dışa aktarma bitti",
  "download": "İndir",
  "openFolder": "Klasörü aç",
  "cancelled": "İptal edildi",
@@ -1451,5 +1451,16 @@
  "downloadingUpdate": "Yeni sürüm indiriliyor…",
  "macUpdateOpened": "Yeni sürüm bir Finder penceresinde açık. ET-MOTION'dan çıkın, yeni ET-MOTION'u Uygulamalar'a sürükleyip Değiştir'i seçin, sonra yeniden açın. Projeleriniz kalır.",
  "installingUpdate": "Kuruluyor… ET-MOTION kendiliğinden yeniden başlar ve bu pencere yenilenir.",
- "updateSlow": "Yeni sürüm henüz yanıt vermedi. Bu pencereyi kapatıp ET-MOTION'u Başlat menüsünden yeniden açın."
+ "updateSlow": "Yeni sürüm henüz yanıt vermedi. Bu pencereyi kapatıp ET-MOTION'u Başlat menüsünden yeniden açın.",
+ "destinations": "Hedefler",
+ "mediaFile": "Medya Dosyası",
+ "settingsWord": "Ayarlar",
+ "preset": "Ön ayar",
+ "generalWord": "Genel",
+ "onePerClip": "Klip başına bir dosya",
+ "outputWord": "Çıktı",
+ "estSize": "Tahmini dosya boyutu",
+ "exportFailed": "Dışa aktarma başarısız",
+ "exportSettings": "Dışa Aktarma Ayarları",
+ "exportSummary": "Dışa Aktar"
 }

@@ -37,7 +37,8 @@ export const PAGES = {
     V({ first: 118 }, T(["cstrip"]), H(0.66, T(["ctools"]), T(["scopes"])))),
   sound: () => V(0.56, H(0.27, T(["program", "project"]), bottom()), H(0.64, T(["console"]), T(["trackfx"]))),
   vfx: () => H(0.75, V(0.56, T(["program"]), V({ first: 118 }, T(["cstrip"]), T(["vfxnodes"]))), T(["vfxinspector"])),
-  export: () => H(0.24, T(["rsettings"]), H(0.7, V(0.58, T(["program"]), bottom()), T(["rqueue"]))),
+  // like the big editors' export screen: settings at the left, the picture, and under it what comes out
+  export: () => H(0.34, T(["rsettings"]), V(0.72, T(["program"]), T(["rsummary"]))),
 };
 export const PAGE_IDS = ["edit", "color", "sound", "vfx", "export"];
 
@@ -47,7 +48,7 @@ const TITLES = {
   markers: "markers", history: "history", effects: "effects", color: "lumetri", properties: "properties", graphics: "essentialGraphics",
   text: "textPanel", sound: "essentialSound", timeline: "timeline", tools: "tools", meters: "meters", tracker: "tracker",
   gallery: "gallery", cnodes: "nodes", cstrip: "clipsStrip", ctools: "colorTools", console: "soundConsole", trackfx: "trackFx",
-  vfxnodes: "nodes", vfxinspector: "inspector", rsettings: "renderSettings", rqueue: "renderQueue",
+  vfxnodes: "nodes", vfxinspector: "inspector", rsettings: "exportSettings", rqueue: "renderQueue", rsummary: "exportSummary",
 };
 const RAILS = new Set(["tools", "meters"]);   // groups drawn without tabs, only a grip
 const RAIL_W = { tools: TOOLS_W, meters: METERS_W };
@@ -99,7 +100,8 @@ export class Layout {
 
   // ---------- workspaces and pages ----------
   // The sizes and front tabs are kept per workspace of the Edit page and per other page.
-  key() { return this.page === "edit" ? "etm-dock-" + this.ws : "etm-dock-page-" + this.page; }
+  // (the Export page got a new layout in 0.14.2: a new key, so an older saved one does not stay)
+  key() { return this.page === "edit" ? "etm-dock-" + this.ws : "etm-dock-page-" + this.page + (this.page === "export" ? "-2" : ""); }
   saved() { try { return JSON.parse(localStorage.getItem(this.key()) || "{}"); } catch { return {}; } }
   save(patch) { localStorage.setItem(this.key(), JSON.stringify({ ...this.saved(), ...patch })); }
   onPage(fn) { this.pageListeners.add(fn); }

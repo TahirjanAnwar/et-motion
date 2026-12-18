@@ -212,13 +212,16 @@ fonts, blue values):
   picture effects (blur, glow and more). The Inspector changes the chosen node; text, pictures and
   masks can be dragged on the monitor. Nodes can be turned off, renamed, moved, cut, copied,
   pasted and deleted. The VFX work comes before the colour; preview and export match.
-- **Export page**: **Render Settings** with presets (Custom Export, H.264 Master, H.265 Master,
-  ProRes 422 HQ, YouTube 1080p, Vimeo 1080p), file name, location (**Browse**), **Single clip** or
-  **Individual clips** (one file per clip), the whole timeline or In/Out, and three tabs: **Video**
-  (MP4 or MOV; H.264, H.265, ProRes 422 HQ / 422 / LT, DNxHR HQ; resolution; frame rate; quality or
-  a bitrate), **Audio** (AAC or PCM, bitrate, sample rate, stereo or mono; video off gives a sound
-  file) and **File** (custom or source names, never overwrite). **Add to Render Queue**, then
-  **Render All**: the queue shows each job, the progress and the time left, with **Stop**.
+- **Export page** (laid out like the big editors' export screen): at the left the **Source** and the
+  **Destinations** (Media File) with its **Settings**: file name, location (click it to choose a
+  folder), **Preset** (Custom, H.264 Master, H.265 Master, ProRes 422 HQ, YouTube 1080p, Vimeo
+  1080p), **Format** (MP4 or MOV), then sections with their own switch: **Video** (H.264, H.265,
+  ProRes 422 HQ / 422 / LT, DNxHR HQ; resolution; frame rate; quality or a bitrate), **Audio** (AAC or
+  PCM, bitrate, sample rate, stereo or mono; video off gives a sound file) and **General** (one file
+  per clip, file names, never overwrite). In the middle the picture; under it the **Range** (whole
+  timeline or In/Out), what goes in (**Source**) and what comes out (**Output** and the estimated
+  file size), and the **Export** button: progress with the time left, **Stop**, then
+  **Open in folder**.
   The quick export button still makes a 4K (HEVC 10-bit), 1080p or 720p MP4 at once. Loudness is
   set to −14 LUFS for YouTube.
 - **📱 Use from my phone**: shows a QR code. Scan it with the phone on the same Wi-Fi to watch
