@@ -139,7 +139,7 @@ export function contextMenu(x, y, items, opts = {}) {
       if (it.sep) { menu.append(h("div", { class: "menu-sep" })); continue; }
       const b = h("button", { disabled: !!it.disabled, class: (it.checked ? "checked" : "") + (it.hint || it.sub ? " has-hint" : ""),
         onclick: (e) => { e.stopPropagation(); if (it.sub) { openSub(b, it.sub); return; } closeAll(); it.onClick?.(); } },
-      h("span", { class: "mi-label" }, it.label), it.sub ? h("span", { class: "mi-hint" }, rtl ? "◂" : "▸") : it.hint ? h("span", { class: "mi-hint", dir: "ltr" }, it.hint) : null);
+      h("span", { class: "mi-label" }, it.label), it.sub ? h("span", { class: "mi-hint mi-sub" }, rtl ? "\u2039" : "\u203A") : it.hint ? h("span", { class: "mi-hint", dir: "ltr" }, it.hint) : null);
       b.onpointerenter = () => { if (it.sub) openSub(b, it.sub); else if (!sub) document.querySelectorAll(".ctx-sub").forEach((m) => m.remove()); };
       menu.append(b);
     }

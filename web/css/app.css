@@ -321,9 +321,11 @@ input[type=range].trk-sat { --track: linear-gradient(90deg, #8a8a8a, #e04848 30%
 .export-status { display: grid; gap: 8px; }
 .menu { position: fixed; top: 38px; inset-inline-end: 6px; background: #262626; border: 1px solid #3a3a3a; border-radius: 6px; padding: 4px; display: grid; z-index: 60; min-width: 200px; box-shadow: 0 12px 32px rgba(0,0,0,.55); max-height: calc(100vh - 50px); overflow: auto; }
 .menu[hidden] { display: none; }
-.menu button { background: transparent; border: none; justify-content: flex-start; padding: 5px 10px 5px 26px; border-radius: 4px; position: relative; }
+.menu button { background: transparent; border: none; justify-content: flex-start; padding-block: 5px; padding-inline: 28px 10px; border-radius: 4px; position: relative; }
 .menu button .mi-label { flex: 1; text-align: start; white-space: pre; }
-.menu button .mi-hint { color: #9a9a9a; font-size: calc(11px * var(--fs)); margin-inline-start: 18px; }
+/* shortcuts and the sub-menu arrow: a Latin font at a readable size (the Uyghur font draws - = \ very small) */
+.menu button .mi-hint { color: #b8b8b8; font: 500 calc(12.5px * var(--fs))/1 "Segoe UI", system-ui, sans-serif; margin-inline-start: 22px; min-width: 14px; text-align: end; }
+.menu button .mi-hint.mi-sub { font: 700 calc(18px * var(--fs))/0.7 "Segoe UI", system-ui, sans-serif; color: #d0d0d0; }
 .menu button:hover .mi-hint { color: #e6e6e6; }
 .menu button:hover { background: var(--accent); color: #fff; }
 #toasts { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); display: grid; gap: 6px; z-index: 60; }
@@ -477,7 +479,7 @@ button.stopwatch:hover { color: #cfcfcf; }
 .kf-btn.kf-add.on { color: #4f97f2; }
 .ctx-menu { top: auto; inset-inline-end: auto; }
 .menu-sep { height: 1px; background: #333; margin: 3px 4px; }
-.menu button.checked::before { content: "✓"; position: absolute; inset-inline-start: 9px; }
+.menu button.checked::before { content: "✓"; position: absolute; inset-inline-start: 9px; top: 50%; transform: translateY(-50%); font: 700 calc(13px * var(--fs))/1 "Segoe UI Symbol", "Segoe UI", sans-serif; }
 .menu button:disabled { opacity: .45; pointer-events: none; }
 /* time runs left to right everywhere (like the timeline), also in Uyghur and Arabic */
 .kf-btns, .kf-lane { direction: ltr; }
