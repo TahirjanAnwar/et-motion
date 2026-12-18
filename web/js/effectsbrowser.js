@@ -61,6 +61,8 @@ export class EffectsBrowser {
         { id: "v-smart", name: t("fxSmart"), items: [
           { name: t("removeBg"), run: () => this.a.removeBg?.() },
           { name: t("removeObj"), run: () => this.a.removeObj?.() },
+          { name: t("replaceSky"), run: () => this.a.replaceSky?.() },
+          { name: t("relight"), run: () => this.a.relight?.() },
         ] },
       ] },
       { id: "transitions", name: t("fxTransitions"), groups: Object.entries(TRANSITION_GROUPS).map(([g, ids]) => ({

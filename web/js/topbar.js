@@ -68,6 +68,8 @@ export function initTopBar(app) {
       { label: t("motionBlur"), onClick: () => app.motionBlur() },
       { label: t("removeBg"), disabled: !app.local, onClick: app.removeBg },
       { label: t("removeObj"), disabled: !app.local, onClick: app.removeObj },
+      { label: t("replaceSky"), disabled: !app.local, onClick: app.replaceSky },
+      { label: t("relight"), onClick: app.relight },
       { sep: true },
       { label: t("shortcuts"), onClick: app.shortcuts },
     ],

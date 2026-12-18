@@ -10,16 +10,17 @@ import { ffmpegPath, hasNvenc, CancelledError } from "./util.js";
 export const firstFrame = (ss, fps) => Math.ceil(Math.max(0, ss) * fps - 1e-3) / fps;
 
 // Frames [ss, ss + dur) of a file as raw pictures w × h (pixfmt "rgb24", "gray" or "rgba").
-// crop: {x, y, w, h} in source pixels, taken before scaling. Yields Buffers.
-export async function* frameStream(media, ss, dur, { w, h, pixfmt = "rgb24", crop = null, signal } = {}) {
-  const bpp = pixfmt === "gray" ? 1 : pixfmt === "rgba" ? 4 : 3;
+// crop: {x, y, w, h} in source pixels, taken before scaling. Yields Buffers. inputArgs: read these
+// FFmpeg input arguments instead (e.g. a picture sequence); media, ss and dur are then not used.
+export async function* frameStream(media, ss, dur, { w, h, pixfmt = "rgb24", crop = null, signal, inputArgs = null } = {}) {
+  const bpp = { gray: 1, rgba: 4, rgb48le: 6 }[pixfmt] || 3;
   const size = w * h * bpp;
   const vf = [crop ? `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}` : null, `scale=${w}:${h}:flags=bicubic`, `format=${pixfmt}`].filter(Boolean).join(",");
   const args = ["-hide_banner", "-v", "error", "-nostdin"];
-  if (hasNvenc()) args.push("-hwaccel", "cuda");
+  if (!inputArgs && hasNvenc()) args.push("-hwaccel", "cuda");
   // passthrough: every decoded frame once (by default FFmpeg repeats the first frame when ss falls
   // more than half a frame before it, which would shift every frame by one)
-  args.push("-ss", Math.max(0, ss).toFixed(4), "-t", dur.toFixed(4), "-i", media.path, "-an", "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-");
+  args.push(...(inputArgs || ["-ss", Math.max(0, ss).toFixed(4), "-t", dur.toFixed(4), "-i", media.path]), "-an", "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-");
   const child = spawn(ffmpegPath(), args, { windowsHide: true });
   signal?.children?.add(child);
   let err = "";

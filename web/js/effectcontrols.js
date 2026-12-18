@@ -14,8 +14,9 @@ import { transKey } from "./edit.js";
 import { motionKeyed } from "./keyframes.js";
 import { stabRuns, onStabRun } from "./motion.js";
 import { stabStale, STAB_DEFAULT } from "./stab.js";
-import { aiRuns, onAiRun, seqMissing } from "./smartui.js";
-import { aiStale, MATTE_DEFAULT } from "./aifx.js";
+import { aiRuns, onAiRun, seqMissing, lightLook } from "./smartui.js";
+import { aiStale, MATTE_DEFAULT, SKY_DEFAULT, relightOf, LIGHT_LOOKS } from "./aifx.js";
+import { SKY_PRESETS } from "./skylist.js";
 import { icon } from "./icons.js";
 import { fmtTC } from "./timeline.js";
 
@@ -420,6 +421,82 @@ export class EffectControls {
       P.buttons(go));
   }
 
+  // Replace Sky: status, the sky picture (built-in skies as small pictures, or a picture of the
+  // project), where it sits and how it moves, its light, and the edge of the old sky.
+  skySection(c, upd) {
+    const P = this.props, sk = { ...SKY_DEFAULT, ...c.sky }, r = aiRuns.get(c.id + ":sky"), p = this.store.project;
+    const old = !r && seqMissing(p.id, c.media, c.sky?.key), stale = aiStale(c, c.sky) || old;
+    const again = h("button", { class: "small", disabled: !!r && !r.error && !r.done, onclick: () => this.onSky?.(c.id) }, t("analyseAgain"));
+    const set = (k) => upd((cl, v) => { cl.sky = { ...cl.sky, [k]: v }; });
+    const tiles = h("div", { class: "sky-strip" }, ...SKY_PRESETS.map((id) => h("button", {
+      class: "sky-tile" + (sk.src === "preset:" + id ? " on" : ""), title: t("sky_" + id),
+      style: `background-image:url(/api/skies/${id}/thumb)`, onclick: () => this.onSkySource?.(c.id, "preset:" + id),
+    }, h("span", {}, t("sky_" + id)))));
+    const pics = Object.values(p.media).filter((m) => m.kind === "image");
+    const own = pics.length ? P.select(t("skyOwn"), sk.src.startsWith("media:") ? sk.src : "", [["", "—"], ...pics.map((m) => ["media:" + m.id, m.name])],
+      (pp, v) => { if (v) setTimeout(() => this.onSkySource?.(c.id, v)); }) : h("div", { class: "hint small pad-x" }, t("skyOwnHint"));
+    return P.section("sky", t("replaceSky"), {
+      on: sk.on, onToggle: upd((cl, v) => { cl.sky = { ...cl.sky, on: v }; }),
+      onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.sky; },
+    },
+      this.aiStatus(c, "sky", { text: !c.sky?.key ? t("skyHow") : old ? t("aiRedo") : stale ? t("aiStale") : t("skyReady"), warn: stale }),
+      tiles, own,
+      P.num(t("skySize"), sk.scale, [100, 300, 1], set("scale"), { def: 110, fmt: (v) => v + "%", slider: true }),
+      P.num(t("positionX"), sk.x, [-50, 50, 0.5], set("x"), { def: 0, fmt: (v) => v + "%" }),
+      P.num(t("positionY"), sk.y, [-50, 50, 0.5], set("y"), { def: 0, fmt: (v) => v + "%" }),
+      P.num(t("skyFollow"), sk.follow, [0, 150, 1], set("follow"), { def: 100, fmt: (v) => v + "%", slider: true, hint: t("skyFollowHint") }),
+      P.num(t("skyWind"), sk.wind, [-100, 100, 1], set("wind"), { def: 0, slider: true }),
+      P.toggle(t("skyFlip"), sk.flip, set("flip")),
+      P.num(t("brightness"), sk.bright, [-100, 100, 1], set("bright"), { def: 0, slider: true }),
+      P.num(t("warmth"), sk.warm, [-100, 100, 1], set("warm"), { def: 0, slider: true }),
+      P.num(t("skyMatch"), sk.match, [0, 100, 1], set("match"), { def: 50, fmt: (v) => v + "%", slider: true, hint: t("skyMatchHint") }),
+      P.num(t("matteEdge"), sk.edge, [-100, 100, 1], set("edge"), { def: 0, slider: true }),
+      P.num(t("matteHard"), sk.hard, [0, 100, 1], set("hard"), { def: 0, fmt: (v) => v + "%", slider: true }),
+      P.num(t("amount"), sk.amount, [0, 100, 1], set("amount"), { def: 100, fmt: (v) => v + "%", slider: true }),
+      P.buttons(again));
+  }
+
+  // Cinematic Light: depth (flat light without it), a look, then the light of the picture and two lights.
+  lightSection(c, upd) {
+    const P = this.props, rl = relightOf({ relight: { ...c.relight, on: true } }), r = aiRuns.get(c.id + ":depth"), p = this.store.project;
+    const old = !r && seqMissing(p.id, c.media, c.relight?.key), stale = aiStale(c, c.relight?.key ? c.relight : null) || old;
+    const busy = !!r && !r.error && !r.done;
+    const depthBtn = h("button", { class: "small" + (c.relight?.key ? "" : " primary"), disabled: busy, onclick: () => this.onDepth?.(c.id) }, c.relight?.key ? t("analyseAgain") : t("findDepth"));
+    const set = (k) => upd((cl, v) => { cl.relight = { ...cl.relight, [k]: v, look: "custom" }; });
+    const setL = (i, k, f = (v) => v) => upd((cl, v) => {
+      const lights = relightOf({ relight: { ...cl.relight, on: true } }).lights.map((l) => ({ ...l }));
+      lights[i][k] = f(v);
+      cl.relight = { ...cl.relight, lights, look: "custom" };
+    });
+    const lightRows = (l, i) => {
+      const head = P.toggle(t("lightN", { n: i + 1 }), l.on !== false, setL(i, "on"));
+      if (l.on === false) return [head];
+      return [head,
+        P.select(t("lightKind"), l.kind, [["lamp", t("lightLamp")], ["sun", t("lightSun")]], setL(i, "kind")),
+        P.color(t("color"), l.color, setL(i, "color")),
+        P.num(t("lightPower"), l.power, [0, 300, 1], setL(i, "power"), { def: 100, fmt: (v) => v + "%", slider: true }),
+        l.kind === "lamp" ? P.num(t("lightSize"), l.size, [0, 100, 1], setL(i, "size"), { def: 50, slider: true }) : null,
+        P.num(t("lightHeight"), l.z, [0, 100, 1], setL(i, "z"), { def: 30, slider: true }),
+        P.num(t("lightSoft"), l.soft, [0, 100, 1], setL(i, "soft"), { def: 40, slider: true }),
+        P.num(t("positionX"), Math.round(l.x * 1000) / 10, [-50, 150, 0.5], setL(i, "x", (v) => v / 100), { def: 30, fmt: (v) => v + "%" }),
+        P.num(t("positionY"), Math.round(l.y * 1000) / 10, [-50, 150, 0.5], setL(i, "y", (v) => v / 100), { def: 30, fmt: (v) => v + "%" })];
+    };
+    return P.section("relight", t("relight"), {
+      on: c.relight.on !== false, onToggle: upd((cl, v) => { cl.relight = { ...cl.relight, on: v }; }),
+      onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.relight; },
+    },
+      this.aiStatus(c, "depth", { text: !c.relight?.key ? t("lightFlat") : old ? t("aiRedo") : stale ? t("aiStale") : t("depthReady"), warn: stale }),
+      P.buttons(depthBtn),
+      P.select(t("lightLook"), rl.look || "custom", [["custom", t("look_custom")], ...Object.keys(LIGHT_LOOKS).map((k) => [k, t("look_" + k)])],
+        upd((cl, v) => lightLook(cl, v))),
+      h("div", { class: "hint small pad-x" }, t("lightDrag")),
+      P.num(t("lightAmbient"), rl.ambient, [0, 100, 1], set("ambient"), { def: 60, fmt: (v) => v + "%", slider: true }),
+      P.num(t("lightRays"), rl.rays, [0, 100, 1], set("rays"), { def: 0, slider: true }),
+      P.num(t("lightHaze"), rl.haze, [0, 100, 1], set("haze"), { def: 0, slider: true }),
+      c.relight?.key ? P.num(t("lightRelief"), rl.relief, [0, 100, 1], set("relief"), { def: 50, slider: true }) : null,
+      ...rl.lights.flatMap(lightRows));
+  }
+
   render() {
     const el = this.el, p = this.store.project, P = this.props;
     const scroll = el.scrollTop;
@@ -490,6 +567,8 @@ export class EffectControls {
       if (c.stab) box.append(this.stabSection(c, upd));
       if (c.matte) box.append(this.matteSection(c, upd));
       if (c.erase) box.append(this.eraseSection(c, upd));
+      if (c.sky && media?.kind === "video") box.append(this.skySection(c, upd));
+      if (c.relight && media?.kind === "video") box.append(this.lightSection(c, upd));
       box.append(P.section("lumetri-link", t("lumetri"), {
         on: !c.grade?.off?.all, onToggle: c.grade ? upd((cl, v) => { cl.grade = { ...(cl.grade || {}), off: { ...(cl.grade?.off || {}), basic: !v, creative: !v, curves: !v, wheels: !v, hsl: !v, vig: !v, all: !v } }; }) : null,
         onReset: () => { const f = this.store.findClip(c.id); if (f) delete f.clip.grade; },

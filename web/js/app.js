@@ -22,7 +22,7 @@ import { cutAt, removeRange, rippleDelete, isVideoKind, transKey, videoTracks } 
 import { bugReport, initBugButton } from "./bugs.js";
 import { syncDialog, syncCandidates } from "./syncui.js";
 import { stabilizeSelected, stabilizeClip, toggleMotionBlur, videoClips } from "./motion.js";
-import { matteSelected, matteClip, eraseStart, eraseClip, EraseOverlay } from "./smartui.js";
+import { matteSelected, matteClip, eraseStart, eraseClip, EraseOverlay, skySelected, skyClip, skySource, lightSelected, depthClip, LightOverlay } from "./smartui.js";
 import { Tracker } from "./tracker.js";
 
 const $ = (s) => document.querySelector(s);
@@ -408,6 +408,8 @@ const appApi = {
   motionBlur: (on) => toggleMotionBlur(store, on),
   removeBg: () => matteSelected(appApi),
   removeObj: () => eraseStart(appApi),
+  replaceSky: () => skySelected(appApi),
+  relight: () => lightSelected(appApi),
   about: () => toast(`ET-MOTION ${info.version} · FFmpeg ${info.tools.ffmpeg ? "✓" : "✗"} · GPU ${info.tools.nvenc ? "✓" : "✗"}`, "info", 6000),
   setLang: async (l) => { await post("/api/settings", { lang: l }); location.reload(); },
   toggleSnap: () => toggleSnap(),
@@ -471,12 +473,16 @@ async function main() {
   ec.onStabilize = (id) => stabilizeClip(appApi, id);
   ec.onMatte = (id) => matteClip(appApi, id);
   ec.onErase = (id) => eraseClip(appApi, id);
+  ec.onSky = (id) => skyClip(appApi, id);
+  ec.onSkySource = (id, src) => skySource(appApi, id, src);
+  ec.onDepth = (id) => depthClip(appApi, id);
   tracker = new Tracker($("#tracker"), store, { viewer, layout });
   new EraseOverlay(store, { viewer, layout });
+  new LightOverlay(store, { viewer, layout });
   lumetri = new Lumetri($("#lumetri"), store);
   effects = new EffectsBrowser($("#effects"), store, { getTime: () => viewer.t, addTransition, addLight, addTitle: (s) => addTitle(s), openLumetri: () => layout.show("color"),
     stabilize: () => appApi.stabilize(), motionBlur: (on) => appApi.motionBlur(on), trackMotion: () => appApi.trackMotion(),
-    removeBg: () => appApi.removeBg(), removeObj: () => appApi.removeObj() });
+    removeBg: () => appApi.removeBg(), removeObj: () => appApi.removeObj(), replaceSky: () => appApi.replaceSky(), relight: () => appApi.relight() });
   source = new SourceMonitor($("#source"), store, { getTime: () => viewer.t, seekProgram: (tm) => viewer.seek(tm) });
   source.onOpen = () => layout.show("source");
   bin = new ProjectPanel($("#panel-media"), store, { getTime: () => viewer.t, jobs: jobsBar, onOpenSource: (m) => source.open(m),
@@ -519,6 +525,8 @@ async function main() {
         { sep: true },
         { label: t("removeBg"), disabled: !info.local || !vids.length, onClick: appApi.removeBg },
         { label: t("removeObj"), disabled: !info.local || vids.length !== 1, onClick: appApi.removeObj },
+        { label: t("replaceSky"), disabled: !info.local || !vids.length, onClick: appApi.replaceSky },
+        { label: t("relight"), disabled: !vids.length, onClick: appApi.relight },
       ] : []),
       { sep: true },
       { label: t("delete"), hint: "Del", onClick: () => deleteSelected(false) },

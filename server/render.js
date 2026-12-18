@@ -21,8 +21,10 @@ import { afxFfmpeg } from "../web/js/audiofx.js";
 import { overlayClips } from "../web/js/fx.js";
 import { stabOf, stabBox, stabAt } from "../web/js/stab.js";
 import { loadStab } from "./track.js";
-import { matteOf, eraseOf, matteLevels, seqIndex } from "../web/js/aifx.js";
+import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams, RAYS_N, RAYS_THR, RAYS_DECAY } from "../web/js/aifx.js";
 import { seqMeta, seqDir } from "./matte.js";
+import { skyPreset } from "./skies.js";
+import { lightMaps, GAIN_SCALE } from "./light.js";
 import { firstFrame } from "./frames.js";
 
 export { soundRanges, duckGain };
@@ -236,18 +238,22 @@ function stabChain(o, clip, track, media, f0, N, out, alpha) {
 // filter text ending in [out]. flat (V1): the picture over black, yuv444p10le. Otherwise (upper tracks):
 // yuva444p10le with the picture's cover in the alpha.
 // Order like other editors: speed, fill/fit, push-in, sharpen, colour, vignette, then Motion, Opacity.
-// Remove Object (its pictures laid over the source) and Remove Background (its matte as the alpha),
-// timed like the clip: from the same source frame, slowed by the clip's speed. {graph, alpha} or null.
+// Remove Object (its pictures laid over the source), Replace Sky, Cinematic Light and Remove Background
+// (its matte as the alpha), in this order as in the preview (web/js/aigl.js), timed like the clip:
+// from the same source frame, slowed by the clip's speed. {graph, alpha} or null.
 function aiChain(o, clip, media, ss, pre, D, args, out) {
-  const er = eraseOf(clip), mt = matteOf(clip);
+  const er = eraseOf(clip), mt = matteOf(clip), sk = skyOf(clip);
   const erM = er && o.dataDir && seqMeta(o.dataDir, media, er.key), mtM = mt && o.dataDir && seqMeta(o.dataDir, media, mt.key);
-  if (!erM && !mtM) return null;
+  const skM = sk && o.dataDir && o.skyFiles?.get(clip) && seqMeta(o.dataDir, media, sk.key);
+  const lm = o.lights?.get(clip);
+  if (!erM && !mtM && !skM && !lm) return null;
   const speed = clip.speed || 1, fps = o.fps, mw = media.width, mh = media.height;
-  const seq = (meta, key) => {
+  const N = Math.round(D * fps), ss0 = ss - pre * speed;          // the source time of the first frame
+  const seq = (meta, key, dir = seqDir(o.dataDir, media, key)) => {
     const mi = inputCount(args);
     const start = seqIndex(meta, firstFrame(ss, media.fps || meta.fps));
     args.push("-framerate", String(meta.fps), "-start_number", String(start), "-t", ((D - pre) * speed + 2 / meta.fps).toFixed(4),
-      "-i", path.join(seqDir(o.dataDir, media, key), "%06d.png"));
+      "-i", path.join(dir, "%06d.png"));
     let ch = `[${mi}:v]setpts=(PTS-STARTPTS)/${speed}`;
     if (pre > 0) ch += `,tpad=start_mode=clone:start_duration=${pre.toFixed(4)}`;
     return ch + `,fps=${fps},tpad=stop_mode=clone:stop_duration=${(D + 1).toFixed(3)}`;
@@ -259,6 +265,62 @@ function aiChain(o, clip, media, ss, pre, D, args, out) {
     g += `[${out}e0];${seq(erM, er.key)},format=rgba,scale=${w2}:${h2}:flags=bicubic[${out}e1];` +
       `[${out}e0][${out}e1]overlay=${Math.round(rx * k)}:${Math.round(ry * k)}:format=yuv444p10:eof_action=repeat,format=yuv444p10le`;
   }
+  if (skM) {
+    // the sky picture, sized and coloured once, then the part over the frame taken frame by frame
+    const fit = skyFit(skM, sk, mw, mh), gn = skyGains(sk, skM.mean), lv = matteLevels(sk);
+    const SW = Math.round(fit.sw), SH = Math.round(fit.sh);
+    const pos = [];
+    for (let k = 0; k < N; k++) {
+      const c = skyCentre(skM, sk, fit, seqIndex(skM, ss0 + (k / fps) * speed), mw, mh);
+      pos.push([SW / 2 - mw / 2 - c.x, SH / 2 - mh / 2 - c.y]);
+    }
+    // margins (smeared edges) only where the frame goes past the picture
+    const side = (f) => Math.max(0, Math.ceil(Math.max(...pos.map(f)))) + (pos.length ? 1 : 0);
+    const mL = side(([x]) => -x), mR = side(([x]) => x + mw - SW), mT = side(([, y]) => -y), mB = side(([, y]) => y + mh - SH);
+    const lines = pos.map(([x, y], k) => `${(Math.max(0, k - 0.5) / fps).toFixed(5)} crop@${out}kc x ${mL + Math.round(x)}, crop@${out}kc y ${mT + Math.round(y)};`);
+    const cmd = cacheText(o.projectDir, "cmd", lines.join("\n") + "\n", ".txt");
+    const si = inputCount(args);
+    args.push("-i", o.skyFiles.get(clip));
+    const cm = (k) => `colorchannelmixer=rr=${fx(k[0])}:gg=${fx(k[1])}:bb=${fx(k[2])}`;
+    const am = Math.max(0, Math.min(100, sk.amount ?? 100)) / 100;
+    const lin = `clip((val-${(lv.lo * 255).toFixed(3)})*${(1 / (lv.hi - lv.lo)).toFixed(5)}\\,0\\,255)*${fx(am)}`;
+    // (the picture is made once and repeated: loop keeps that one frame)
+    g += `[${out}k0];[${si}:v]format=gbrp16le,scale=${SW}:${SH}:flags=bicubic${sk.flip ? ",hflip" : ""},${cm(gn.sky)},` +
+      `pad=${SW + mL + mR}:${SH + mT + mB}:${mL}:${mT},fillborders=left=${mL}:right=${mR}:top=${mT}:bottom=${mB}:mode=smear,` +
+      `loop=loop=${N + 1}:size=1:start=0,setpts=N/${fps}/TB,sendcmd=f=${cmd},crop@${out}kc=w=${mw}:h=${mh}:x=${mL}:y=${mT}[${out}k1];` +
+      `${seq(skM, sk.key)},format=gray,scale=${mw}:${mh}:flags=bilinear,format=gray,lut=c0=${lin},format=gbrp16le[${out}k2];` +
+      `[${out}k0]format=gbrp16le,${cm(gn.fg)}[${out}k3];[${out}k3][${out}k1][${out}k2]maskedmerge,format=yuv444p10le`;
+  }
+  if (lm) {
+    // the light: picture × gain (stored ÷ 8) + haze and light rays (made at the depth's size)
+    const P = lightParams(relightOf(clip), mw / mh, !lm.flat), { w: dw, h: dh } = lm.meta;
+    const maps = (sub) => {
+      if (!lm.flat) return seq(lm.meta, null, path.join(lm.dir, sub));
+      const mi = inputCount(args);
+      args.push("-loop", "1", "-framerate", String(fps), "-t", (D + 0.5).toFixed(4), "-i", path.join(lm.dir, sub, "000000.png"));
+      return `[${mi}:v]setpts=PTS-STARTPTS`;
+    };
+    g += `,split[${out}l1][${out}l2];${maps("g")},format=gbrp16le,scale=${mw}:${mh}:flags=bicubic[${out}lg];${maps("a")},format=gbrp16le`;
+    if (P.rays > 0) {
+      const [lu, lv2] = P.glowAt, k = P.rays * 2.2;
+      const y = "0.2126:0.7152:0.0722".split(":");
+      const gray = `colorchannelmixer=rr=${y[0]}:rg=${y[1]}:rb=${y[2]}:gr=${y[0]}:gg=${y[1]}:gb=${y[2]}:br=${y[0]}:bg=${y[1]}:bb=${y[2]}`;
+      const thr = `max(0\\,val-${Math.round(RAYS_THR * 65535)})*${fx(1 / (1 - RAYS_THR))}`;
+      const taps = [], ws = [];
+      for (let i = 1; i <= RAYS_N; i++) {
+        const t = (i / RAYS_N) * 0.85, cw = Math.max(2, Math.round(dw * (1 - t))), ch = Math.max(2, Math.round(dh * (1 - t)));
+        taps.push(`[${out}r${i}]crop=${cw}:${ch}:${Math.round(lu * dw * t)}:${Math.round(lv2 * dh * t)},scale=${dw}:${dh}:flags=bilinear[${out}s${i}]`);
+        ws.push(fx(Math.pow(RAYS_DECAY, i - 1)));
+      }
+      g += `[${out}la];[${out}l2]scale=${dw}:${dh}:flags=area,format=gbrp16le,${gray},lut=c0=${thr}:c1=${thr}:c2=${thr},` +
+        `split=${RAYS_N}${taps.map((_, i) => `[${out}r${i + 1}]`).join("")};${taps.join(";")};` +
+        `${taps.map((_, i) => `[${out}s${i + 1}]`).join("")}mix=inputs=${RAYS_N}:weights='${ws.join(" ")}',` +
+        `colorchannelmixer=rr=${fx(P.glow[0] * k)}:gg=${fx(P.glow[1] * k)}:bb=${fx(P.glow[2] * k)}[${out}ry];` +
+        `[${out}la][${out}ry]blend=all_mode=addition`;
+    } else g += `[${out}la];[${out}l2]nullsink;[${out}la]null`;
+    g += `,scale=${mw}:${mh}:flags=bicubic[${out}ld];[${out}l1]format=gbrp16le[${out}lp];[${out}lp][${out}lg]blend=all_mode=multiply,` +
+      `colorlevels=rimax=${fx(1 / GAIN_SCALE)}:gimax=${fx(1 / GAIN_SCALE)}:bimax=${fx(1 / GAIN_SCALE)}[${out}lt];[${out}lt][${out}ld]blend=all_mode=addition,format=yuv444p10le`;
+  }
   if (mtM) {
     const { lo, hi } = matteLevels(mt);
     const lin = `clip((val-${(lo * 255).toFixed(3)})*${(1 / (hi - lo)).toFixed(5)}\\,0\\,255)`;
@@ -266,6 +328,24 @@ function aiChain(o, clip, media, ss, pre, D, args, out) {
       `scale=${mw}:${mh}:flags=bicubic,format=gray10le[${out}m1];[${out}m0][${out}m1]alphamerge`;
   }
   return { graph: g, alpha: !!mtM };
+}
+
+// Before a segment's graph is made: the sky pictures and the light maps its clips need.
+async function aiPrep(o, clips, signal) {
+  o.skyFiles = o.skyFiles || new Map();
+  o.lights = o.lights || new Map();
+  for (const c of clips) {
+    const m = c && o.project.media[c.media];
+    if (!m || m.kind !== "video" || !o.dataDir) continue;
+    const sk = skyOf(c);
+    if (sk && !o.skyFiles.has(c) && seqMeta(o.dataDir, m, sk.key)) {
+      const src = String(sk.src || "");
+      if (src.startsWith("media:")) { const pm = o.project.media[src.slice(6)]; if (pm?.kind === "image" && fs.existsSync(pm.path)) o.skyFiles.set(c, pm.path); }
+      else o.skyFiles.set(c, (await skyPreset(o.dataDir, src.replace(/^preset:/, "") || "clouds")).file);
+    }
+    const rl = relightOf(c);
+    if (rl && !o.lights.has(c)) o.lights.set(c, await lightMaps(o.dataDir, m, rl, signal));
+  }
 }
 
 export function clipChain(o, clip, track, f0, N, args, out, flat) {
@@ -447,7 +527,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const N = seg.f1 - seg.f0;
   const D = N / fps;
   const runs = ovDir ? overlayRuns(ovHave, seg.f0, seg.f1) : [];
-  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null } : null;
+  const desc = (c) => c ? { in: c.in, start: c.start, dur: c.dur, speed: c.speed, push: c.push, key: project.media[c.media]?.key, kind: project.media[c.media]?.kind, grade: c.grade, motion: c.motion, opacity: c.opacity, keys: c.keys, fit: c.fit, fx: c.fx, blend: c.blend || "", stab: c.stab?.on ? c.stab : null, mblur: c.mblur?.on ? c.mblur : null, matte: matteOf(c), erase: eraseOf(c)?.key || null, sky: skyOf(c), relight: relightOf(c) } : null;
   const layers = (seg.layers || []).map((u) => ({
     c: desc(u.clip), a: u.a, b: u.b, track: u.track.id,
     win: u.win ? { A: desc(u.win.A), B: desc(u.win.B), type: u.win.type, f0: u.win.f0, f1: u.win.f1 } : null,
@@ -459,6 +539,7 @@ async function renderSegment(ctx, seg, o, signal) {
   const out = path.join(projectDir, "cache", "seg", `${key}.mp4`);
   if (fs.existsSync(out)) return out;
   fs.mkdirSync(path.dirname(out), { recursive: true });
+  await aiPrep(o, [seg.clip, seg.next, ...(seg.layers || []).flatMap((u) => [u.clip, u.win?.A, u.win?.B])], signal);
 
   const args = ["-hide_banner", "-v", "error", "-nostdin", "-y"];
   let graph;

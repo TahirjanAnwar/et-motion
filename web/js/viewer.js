@@ -4,7 +4,7 @@ import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS } from "./grade.js";
 import { motionAt, opacityAt, volAt, motionKeyed } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
-import { matteOf, eraseOf, matteLevels, seqIndex } from "./aifx.js";
+import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
 import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
 import { duckGainJs, soundRanges } from "./sound.js";
 import { attach, resume, setClipFx } from "./meter.js";
@@ -44,6 +44,7 @@ export class Viewer {
     this.images = new Map();
     this.stabs = new Map();
     this.seqs = new Map();                 // Remove Background / Object results: key → meta | "loading" | "bad"
+    this.skyFits = new Map();              // Replace Sky: the sky picture's size per result and settings
     this.seqImgs = new Map();              // "key/n" → Image (the most recent 400)
     this.audios = new Map();
     this.userLuts = new Map();
@@ -269,8 +270,8 @@ export class Viewer {
     return { layers: out, trans, stack: up };
   }
 
-  image(m) {
-    const url = this.mediaUrl(m);
+  image(m) { return this.picture(this.mediaUrl(m)); }
+  picture(url) {
     let im = this.images.get(url);
     if (!im) { im = new Image(); im.src = url; im.onload = () => this.requestDraw(); this.images.set(url, im); }
     return im.complete && im.naturalWidth ? im : null;
@@ -331,7 +332,32 @@ export class Viewer {
         if (f) { const [x, y, w, h] = f.meta.rect; patch = { img: f.img, rect: [x / f.meta.w, y / f.meta.h, w / f.meta.w, h / f.meta.h] }; }
       }
     }
-    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch };
+    // Replace Sky / Cinematic Light: this frame's sky and depth pictures and the numbers for them
+    let sky = null, light = null;
+    if (m?.kind === "video") {
+      const sk = skyOf(c), rl = relightOf(c), st = (sk || rl) && this.srcTime(c, this.t);
+      const mw = m.width || sw, mh = m.height || sh;
+      if (sk) {
+        const f = this.seqFrame(m, sk.key, st);
+        const src = String(sk.src || "");
+        const pic = src.startsWith("media:") ? (this.store.project.media[src.slice(6)] ? this.image(this.store.project.media[src.slice(6)]) : null)
+          : this.picture(`/api/skies/${encodeURIComponent(src.replace(/^preset:/, "") || "clouds")}/pic`);
+        if (f && pic) {
+          const fk = JSON.stringify([sk.key, sk.scale, sk.x, sk.y, sk.follow, sk.wind, sk.aspect, mw, mh]);
+          let fit = this.skyFits.get(fk);
+          if (!fit) { fit = skyFit(f.meta, sk, mw, mh); this.skyFits.set(fk, fit); if (this.skyFits.size > 30) this.skyFits.delete(this.skyFits.keys().next().value); }
+          const ctr = skyCentre(f.meta, sk, fit, seqIndex(f.meta, st), mw, mh);
+          const g = skyGains(sk, f.meta.mean), lv = matteLevels(sk);
+          sky = { matte: f.img, pic, lo: lv.lo, hi: lv.hi, amount: Math.max(0, Math.min(100, sk.amount ?? 100)) / 100,
+            rect: [(ctr.x / mw) * sw, (ctr.y / mh) * sh, (fit.sw / mw) * sw, (fit.sh / mh) * sh], skyGain: g.sky, fgGain: g.fg, flip: !!sk.flip };
+        }
+      }
+      if (rl) {
+        const f = rl.key ? this.seqFrame(m, rl.key, st) : null;
+        light = { P: lightParams(rl, mw / mh, !!f), depth: f ? { img: f.img, w: f.meta.w, h: f.meta.h } : null };
+      }
+    }
+    return { source, sw, sh, fit, lut, sharpen: sp.sharpen, vig: sp.vig, zoom, motion: motionAt(c, this.t), opacity: opacityAt(c, this.t), blend: c.blend, frameH: ps.height, pfx: picFx(c), stab, mb, matte, patch, sky, light };
   }
 
   // The picture of result `key` for source time t: {img, meta}, or null while it loads (then the

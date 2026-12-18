@@ -132,8 +132,19 @@ fonts, blue values):
   the Tracker's box), and press **Remove**. What other frames show behind the object is used; what
   no frame shows is painted by a second AI model. The light is matched frame by frame. Works best
   for small and middle-sized things; a very large area stays a rough guess.
+- **Replace sky** (same places): an AI model finds the sky in every frame; pick a built-in sky
+  (blue, clouds, golden hour, sunset, dusk, storm, night: drawn by the app) or a picture of the
+  project. The new sky moves with the camera (measured on the far land), and Effect Controls sets
+  its size, place, wind drift, light and edge; **Light match** gives the rest of the picture some of
+  the new sky's colour.
+- **Cinematic light** (same places): up to two lights (a lamp that falls off, or the sun) that you
+  drag on the Program monitor, with colour, strength, reach, height and softness, plus light rays,
+  haze and how much of the picture's own light stays. Looks: golden hour, sun rays, window light,
+  spotlight, candle, moonlight, neon, rim light. It works at once as flat light; **Find depth**
+  (one more AI model) makes the light follow the shapes and the haze sit in the distance.
 - **The AI models** are downloaded the first time they are needed (the app asks first):
-  Robust Video Matting (15 MB, GPL-3.0) and LaMa (208 MB, Apache-2.0). They are kept in
+  Robust Video Matting (15 MB, GPL-3.0), LaMa (208 MB, Apache-2.0), a sky finder (176 MB, MIT)
+  and Depth Anything V2 Small (99 MB, Apache-2.0). They are kept in
   `data/models` and run on the graphics card (DirectML / WebGPU), or on the processor.
   Results are kept in the cache, so the preview and the export use the same pictures.
 - **Bug Reporter** (Help → Report a bug, or the red bug button that shows when an error happens):

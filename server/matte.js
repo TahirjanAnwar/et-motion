@@ -11,12 +11,15 @@ import { hash, readJson, writeJson } from "./util.js";
 
 export const MATTE_VERSION = 2;
 export const ERASE_VERSION = 8;          // Remove Object (erase.js); here so results can be checked
+export const SKY_VERSION = 2;            // Replace Sky (sky.js)
+export const DEPTH_VERSION = 1;          // depth for Cinematic Light (depth.js)
+const VERSIONS = { matte: MATTE_VERSION, erase: ERASE_VERSION, sky: SKY_VERSION, depth: DEPTH_VERSION };
 const ms = (t) => Math.round(t * 1000);
 export const seqDir = (dataDir, media, key) => path.join(cacheDir(dataDir, media.key), "seq", key);
 export const seqMeta = (dataDir, media, key) => {
   const m = /^[0-9a-f]{16}$/.test(key || "") ? readJson(path.join(seqDir(dataDir, media, key), "meta.json")) : null;
   // a result made by an older version of the app counts as not made (it is made again)
-  return m?.done && m.v === (m.kind === "erase" ? ERASE_VERSION : MATTE_VERSION) ? m : null;
+  return m?.done && m.v === VERSIONS[m.kind || "matte"] ? m : null;
 };
 export const matteKey = (media, a, b) => hash({ v: MATTE_VERSION, kind: "matte", k: media.key, a: ms(a), b: ms(b) });
 

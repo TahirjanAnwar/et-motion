@@ -19,6 +19,20 @@ export const MODELS = {
     sha256: "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6", source: "huggingface.co/Carve/LaMa-ONNX", license: "Apache-2.0",
     gpu: ["webgpu"],              // DirectML stops at its Fourier MatMul (onnxruntime 1.31)
   },
+  // Sky segmentation (U²-Net trained on skies by xiongzhu666), MIT: where the sky is, for Replace Sky
+  sky: {
+    name: "Sky finder", file: "skyseg.onnx", size: 175997079,
+    url: "https://huggingface.co/JianyuanWang/skyseg/resolve/3ba8c6df1d9ba9ff26f637c7ba9568ac11a9aa7f/skyseg.onnx",
+    sha256: "ab9c34c64c3d821220a2886a4a06da4642ffa14d5b30e8d5339056a089aa1d39", source: "github.com/xiongzhu666/Sky-Segmentation-and-Post-processing", license: "MIT",
+    gpu: ["dml", "webgpu"],
+  },
+  // Depth Anything V2 Small (Yang et al.), Apache-2.0: how far each pixel is, for 3D lighting
+  depth: {
+    name: "Depth Anything V2 Small", file: "depth_anything_v2_small.onnx", size: 99060839,
+    url: "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx",
+    sha256: "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c", source: "huggingface.co/onnx-community/depth-anything-v2-small", license: "Apache-2.0",
+    gpu: ["webgpu", "dml"],       // 4× faster on WebGPU than DirectML on a GTX 1070
+  },
 };
 
 export const modelDir = (dataDir) => path.join(dataDir, "models");

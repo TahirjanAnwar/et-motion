@@ -613,3 +613,10 @@ button.link:hover { text-decoration: underline; }
 .trk-ov .trk-move { pointer-events: all; cursor: move; }
 .trk-ov .trk-size { pointer-events: all; cursor: nwse-resize; }
 .trk-ov text { font-family: Inter, sans-serif; font-weight: 600; }
+/* Replace Sky: the built-in skies as small pictures */
+.sky-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; padding: 6px 12px 6px 20px; }
+.sky-tile { position: relative; aspect-ratio: 16 / 9; padding: 0; border: 1px solid #3a3a3a; border-radius: 4px; background: #222 center / cover no-repeat; cursor: pointer; overflow: hidden; }
+.sky-tile span { position: absolute; inset: auto 0 0 0; padding: 1px 3px; font-size: 10px; color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, 0.7)); text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sky-tile:hover { border-color: #777; }
+.sky-tile.on { border-color: var(--accent, #2d8ceb); box-shadow: 0 0 0 1px var(--accent, #2d8ceb); }
+.light-ov text { pointer-events: none; }

@@ -7,10 +7,13 @@
 // Motion, the effects run over it (fxgl.js), and the result is then drawn like a picture.
 // Transitions work on premultiplied colour, so a clip can also fade from or to nothing (one side
 // empty): over black on V1, over what is below on the upper tracks.
+// Remove Object, Replace Sky and Cinematic Light change the clip's own pixels first, in one pass of
+// their own (aigl.js) when the sky or the light is on; then the clip's picture is that pass's result.
 // The same maths is used by the export (server/render.js) so both look the same.
 import { sharpenAmount } from "./grade.js";
 import { blendIndex } from "./blend.js";
 import { FxGL } from "./fxgl.js";
+import { AiPrep } from "./aigl.js";
 
 const VS = `#version 300 es
 in vec2 pos; out vec2 uv;
@@ -229,6 +232,7 @@ export class PictureGL {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     this.prog = prog;
     this.fx = new FxGL(gl);
+    this.ai = new AiPrep(gl);
     gl.useProgram(prog);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -340,8 +344,19 @@ export class PictureGL {
     gl.uniform1i(this.u["empty" + s], L.empty ? 1 : 0);
     gl.uniform1i(this.u["mbN" + s], 1);
     if (L.empty) return true;
-    gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.tex[i]);
-    try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source); } catch { return false; }
+    // Replace Sky / Cinematic Light (and then Remove Object too): the source through aigl.js first
+    let flip = 0;
+    if (L.sky || L.light) {
+      const pw = Math.max(16, Math.min(L.sw, Math.round(Math.max(W, (H * L.sw) / L.sh) * 1.25))), ph = Math.max(16, Math.round((pw * L.sh) / L.sw));
+      const t = this.ai.run(i, L, pw, ph);
+      if (!t) return false;
+      gl.useProgram(this.prog);
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t);
+      flip = 1;
+    } else {
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.tex[i]);
+      try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source); } catch { return false; }
+    }
     const sa = L.sw / L.sh, ta = W / H;
     let sx = 1, sy = 1;
     if (L.fit === "fit") { if (sa > ta) sy = sa / ta; else sx = ta / sa; }
@@ -358,7 +373,7 @@ export class PictureGL {
     const sb = L.stab;
     gl.uniform4f(this.u["stab" + s], sb ? sb.x : 0, sb ? sb.y : 0, sb ? sb.z : 0, sb ? sb.rot : 0);
     // L.matte = {img, lo, hi, inv}; L.patch = {img, rect: [x, y, w, h] as parts of the picture}
-    const mt = L.matte, pt = L.patch;
+    const mt = L.matte, pt = flip ? null : L.patch;
     this.upload(8 + i, this.mtTex[i], mt ? mt.img : null, this.upMt, i);
     gl.uniform4f(this.u["mtp" + s], mt ? 1 : 0, mt ? mt.lo : 0, mt ? mt.hi : 1, mt?.inv ? 1 : 0);
     this.upload(10 + i, this.ptTex[i], pt ? pt.img : null, this.upPt, i);
@@ -366,7 +381,7 @@ export class PictureGL {
     if (L.pfx?.length) {
       // the clip's frame without Motion into a frame buffer, then its effects, then use the result
       gl.uniform4f(this.u["mot" + s], 0, 0, 1, 0);
-      gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), 1, lut.size, 0);
+      gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), 1, lut.size, flip);
       const prep = this.fx.fb("fxprep", W, H);
       gl.bindFramebuffer(gl.FRAMEBUFFER, prep.fb);
       gl.viewport(0, 0, W, H);
@@ -383,7 +398,7 @@ export class PictureGL {
       gl.uniform4f(this.u["mtp" + s], 0, 0, 1, 0);         // matte and patch too
       gl.uniform4f(this.u["pr" + s], 0, 0, 0, 0);
       gl.uniform4f(this.u["fx" + s], 0, op, 2, 1);
-    } else gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), op, lut.size, 0);
+    } else gl.uniform4f(this.u["fx" + s], sharpenAmount(L.sharpen || 0), op, lut.size, flip);
     gl.uniform4f(this.u["mot" + s], m.x / fh, m.y / fh, m.scale / 100, (m.rot * Math.PI) / 180);
     // motion blur: L.mb = {d: Motion at the shutter's end minus its start, n: samples}
     const mb = L.mb;

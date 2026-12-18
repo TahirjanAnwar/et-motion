@@ -19,6 +19,9 @@ import { analyzeShake, loadStab, stabKey, trackPoints } from "./track.js";
 import { modelInfo, downloadModel, hasModel, MODELS } from "./ai.js";
 import { makeMatte, matteKey, seqMeta, seqDir } from "./matte.js";
 import { makeErase, eraseKey, eraseSpec } from "./erase.js";
+import { makeSky, skyKey } from "./sky.js";
+import { makeDepth, depthKey } from "./depth.js";
+import { skyPreset, pictureInfo, SKY_IDS } from "./skies.js";
 import * as util from "./util.js";
 
 // ---------- options ----------
@@ -414,6 +417,41 @@ route("POST", "/api/projects/:id/erase", async (req, q, { id }) => {
   if (seqMeta(settings.dataDir, m, key)) return { key, ready: true };
   const job = jobs.start("erase", "Remove object", async (j) => { await makeErase(settings.dataDir, m, a, e, spec, j); return { key }; }, { project: id });
   return { key, job: job.id };
+});
+// Replace Sky: where the sky is in a source range (and how the camera moves).
+route("POST", "/api/projects/:id/sky", async (req, q, { id }) => {
+  const { m, a, e } = aiSource(await readJsonBody(req), id);
+  const key = skyKey(m, a, e);
+  if (seqMeta(settings.dataDir, m, key)) return { key, ready: true };
+  if (!hasModel(settings.dataDir, "sky")) return { need: "sky" };
+  const job = jobs.start("sky", "Find the sky", async (j) => { await makeSky(settings.dataDir, m, a, e, j); return { key }; }, { project: id });
+  return { key, job: job.id };
+});
+// Cinematic Light: how near each part of a source range is.
+route("POST", "/api/projects/:id/depth", async (req, q, { id }) => {
+  const { m, a, e } = aiSource(await readJsonBody(req), id);
+  const key = depthKey(m, a, e);
+  if (seqMeta(settings.dataDir, m, key)) return { key, ready: true };
+  if (!hasModel(settings.dataDir, "depth")) return { need: "depth" };
+  const job = jobs.start("depth", "Find depth", async (j) => { await makeDepth(settings.dataDir, m, a, e, j); return { key }; }, { project: id });
+  return { key, job: job.id };
+});
+// The built-in skies (drawn once, when first asked for) and a project picture used as a sky.
+route("GET", "/api/skies", () => ({ skies: SKY_IDS }));
+route("GET", "/api/skies/:sid", async (req, q, { sid }) => {
+  const { mean, w, h } = await skyPreset(settings.dataDir, sid);
+  return { mean, aspect: w / h };
+});
+route("GET", "/api/skies/:sid/:what", async (req, q, { sid, what }, res) => {
+  if (what !== "pic" && what !== "thumb") throw new HttpError(404, "Not found");
+  const sk = await skyPreset(settings.dataDir, sid);
+  sendFile(req, res, what === "pic" ? sk.file : sk.thumb, { cache: "max-age=604800" });
+});
+route("GET", "/api/projects/:id/skyinfo/:mid", async (req, q, { id, mid }) => {
+  const m = projects.load(id).media[mid];
+  if (!m || m.kind !== "image") throw new HttpError(400, "Not a picture");
+  const { mean } = await pictureInfo(m.path);
+  return { mean, aspect: (m.width || 16) / (m.height || 9) };
 });
 // A result's details and its pictures (the key is a hash of what made it, so they never change).
 route("GET", "/api/projects/:id/seq/:mid/:key", (req, q, { id, mid, key }) => {

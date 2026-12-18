@@ -100,13 +100,13 @@ function follow(A, B, x, y, r, R, px = 0, py = 0, ry = r, Ry = R) {
   return search(pf, B.g, B.w, B.hh, c.x * 2, c.y * 2, 2, 2);
 }
 
-const pic = (g, w, hh) => ({ g, w, hh, h: half(g, w, hh), w2: w >> 1, h2: hh >> 1 });
+export const pic = (g, w, hh) => ({ g, w, hh, h: half(g, w, hh), w2: w >> 1, h2: hh >> 1 });
 
 // ---------- camera motion (Stabilize) ----------
 // Rotation and shift of the picture from one frame to the next, from many small patches: the most
 // agreeing pairs (RANSAC) decide, so people moving in the picture do not count.
 // skip(x, y): true for places on A not to use (as parts of the picture, 0..1).
-function frameMotion(A, B, guess, skip = null) {
+export function frameMotion(A, B, guess, skip = null) {
   const { w, hh } = A;
   const pts = [];
   const cols = 16, rows = 9, mx = w * 0.06, my = hh * 0.08;
@@ -150,7 +150,9 @@ function frameMotion(A, B, guess, skip = null) {
     if (inl.length > bestIn.length) { best = m; bestIn = inl; }
   }
   if (bestIn.length < 5) return null;
-  return fit(bestIn);
+  // also the plain shift of the agreeing patches (their middle value), for a turn-free follow
+  const med = (arr) => { const a = [...arr].sort((x, y) => x - y); return a[a.length >> 1]; };
+  return { ...fit(bestIn), sx: med(bestIn.map((p) => p[2] - p[0])), sy: med(bestIn.map((p) => p[3] - p[1])) };
 }
 
 // Analyses source time [a, b) of a file. Saved as <cache>/<media key>/stab/<key>.json:

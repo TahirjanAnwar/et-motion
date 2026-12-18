@@ -1,11 +1,12 @@
-// Remove Background and Remove Object (the page side): starts the server's work and follows it,
-// sets clip.matte / clip.erase, offers to download an AI model the first time, and shows the Remove
-// Object shape on the Program monitor (move it inside, size it at its corners) while Effect
-// Controls is open. What the results look like is in aifx.js (shared with the export).
+// Remove Background, Remove Object, Replace Sky and Cinematic Light (the page side): starts the
+// server's work and follows it, sets clip.matte / erase / sky / relight, offers to download an AI
+// model the first time, and shows the Remove Object shape and the lights on the Program monitor
+// (drag them) while Effect Controls is open. What the results look like is in aifx.js (shared with
+// the export).
 import { t } from "./i18n.js";
 import { h, toast, modal } from "./dialogs.js";
 import { get, post, waitJob } from "./api.js";
-import { MATTE_DEFAULT, ERASE_DEFAULT, aiRange } from "./aifx.js";
+import { MATTE_DEFAULT, ERASE_DEFAULT, SKY_DEFAULT, RELIGHT_DEFAULT, LIGHT_LOOKS, aiRange, relightOf } from "./aifx.js";
 import { videoClips } from "./motion.js";
 import { srcTimeOf } from "./keyframes.js";
 import { sourceMapper } from "./tracker.js";
@@ -85,6 +86,84 @@ export async function matteClip(app, clipId) {
     aiRuns.set(k, { p: 0, error: e.cancelled ? t("cancelled") : e.message }); tell();
     if (!e.cancelled) toast(t("removeBg") + ": " + e.message, "error", 7000);
   }
+}
+
+// Replace Sky / Cinematic Light depth: the server's work over the clip's used part (kind "sky" or
+// "depth"), then set(clip, key, a, b) puts the result on the clip.
+async function aiWork(app, clipId, kind, label, set) {
+  const { store, viewer } = app;
+  const x = mediaOf(store, clipId);
+  if (!x) return;
+  const [a, b] = aiRange(x.f.clip, x.m);
+  const k = clipId + ":" + kind;
+  const show = (p, msg) => { aiRuns.set(k, { p, msg }); tell(); };
+  show(0);
+  try {
+    const url = `/api/projects/${store.project.id}/${kind}`;
+    let r = await post(url, { media: x.m.id, a, b });
+    if (r.need) {
+      if (!(await ensureModel(r.need, (p) => show(p, t("aiDownloading"))))) { aiRuns.delete(k); tell(); return; }
+      r = await post(url, { media: x.m.id, a, b });
+    }
+    store.change(() => { const g = store.findClip(clipId); if (g) set(g.clip, r.key, a, b); }, { label });
+    seqKnown.set(r.key, "ok");
+    if (r.job) await waitJob(r.job, (j) => show(j.progress || 0, j.message));
+    viewer.seqs.delete(r.key);
+    seqKnown.delete(r.key);
+    viewer.requestDraw();
+    aiRuns.delete(k); tell();
+  } catch (e) {
+    aiRuns.set(k, { p: 0, error: e.cancelled ? t("cancelled") : e.message }); tell();
+    if (!e.cancelled) toast(label + ": " + e.message, "error", 7000);
+  }
+}
+
+// Replace Sky: finds the sky in the clip's used part (again, keeping the settings).
+export async function skyClip(app, clipId) {
+  if (!app.store.findClip(clipId)?.clip.sky?.src) await skySource(app, clipId, SKY_DEFAULT.src, { undo: false });
+  return aiWork(app, clipId, "sky", t("replaceSky"), (c, key, a, b) => { c.sky = { ...SKY_DEFAULT, ...(c.sky || {}), on: true, key, a, b }; });
+}
+// The sky picture: "preset:<id>" or "media:<id>" (its average colour and shape come from the server).
+export async function skySource(app, clipId, src, { undo = true } = {}) {
+  const { store } = app, pid = store.project.id;
+  try {
+    const info = src.startsWith("media:") ? await get(`/api/projects/${pid}/skyinfo/${src.slice(6)}`) : await get(`/api/skies/${encodeURIComponent(src.slice(7))}`);
+    store.change(() => {
+      const g = store.findClip(clipId);
+      if (g) g.clip.sky = { ...SKY_DEFAULT, ...(g.clip.sky || {}), on: g.clip.sky?.on ?? true, src, mean: info.mean, aspect: info.aspect };
+    }, undo ? { label: t("skyPicture") } : { undo: false });
+  } catch (e) { toast(t("replaceSky") + ": " + e.message, "error", 7000); }
+}
+export function skySelected(app) {
+  const vids = videoClips(app.store);
+  if (!vids.length) { toast(t("selectVideoClip"), "info"); return; }
+  app.layout.show("ec");
+  for (const v of vids) skyClip(app, v.clip.id);
+}
+
+// Cinematic Light: puts the lights on the clip (flat light: works at once); depth makes them follow
+// the shapes in the picture (found by the server, once).
+export function lightSelected(app) {
+  const { store, layout } = app;
+  const vids = videoClips(store);
+  if (!vids.length) { toast(t("selectVideoClip"), "info"); return; }
+  store.change(() => {
+    for (const v of vids) {
+      const g = store.findClip(v.clip.id);
+      if (g && !g.clip.relight) g.clip.relight = structuredClone(RELIGHT_DEFAULT);
+      else if (g) g.clip.relight.on = true;
+    }
+  }, { label: t("relight") });
+  layout.show("ec");
+}
+export const depthClip = (app, clipId) => aiWork(app, clipId, "depth", t("findDepth"), (c, key, a, b) => {
+  c.relight = { ...structuredClone(RELIGHT_DEFAULT), ...(c.relight || {}), key, a, b };
+});
+// A look: the lights, ambient, rays and haze of LIGHT_LOOKS[id] (the depth result stays).
+export function lightLook(cl, id) {
+  const L = LIGHT_LOOKS[id];
+  if (!L) { cl.relight = { ...cl.relight, look: "custom" }; return; }
+  cl.relight = { ...cl.relight, ...structuredClone(L), look: id };
 }
 
 export function matteSelected(app) {
@@ -256,6 +335,85 @@ export class EraseOverlay {
       const up = () => {
         window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up);
         this.store.endEdit(snap, t("removeObj"));
+      };
+      window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+    });
+  }
+}
+
+// ---------- the lights on the Program monitor ----------
+export class LightOverlay {
+  constructor(store, { viewer, layout }) {
+    this.store = store; this.viewer = viewer; this.layout = layout;
+    this.svg = s("svg", { class: "trk-ov light-ov" });
+    viewer.wrap.append(this.svg);
+    for (const ev of ["select", "change", "load"]) store.on(ev, () => this.draw());
+    viewer.onTime(() => this.draw());
+    layout.onTab(() => this.draw());
+    window.addEventListener("resize", () => this.draw());
+  }
+
+  target() {
+    const sel = this.store.selected();
+    if (sel.length !== 1) return null;
+    const { clip, track } = sel[0];
+    const m = this.store.project?.media[clip.media];
+    return relightOf(clip) && m?.kind === "video" ? { clip, track, media: m } : null;
+  }
+
+  draw() {
+    const svg = this.svg;
+    svg.replaceChildren();
+    const sel = this.layout.isShown("ec") && this.target();
+    const c = sel?.clip, tl = this.viewer.t;
+    if (!sel || tl < c.start || tl >= c.start + c.dur) { svg.style.display = "none"; return; }
+    const ps = this.store.project.settings, m = sel.media, mw = m.width || 1920, mh = m.height || 1080;
+    svg.style.display = "";
+    svg.setAttribute("viewBox", `0 0 ${ps.width} ${ps.height}`);
+    const mp = sourceMapper(this.store.project, c, sel.track, m, tl);
+    const px = ps.width / Math.max(1, this.viewer.wrap.clientWidth);
+    const r = relightOf(c);
+    r.lights.forEach((l, i) => {
+      if (l.on === false) return;
+      const [cx, cy] = mp.to(l.x * mw, l.y * mh);
+      const g = s("g", { class: "trk-move" });
+      const rr = 11 * px;
+      if (l.kind === "lamp") g.append(s("circle", { cx, cy, r: Math.max(rr * 2, (0.05 + (l.size / 100) * 1.2) * mh * mp.k * 0.5), fill: "none", stroke: l.color, "stroke-width": px, "stroke-dasharray": `${3 * px} ${4 * px}`, opacity: 0.6 }));
+      else for (let a = 0; a < 8; a++) {
+        const an = (a * Math.PI) / 4;
+        g.append(s("line", { x1: cx + Math.cos(an) * rr * 1.3, y1: cy + Math.sin(an) * rr * 1.3, x2: cx + Math.cos(an) * rr * 1.9, y2: cy + Math.sin(an) * rr * 1.9, stroke: l.color, "stroke-width": 2 * px }));
+      }
+      g.append(s("circle", { cx, cy, r: rr, fill: l.color, stroke: "#000", "stroke-width": px, opacity: 0.95 }));
+      const tx = s("text", { x: cx, y: cy + 4 * px, "text-anchor": "middle", "font-size": 11 * px, fill: "#000", "font-weight": "700" });
+      tx.textContent = String(i + 1);
+      g.append(tx);
+      svg.append(g);
+      this.dragger(g, c.id, i, mp, mw, mh);
+    });
+  }
+
+  dragger(el, clipId, i, mp, mw, mh) {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      this.viewer.pause();
+      const svg = this.svg;
+      const toSrc = (ev) => { const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const q = pt.matrixTransform(svg.getScreenCTM().inverse()); return mp.from(q.x, q.y); };
+      const snap = this.store.beginEdit();
+      const mv = (ev) => {
+        const [x, y] = toSrc(ev);
+        this.store.change(() => {
+          const g = this.store.findClip(clipId);
+          if (!g?.clip.relight) return;
+          const lights = relightOf(g.clip).lights.map((l) => ({ ...l }));
+          lights[i].x = Math.round(Math.min(1.5, Math.max(-0.5, x / mw)) * 1e4) / 1e4;
+          lights[i].y = Math.round(Math.min(1.5, Math.max(-0.5, y / mh)) * 1e4) / 1e4;
+          g.clip.relight = { ...g.clip.relight, lights, look: "custom" };
+        }, { undo: false });
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up);
+        this.store.endEdit(snap, t("moveLight"));
       };
       window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
     });
