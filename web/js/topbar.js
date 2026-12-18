@@ -149,9 +149,26 @@ export function initTopBar(app) {
     openMenu = btn; btn.classList.add("open");
     new MutationObserver((_, ob) => { if (!m.isConnected) { btn.classList.remove("open"); if (openMenu === btn) openMenu = null; ob.disconnect(); } }).observe(document.body, { childList: true });
   };
+  // A press on the button of the open menu: the menu's own "click outside" closes it before this
+  // button hears the click, so it is noted first (window capture runs before that), and the click then
+  // leaves the menu closed instead of opening it again.
+  let pressedOpen = null;
+  window.addEventListener("pointerdown", (e) => {
+    const b = e.target.closest?.("#menubar [data-menu]");
+    pressedOpen = b && openMenu === b && document.querySelector(".ctx-menu") ? { b, at: performance.now() } : null;
+  }, true);
   for (const b of document.querySelectorAll("#menubar [data-menu]")) {
     // a click right after the pointer opened this menu by moving onto it keeps it open
-    b.onclick = (e) => { e.stopPropagation(); if (openMenu === b) { if (performance.now() - (b._hoverAt || 0) > 400) document.querySelector(".ctx-menu")?.remove(); return; } showMenu(b); };
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const wasOpen = pressedOpen?.b === b; pressedOpen = null;
+      if (wasOpen) {
+        if (performance.now() - (b._hoverAt || 0) < 400 && !document.querySelector(".ctx-menu")) showMenu(b);
+        return;
+      }
+      if (openMenu === b) { if (performance.now() - (b._hoverAt || 0) > 400) document.querySelector(".ctx-menu")?.remove(); return; }
+      showMenu(b);
+    };
     // moving across the bar while a menu is open opens the next one, like a menu bar
     b.onpointerenter = () => { if (openMenu && openMenu !== b) { showMenu(b); b._hoverAt = performance.now(); } };
   }
