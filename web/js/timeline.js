@@ -80,6 +80,7 @@ export class Timeline {
     this.canvas.addEventListener("pointermove", (e) => this.move(e));
     this.canvas.addEventListener("pointerup", (e) => this.up(e));
     this.canvas.addEventListener("pointercancel", () => { this.drag = null; this.preview = null; this.invalidate(); });
+    this.canvas.addEventListener("pointerleave", () => this.setHeadHover(null));
     this.canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); this.trackMenu(e); });
     this.canvas.addEventListener("dblclick", (e) => {
@@ -367,6 +368,9 @@ export class Timeline {
         g.fillStyle = "#fff"; g.font = cf(`600 11px ${FONT}`); g.textAlign = "center"; g.textBaseline = "middle";
         g.fillText(tr.kind === "video" ? "V1" : "A1", 19, y + h / 2);
       }
+      const hov = this.headHover?.id === tr.id ? this.headHover : null;
+      const hoverBox = (key) => { if (hov?.key !== key) return; const b = hov.box; g.fillStyle = "rgba(255,255,255,.13)"; rr(g, b.x, b.y, b.w, b.h, 4); g.fill(); };
+      hoverBox("lock");
       this.iconLock(g, 49, y + h / 2, tr.lock);
       // target: the track's name box
       g.fillStyle = tr.kind === "caption" ? "#6b4fb0" : patch; rr(g, 64, by, 26, bh, R); g.fill();
@@ -376,8 +380,11 @@ export class Timeline {
       const two = h >= 44;
       const iy = two ? y + h / 2 - 10 : y + h / 2;
       let ix = 108;
-      if (!isSoundKind(tr.kind)) { this.iconEye(g, ix, iy, !tr.hide); ix += 26; }
-      else { this.iconBox(g, ix, iy, "M", tr.mute, "#60b555", R); this.iconBox(g, ix + 22, iy, "S", tr.solo, "#e5c94b", R); ix += 48; }
+      if (!isSoundKind(tr.kind)) { hoverBox("hide"); this.iconEye(g, ix, iy, !tr.hide); ix += 26; }
+      else {
+        hoverBox("mute"); this.iconBox(g, ix, iy, "M", tr.mute, "#60b555", R);
+        hoverBox("solo"); this.iconBox(g, ix + 22, iy, "S", tr.solo, "#e5c94b", R); ix += 48;
+      }
       g.fillStyle = COL.name; g.font = cf(`13px ${FONT}`); g.textAlign = "left"; g.textBaseline = "middle";
       const label = this.trackName(tr);
       if (two) g.fillText(label, 100, y + h / 2 + 11, HEAD - 106);
@@ -809,16 +816,34 @@ export class Timeline {
   snapT(tm) { const fps = this.store.fps; return Math.max(0, Math.round((tm + this.snap([tm], new Set(), false)) * fps) / fps); }
 
   // ---------- header clicks ----------
-  headClick(h) {
-    const r = h.row; if (!r) return;
+  // The switch of a track header under the pointer: lock, show/hide, mute, solo, with the box drawn
+  // behind it while the pointer is over it (like the big editors), or null.
+  headBtnAt(h) {
+    const r = h?.row; if (!r || !h.head) return null;
     const tr = r.track, x = h.x;
-    const flip = (k, label) => this.store.change((p) => { const tt = p.tracks.find((q) => q.id === tr.id); tt[k] = !tt[k]; }, { label });
     const mid = r.y + r.h / 2, iy = r.h >= 44 ? mid - 10 : mid;
-    if (Math.abs(x - 49) < 9 && Math.abs(h.y - mid) < 12) return flip("lock", t("hLock"));
-    if (Math.abs(h.y - iy) > 11) return;
-    if (!isSoundKind(tr.kind)) { if (Math.abs(x - 108) < 11) return flip("hide", t("hShow")); return; }
-    if (Math.abs(x - 108) < 10) return flip("mute", t("hMute"));
-    if (Math.abs(x - 130) < 10) return flip("solo", t("hSolo"));
+    const btn = (key, cx, cy, label) => ({ id: tr.id, key, label, box: { x: cx - 11, y: cy - 11, w: 22, h: 22 } });
+    if (Math.abs(x - 49) < 9 && Math.abs(h.y - mid) < 12) return btn("lock", 49, mid, t("hLock"));
+    if (Math.abs(h.y - iy) > 11) return null;
+    if (!isSoundKind(tr.kind)) return Math.abs(x - 108) < 11 ? btn("hide", 108, iy, t("hShow")) : null;
+    if (Math.abs(x - 108) < 10) return btn("mute", 108, iy, t("hMute"));
+    if (Math.abs(x - 130) < 10) return btn("solo", 130, iy, t("hSolo"));
+    return null;
+  }
+
+  setHeadHover(b) {
+    const key = b ? b.id + ":" + b.key : "";
+    if (key === (this.headHoverKey || "")) return;
+    this.headHoverKey = key; this.headHover = b;
+    this.canvas.title = b ? b.label : "";
+    this.invalidate();
+  }
+
+  headClick(h) {
+    const b = this.headBtnAt(h); if (!b) return;
+    const tr = h.row.track;
+    const flip = (k, label) => this.store.change((p) => { const tt = p.tracks.find((q) => q.id === tr.id); tt[k] = !tt[k]; }, { label });
+    flip(b.key, b.label);
   }
 
   // Right-click: on a clip the clip menu (sync, stabilize, track ...), else add or remove tracks.
@@ -958,6 +983,7 @@ export class Timeline {
   move(e) {
     const h = this.hit(e);
     if (!this.drag) {
+      this.setHeadHover(this.headBtnAt(h));
       let cur = TOOL_CURSOR[this.tool] || "default";
       if (this.tool === "select") cur = h?.fade || h?.edge || (h?.trans && this.transEdge(h)) ? "ew-resize" : h?.clip ? "grab" : h?.ruler ? "col-resize" : "default";
       if (["ripple", "roll", "rate"].includes(this.tool) && !h?.edge) cur = "default";
