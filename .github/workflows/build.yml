@@ -29,6 +29,7 @@ env:
 jobs:
   windows:
     runs-on: windows-2025
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,7 +73,8 @@ jobs:
         run: |
           $setup = (Get-ChildItem dist\ET-MOTION-Setup-*.exe).FullName
           $dir = Join-Path $env:RUNNER_TEMP "etm-install"
-          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/TASKS=`"`"" -Wait
+          $inst = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/TASKS=`"`"" -PassThru
+          if (-not $inst.WaitForExit(300000)) { throw "The install did not finish in 5 minutes" }
           if (-not (Test-Path "$dir\runtime\node.exe")) { throw "Not installed" }
           $d = Join-Path $env:RUNNER_TEMP "etm-data2"
           $p = Start-Process "$dir\runtime\node.exe" -ArgumentList "server\main.js","--no-window","--port","7898","--data","`"$d`"" -WorkingDirectory $dir -PassThru -NoNewWindow
@@ -82,14 +84,17 @@ jobs:
           if (-not $ok) { throw "The installed app did not start" }
           # an update from inside the app: the same installer again, quiet, with /relaunch=1 -> it must
           # start the app by itself (on its usual port 7870)
-          Start-Process $setup -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/relaunch=1" -Wait
+          # (WaitForExit, not Start-Process -Wait: that also waits for the app the installer starts)
+          $up = Start-Process $setup -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/relaunch=1" -PassThru
+          if (-not $up.WaitForExit(300000)) { throw "The quiet update did not finish in 5 minutes" }
           $ok = $false
           for ($i = 0; $i -lt 60 -and -not $ok; $i++) { Start-Sleep 1; try { $info = Invoke-RestMethod http://127.0.0.1:7870/api/info; $ok = $true } catch {} }
           if (-not $ok) { throw "The installer did not start the app again (/relaunch=1)" }
           "Started again after the quiet update: ET-MOTION $($info.version)"
           Get-Process node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" } | Stop-Process -Force
           Start-Sleep 2
-          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          $un = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -PassThru
+          if (-not $un.WaitForExit(300000)) { throw "The uninstall did not finish in 5 minutes" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -108,6 +113,7 @@ jobs:
             runner: ${{ inputs.mac_intel_runner || 'macos-26-intel' }}
             ffmpeg: amd64/1766437297_8.0.1
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
