@@ -103,7 +103,8 @@ export class Props {
       if (def !== undefined) sl.addEventListener("dblclick", () => this.store.change((p) => onValue(p, def), { label: name }));
     }
     if (slider) return h("div", { class: "lum-row", title: hint || "" }, h("span", { class: "name" }, name), sl, val);
-    return h("div", { class: "prop", title: hint || "" }, h("span", { class: "stopwatch" }, "⏱"), h("span", { class: "name" }, name), h("span", { class: "ctl" }, val));
+    // a number that can't change over time: no stopwatch (as in the big editors), only its place
+    return h("div", { class: "prop", title: hint || "" }, h("span", { class: "sw-space" }), h("span", { class: "name" }, name), h("span", { class: "ctl" }, val));
   }
 
   toggle(name, on, onChange) {
