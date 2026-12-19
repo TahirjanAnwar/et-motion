@@ -378,5 +378,4 @@ Parts that come from others keep their own licenses: **FFmpeg** inside the insta
 a separate program, `tools/installer/FFmpeg-LICENSE.txt`), the **UKIJ** Uyghur fonts (OFL-1.1 or LGPL-3,
 `web/fonts/UKIJ-LICENSE.txt`), the npm packages in `node_modules`, and the AI models downloaded on
 first use (Robust Video Matting GPL-3.0, LaMa Apache-2.0, sky finder MIT, Depth Anything V2 Small
-Apache-2.0).
-
+Apache-2.0). See `THIRD-PARTY-NOTICES.md`.
