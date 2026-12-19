@@ -368,3 +368,15 @@ node server/main.js --no-window --port 7871 --data <a test folder>
 ```
 
 `--data` (or `ET_MOTION_HOME`) keeps test projects away from the real `data` folder.
+
+## License
+
+ET-MOTION's own code is under the **MIT License** (see `LICENSE`): you may use, change and share it,
+also in other projects, as long as the copyright notice stays with it.
+
+Parts that come from others keep their own licenses: **FFmpeg** inside the installers (GPL-3.0, run as
+a separate program, `tools/installer/FFmpeg-LICENSE.txt`), the **UKIJ** Uyghur fonts (OFL-1.1 or LGPL-3,
+`web/fonts/UKIJ-LICENSE.txt`), the npm packages in `node_modules`, and the AI models downloaded on
+first use (Robust Video Matting GPL-3.0, LaMa Apache-2.0, sky finder MIT, Depth Anything V2 Small
+Apache-2.0).
+

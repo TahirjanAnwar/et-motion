@@ -28,7 +28,7 @@ fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 
 // the app
-for (const p of ["server", "web", "plugins", "assets", "package.json", "package-lock.json", "README.md"]) copy(p);
+for (const p of ["server", "web", "plugins", "assets", "package.json", "package-lock.json", "README.md", "LICENSE"]) copy(p);
 if (win) for (const p of ["ET-MOTION.cmd", "ET-MOTION.vbs"]) copy(p);
 
 // its packages, without the onnxruntime files of other systems and processors
