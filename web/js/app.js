@@ -1030,4 +1030,4 @@ async function main() {
 
 main().catch((e) => { console.error(e); document.body.append(h("pre", { class: "error pad" }, String(e.stack || e))); });
 
-window.__etm = { store, get viewer() { return viewer; }, get timeline() { return timeline; }, get layout() { return layout; }, get source() { return source; }, get ec() { return ec; } };
+window.__etm = { store, get viewer() { return viewer; }, get timeline() { return timeline; }, get layout() { return layout; }, get source() { return source; }, get ec() { return ec; }, get importPage() { return importPage; } };

@@ -217,7 +217,9 @@ export class ImportPage {
       const x = h("div", { class: "imp-chip", title: e.path }, this.pic(e, "imp-cpic"), h("button", { class: "imp-cx", title: t("remove"), onclick: () => this.toggle(e, false) }, "✕"));
       strip.append(x);
     }
-    const count = h("div", { class: "imp-count" }, picks.length ? t("nPicked", { n: picks.length }) : t("pickFiles"));
+    // while importing: how far it is (the scan of long clips on a slow disk takes a while)
+    const count = h("div", { class: "imp-count" }, this.busy ? this.busyText() : picks.length ? t("nPicked", { n: picks.length }) : t("pickFiles"));
+    this.countEl = count;
     const go = h("button", { class: "primary imp-go", disabled: !picks.length || this.busy, onclick: () => this.doImport() }, t("import"));
     return h("div", { class: "imp-tray" }, strip, count, h("div", { class: "imp-acts" },
       h("button", { class: "imp-cancel", onclick: () => this.close() }, t("cancel")), go));
@@ -250,7 +252,8 @@ export class ImportPage {
       await this.store.save();
       const { job } = await post(`/api/projects/${p.id}/import`, { paths: picks.map((e) => e.path), folder: this.cur?.path || "", copyTo: s.copy ? s.copyTo : undefined });
       this.jobs?.track?.(job, t("importing"));
-      const r = await waitJob(job);
+      this.jobInfo = null;
+      const r = await waitJob(job, (j) => { this.jobInfo = j; if (this.countEl?.isConnected) this.countEl.textContent = this.busyText(); });
       const ids = r?.media || [];
       // the project as the server has it now, then the bin and the timeline
       for (let i = 0; i < 25 && ids.some((id) => !this.store.project.media[id]); i++) await new Promise((ok) => setTimeout(ok, 200));
@@ -262,6 +265,10 @@ export class ImportPage {
       this.onDone?.(have);
     } catch (e) { if (!e.cancelled) toast(e.message, "error"); }
     finally { this.busy = false; if (this.isOpen()) this.render(); }
+  }
+  busyText() {
+    const j = this.jobInfo, pct = Math.round((j?.progress || 0) * 100);
+    return `${t("importing")}… ${pct}%` + (j?.message ? ` · ${j.message}` : "");
   }
   placeImported(p, ids) {
     const s = this.st;

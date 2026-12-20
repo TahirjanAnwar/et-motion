@@ -131,14 +131,29 @@ async function importFiles(projectId, files, job, { from = 0, to = 1 } = {}) {
       added.push(m);
       known.set(f.toLowerCase(), m);
     }
-    await scan(settings.dataDir, m, {
-      signal: job.signal,
-      onProgress: (q) => job.progress(from + ((to - from) * (i + q)) / files.length),
-    });
+    // a file whose scan fails once more is still imported (it only misses its small pictures)
+    for (let k = 0; k < 2; k++) {
+      try {
+        await scan(settings.dataDir, m, { signal: job.signal, onProgress: (q) => job.progress(from + ((to - from) * (i + q)) / files.length) });
+        break;
+      } catch (e) {
+        if (e.cancelled || job.signal?.cancelled) throw e;
+        console.warn("scan", path.basename(f), e.message);
+      }
+    }
     results.push(m);
   }
   if (added.length) {
-    await projects.update(projectId, (proj) => { for (const m of added) proj.media[m.id] = m; });
+    // another import may have added the same file meanwhile: keep that one, not a second copy
+    const same = new Map();
+    await projects.update(projectId, (proj) => {
+      const have = new Map(Object.values(proj.media).map((m) => [m.path.toLowerCase(), m]));
+      for (const m of added) {
+        const old = have.get(m.path.toLowerCase());
+        if (old) same.set(m.id, old); else { proj.media[m.id] = m; have.set(m.path.toLowerCase(), m); }
+      }
+    });
+    return results.map((m) => same.get(m.id) || m);
   }
   return results;
 }

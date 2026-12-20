@@ -84,10 +84,27 @@ export function loadScan(dataDir, key) {
 // Thumbnails on keyframes (fast: only keyframes are decoded, and long clips are only read where
 // a sample is taken), each with its real time, brightness, contrast, sharpness and a tiny 16x9 signature.
 // Also measures the sound level every 0.1 s. Result: <cache>/scan.json + thumbs/00001.jpg ...
-export async function scan(dataDir, media, { signal, onProgress } = {}) {
+// One scan per file at a time: two imports of the same file (a second click, another project, a
+// plugin) share the scan that is running instead of writing the same thumbnail files at once
+// (that made one of them fail, and its whole import with it).
+const SCANNING = new Map();
+export async function scan(dataDir, media, opts = {}) {
+  for (let tries = 0; ; tries++) {
+    const done = loadScan(dataDir, media.key);
+    if (done) return done;
+    const running = SCANNING.get(media.key);
+    if (running && tries < 3) {
+      try { return await running; }
+      catch (e) { if (opts.signal?.cancelled) throw e; continue; }   // that one stopped: scan it here
+    }
+    const p = scanOnce(dataDir, media, opts);
+    SCANNING.set(media.key, p);
+    try { return await p; } finally { if (SCANNING.get(media.key) === p) SCANNING.delete(media.key); }
+  }
+}
+
+async function scanOnce(dataDir, media, { signal, onProgress } = {}) {
   const dir = cacheDir(dataDir, media.key);
-  const done = loadScan(dataDir, media.key);
-  if (done) return done;
   if (media.kind === "model") return { version: SCAN_VERSION, key: media.key, name: media.name, duration: 0, thumbs: [], rms: [], rmsStep: 0.1 };
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, "thumbs"), { recursive: true });
@@ -124,7 +141,7 @@ export async function scan(dataDir, media, { signal, onProgress } = {}) {
       for (const g of got) {
         if (!g) continue;
         const k = g.t.toFixed(3);
-        if (seen.has(k)) { fs.rmSync(g.tmp, { force: true }); continue; }
+        if (seen.has(k) || !fs.existsSync(g.tmp)) { fs.rmSync(g.tmp, { force: true }); continue; }
         seen.add(k);
         const n = result.thumbs.length + 1;
         fs.renameSync(g.tmp, path.join(dir, "thumbs", `${String(n).padStart(5, "0")}.jpg`));
