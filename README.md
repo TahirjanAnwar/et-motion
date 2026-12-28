@@ -180,6 +180,10 @@ fonts, blue values):
 - **Keys**: `Space`, `J K L`, `← →`, `↑ ↓` (cuts), `I O X`, `M`, `;` lift, `'` extract,
   `Ctrl+K` add edit, `Q W` ripple trim, `Delete` / `Shift+Delete`, `S` snapping, `+ − \`,
   `` ` `` maximize the panel, `F` match frame. All in Help → Keyboard shortcuts.
+- **Move and copy clips on the timeline**: drag a clip sideways in time, or up and down onto another
+  video track (V1, V2, V3 ...; sound onto other sound tracks). Dragged above the top video track it gets
+  a new one. Hold `Ctrl` and drag: the clip stays and a copy goes where you let go, on any of these
+  tracks (several selected clips too). `Alt` while dragging: no snapping.
 - **Select, copy and delete**: click, `Ctrl`-click or `Shift`-click clips, files in the Project
   panel, effects in Effect Controls and nodes on the Color and VFX pages; then `Ctrl+C`, `Ctrl+X`,
   `Ctrl+V`, `Ctrl+Shift+D` (duplicate) or `Delete` / `Backspace`. Only the selected items change.

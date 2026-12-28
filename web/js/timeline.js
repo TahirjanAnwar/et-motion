@@ -10,6 +10,7 @@ import { isFxDrag, dropFx, draggedFx, needsClip } from "./fxdrag.js";
 import { keyTimes, keysOf, valueAt, setKey, propDef, tlTimeOf, srcTimeOf, srcEndOf } from "./keyframes.js";
 import { contextMenu } from "./dialogs.js";
 import { t } from "./i18n.js";
+import { familyOf, planMove, newTracksOf, applyMove } from "./clipmove.js";
 
 // Sizes and colours as FilmCraft's timeline: header column, ruler band (the timecode and the toolbar
 // are page elements over its left corner), the Mix row and the zoom scroll bar at the bottom.
@@ -97,7 +98,7 @@ export class Timeline {
     this.canvas.addEventListener("pointerdown", (e) => this.down(e));
     this.canvas.addEventListener("pointermove", (e) => this.move(e));
     this.canvas.addEventListener("pointerup", (e) => this.up(e));
-    this.canvas.addEventListener("pointercancel", () => { this.drag = null; this.preview = null; this.invalidate(); });
+    this.canvas.addEventListener("pointercancel", () => { this.drag = null; this.preview = null; this.layoutRows(); this.invalidate(); });
     this.canvas.addEventListener("pointerleave", () => { this.setHeadHover(null); this.setHoverX(null); });
     this.canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); this.trackMenu(e); });
@@ -158,16 +159,26 @@ export class Timeline {
 
   // Track names as other editors show them: V1, V2... from the bottom video track up, A1, A2... down.
   labels() {
-    const p = this.store.project, out = new Map();
-    const vids = p.tracks.filter((t) => t.kind === "overlay" || isVideoKind(t.kind));
-    const ord = ORDER.flatMap((k) => p.tracks.filter((t) => t.kind === k));
+    const tracks = this.shownTracks(), out = new Map();
+    const vids = tracks.filter((t) => t.kind === "overlay" || isVideoKind(t.kind));
+    const ord = ORDER.flatMap((k) => tracks.filter((t) => t.kind === k));
     let v = 1;
     for (const tr of ord.filter((t) => vids.includes(t)).reverse()) out.set(tr.id, "V" + v++);
     let a = 1;
     for (const tr of ord.filter((t) => t.kind === "audio" || t.kind === "music")) out.set(tr.id, "A" + a++);
     let c = 1;
-    for (const tr of p.tracks.filter((t) => t.kind === "caption")) out.set(tr.id, "C" + c++);
+    for (const tr of tracks.filter((t) => t.kind === "caption")) out.set(tr.id, "C" + c++);
     return out;
+  }
+
+  // The project's tracks, and while a clip is dragged above the top video track also the new ones it will
+  // get ("+1" the lowest), where addTrack puts them.
+  shownTracks() {
+    const tracks = this.store.project.tracks, n = this.drag?.fresh || 0;
+    if (!n) return tracks;
+    const i = tracks.findIndex((x) => isVideoKind(x.kind));
+    const fresh = Array.from({ length: n }, (_, k) => ({ id: "+" + (n - k), kind: "layer", name: "", clips: [], fresh: true }));
+    return [...tracks.slice(0, i < 0 ? tracks.length : i), ...fresh, ...tracks.slice(i < 0 ? tracks.length : i)];
   }
 
   // The track area: from the ruler down to the Mix row.
@@ -180,7 +191,7 @@ export class Timeline {
     if (!p) return;
     this.names = this.labels();
     const tall = this.disp.tall ? 1.35 : 1, RH = this.classic ? ROW_H_CLASSIC : ROW_H;
-    const kinds = ORDER.flatMap((k) => p.tracks.filter((t) => t.kind === k));
+    const tracks = this.shownTracks(), kinds = ORDER.flatMap((k) => tracks.filter((t) => t.kind === k));
     const total = kinds.reduce((s, t) => s + (RH[t.kind] || 40) * tall + 1, 0) + DIV;
     const room = this.bottom - this.top;
     this.contentH = total;
@@ -247,6 +258,16 @@ export class Timeline {
     return clip;
   }
 
+  // The clips a row shows now: during a drag the moved clips are on the track they will go to, copies
+  // (ghost) beside their originals.
+  rowClips(r) {
+    const pv = this.preview, mv = pv?.move;
+    if (!mv) return r.track.clips.map((c) => this.clipView(c));
+    const out = pv.copy ? r.track.clips.slice() : r.track.clips.filter((c) => !mv.has(c.id));
+    for (const m of mv.values()) if (m.to === r.track.id && !(pv.copy && m.to === m.from && m.start === m.clip.start)) out.push({ ...m.clip, start: m.start, ghost: pv.copy });
+    return out;
+  }
+
   // ---------- drawing ----------
   draw() {
     const g = this.ctx, p = this.store.project, classic = this.classic;
@@ -272,19 +293,17 @@ export class Timeline {
       beats.forEach((m, i) => { if (m < t0 || m > t1) return; g.fillStyle = i % 4 === 0 ? COL.bar : COL.beat; g.fillRect(Math.round(this.x(m)), top, 1, bot - top); });
     }
     // clips
-    const pv = this.preview, moving = pv?.toTrack ? new Set([pv.id, ...Object.keys(pv.others || {})]) : null;
-    const movedClips = moving ? (this.store.trackById(this.drag?.track)?.clips || []).filter((c) => moving.has(c.id)) : [];
+    const copying = !!this.preview?.copy;
     for (const r of this.rows) {
       if (r.y + r.h < top || r.y > bot) continue;
       g.save();
       g.beginPath(); g.rect(HEAD, r.y, this.W - HEAD, r.h); g.clip();
-      let list = r.track.clips;
-      if (moving) { list = list.filter((c) => !moving.has(c.id)); if (r.track.id === pv.toTrack) list = list.concat(movedClips); }
-      for (const c0 of list) {
-        const c = this.clipView(c0);
+      if (r.track.fresh) { g.fillStyle = "rgba(47,107,223,.14)"; g.fillRect(HEAD, r.y, this.W - HEAD, r.h); }
+      for (const c of this.rowClips(r)) {
+        const picked = copying ? !!c.ghost : this.store.selection.has(c.id);
         if (c.start + c.dur < t0 || c.start > t1) continue;
-        if (classic) this.drawClipClassic(g, r, c, this.store.selection.has(c.id));
-        else this.drawClip(g, r, c, this.store.selection.has(c.id));
+        if (classic) this.drawClipClassic(g, r, c, picked);
+        else this.drawClip(g, r, c, picked);
         if (c.id === this.fxHover) {   // an effect is dragged over this clip
           g.save(); g.strokeStyle = "#ffd23c"; g.lineWidth = 2; g.setLineDash([]);
           const x0 = this.x(c.start), x1 = this.x(c.start + c.dur);
@@ -723,7 +742,7 @@ export class Timeline {
   }
 
   drawTransitions(g, r) {
-    for (const wdw of this.transWindows(r.track.clips.map((c) => this.clipView(c)))) {
+    for (const wdw of this.transWindows(this.rowClips(r))) {
       const xa = this.x(wdw.t0), xb = this.x(wdw.t1), y = r.y + 15, h = Math.max(10, r.h - 17);
       if (xb < HEAD || xa > this.W) continue;
       const grd = g.createLinearGradient(xa, y, xb, y + h);
@@ -1042,15 +1061,12 @@ export class Timeline {
     }
     // the level line: drag it up or down (between two keys: both of them), Ctrl + click adds a key;
     // a key on it: drag it (value and time)
-    const band = tool === "select" ? this.bandAt(h) : null;
-    if (band) {
-      const c = h.clip, fps = this.store.fps;
+    // Ctrl: a drag makes a copy, a click adds the clip to the selection (on the level line: adds a key)
+    const ctrl = (e.ctrlKey || e.metaKey) && !e.shiftKey && !touch;
+    const band = tool === "select" ? this.bandAt(h) : null, onLine = ctrl && band?.kind === "line";
+    if (band && !onLine) {
+      const c = h.clip;
       if (!this.store.selection.has(c.id)) this.store.select(c.id);
-      if (band.kind === "line" && (e.ctrlKey || e.metaKey)) {
-        const at = Math.round(h.t * fps) / fps;
-        this.store.change(() => { const f = this.store.findClip(c.id); if (f) setKey(f.clip, band.prop, at, Math.round(valueAt(f.clip, band.prop, at) * 10) / 10, fps); }, { label: t("addRemoveKey") });
-        return;
-      }
       this.drag = { mode: band.kind === "key" ? "bandkey" : "band", id: c.id, prop: band.prop, band, i: band.i, x0: h.x, y0: h.y, t: h.t,
         keys0: (keysOf(c, band.prop) || []).map((k) => ({ ...k })), v0: propDef(band.prop).get(c), snap: this.store.beginEdit(), moved: false };
       return;
@@ -1064,6 +1080,18 @@ export class Timeline {
       return;
     }
     const id = h.clip.id;
+    if (ctrl && !["slip", "slide"].includes(tool) && !(h.edge && ["ripple", "roll", "rate"].includes(tool))) {
+      // decided when the mouse moves (copy what is selected, or just this clip) or is let go (a click)
+      const ids = this.store.selection.has(id) ? [...this.store.selection] : [id], orig = {};
+      for (const cid of ids) { const f = this.store.findClip(cid); if (f && !f.track.lock) orig[cid] = { ...f.clip, trackId: f.track.id }; }
+      this.drag = { mode: "move", copy: true, id, ids, x0: h.x, y0: h.y, orig, track: h.row.track.id, moved: false,
+        click: onLine ? () => {
+          const fps = this.store.fps, at = Math.round(h.t * fps) / fps;
+          if (!this.store.selection.has(id)) this.store.select(id);
+          this.store.change(() => { const f = this.store.findClip(id); if (f) setKey(f.clip, band.prop, at, Math.round(valueAt(f.clip, band.prop, at) * 10) / 10, fps); }, { label: t("addRemoveKey") });
+        } : () => this.store.select(id, true) };
+      return;
+    }
     if (e.shiftKey || e.ctrlKey || e.metaKey) this.store.select(id, true);
     else if (!this.store.selection.has(id)) this.store.select(id);
     if (touch && !this.store.selection.has(id)) { this.drag = { mode: "pan", x0: h.x, s0: this.scroll }; return; }
@@ -1211,20 +1239,20 @@ export class Timeline {
     const next = sorted.find((c) => c.start >= o.start + o.dur - 1e-6);
     if (d.mode === "move") {
       const minStart = Math.min(...Object.values(d.orig).map((c) => c.start));
+      const copy = !!(d.copy || e.ctrlKey || e.metaKey);         // Ctrl held at the press or now
+      if (d.ids) { this.store.select(d.ids); d.ids = null; }
       dt = Math.max(-minStart, dt);
-      if (Math.abs(h.x - d.x0) <= 3) dt = 0;        // straight up or down: keep the time
+      if (Math.abs(h.x - d.x0) <= 3) { dt = 0; this.snapX = undefined; }        // straight up or down: keep the time
       else {
-        dt += this.snap([o.start + dt, o.start + o.dur + dt], exclude, e.altKey);
+        dt += this.snap([o.start + dt, o.start + o.dur + dt], copy ? new Set() : exclude, e.altKey);   // copies also snap to the originals
         dt = Math.max(-minStart, fr(dt));
       }
-      const others = {};
-      for (const [cid, c] of Object.entries(d.orig)) others[cid] = { start: c.start + dt };
-      this.preview = { id: d.id, start: o.start + dt, others };
-      // up or down onto another track of the same kind (video tracks, or sound tracks)
-      const to = h.row?.track, from = this.store.trackById(d.track);
-      const one = Object.values(d.orig).every((c) => c.trackId === d.track);
-      if (to && from && one && to.id !== from.id && !to.lock &&
-        ((isVideoKind(to.kind) && isVideoKind(from.kind)) || (isSoundKind(to.kind) && isSoundKind(from.kind)))) this.preview.toTrack = to.id;
+      // up or down onto another track; above the top video track: a new one appears there
+      const plan = planMove(p, d.orig, d.id, dt, (d.step = this.stepAt(h, d)));
+      const fresh = newTracksOf(plan);
+      if (fresh > (d.fresh || 0)) { d.fresh = fresh; this.layoutRows(); }
+      this.preview = { id: d.id, move: plan, copy };
+      this.canvas.style.cursor = copy ? CUR.add : "default";
     } else if (d.mode === "slip") {
       let ni = fr(o.in + dt * speed * -1);
       if (o.in !== undefined) ni = Math.max(0, lim === Infinity ? ni : Math.min(ni, lim - o.dur * speed));
@@ -1289,10 +1317,25 @@ export class Timeline {
     this.invalidate();
   }
 
+  // Which track of the dragged clip's family (clipmove.js) the mouse is at; between rows: the last one.
+  stepAt(h, d) {
+    const p = this.store.project, main = this.store.trackById(d.track), list = familyOf(p, main), home = list.indexOf(main);
+    const tr = h.row?.track;
+    if (tr?.fresh) return list.length - 1 + Number(tr.id.slice(1));
+    if (tr && list.includes(tr)) return list.indexOf(tr);
+    if (isVideoKind(main.kind)) {
+      const first = this.rows.find((r) => isVideoKind(r.track.kind));
+      if (first && h.y < first.y) return list.length;            // over the titles or higher
+    }
+    return tr ? home : d.step ?? home;
+  }
+
   up(e) {
     const d = this.drag;
     this.drag = null; this.snapX = undefined;
     if (!d) return;
+    if (d.fresh) this.layoutRows();                  // (the new tracks were only shown; applyMove makes the real ones)
+    if (d.click && !d.moved) { d.click(); return; }
     if (d.mode === "mix") { this.store.endEdit(d.snap, t("mix")); return; }
     if (d.mode === "fade") { this.store.endEdit(d.snap, t(d.key)); return; }
     if (d.mode === "band" || d.mode === "bandkey") { if (d.moved) this.store.endEdit(d.snap, t(d.band.sound ? "level" : "opacity")); return; }
@@ -1314,15 +1357,15 @@ export class Timeline {
     }
     const pv = this.preview;
     this.preview = null;
-    if (pv && d.moved) {
-      const overwriteAfter = d.mode === "move" || d.mode.startsWith("trim");
+    if (pv?.move && d.moved) {
+      let ids = [];
+      this.store.change((p) => { ids = applyMove(p, pv.move, pv.copy); }, { label: t(pv.copy ? "duplicate" : "h_move") });
+      if (pv.copy && ids.length) this.store.select(ids);
+      this.canvas.style.cursor = "default";
+    } else if (pv && d.moved) {
+      const overwriteAfter = d.mode.startsWith("trim");
       this.store.change((p) => {
         const changed = [];
-        if (pv.toTrack) {
-          const from = p.tracks.find((x) => x.id === d.track), to = p.tracks.find((x) => x.id === pv.toTrack);
-          const ids = new Set([pv.id, ...Object.keys(pv.others || {})]);
-          if (from && to) { to.clips.push(...from.clips.filter((c) => ids.has(c.id))); from.clips = from.clips.filter((c) => !ids.has(c.id)); }
-        }
         for (const tr of p.tracks) {
           for (const c of tr.clips) {
             if (c.id === pv.id) { Object.assign(c, (({ others, id, ...rest }) => rest)(pv)); if (pv.speed !== undefined) delete c.speedOff; changed.push([tr, c]); }

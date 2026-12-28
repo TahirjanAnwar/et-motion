@@ -354,7 +354,7 @@
  "tSound": "Geluid",
  "tMusic": "Muziek",
  "tCameraSound": "Camerageluid",
- "hint_select": "Klik om te selecteren, sleep om te verplaatsen, sleep een rand om in te korten. Shift voegt toe. Alt: niet magnetisch.",
+ "hint_select": "Klik om te selecteren, sleep om te verplaatsen, sleep een rand om in te korten. Shift voegt toe. Alt: niet magnetisch. Ctrl + slepen: een kopie maken. Omhoog of omlaag slepen: ander spoor.",
  "hint_ripple": "Sleep een cliprand: de clip wordt korter of langer en de clips erna schuiven mee.",
  "hint_roll": "Sleep een snede: de ene clip wordt langer, de andere korter. Het totaal blijft gelijk.",
  "hint_rate": "Sleep een cliprand om de snelheid te veranderen in plaats van de inhoud.",

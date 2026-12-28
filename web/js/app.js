@@ -580,8 +580,26 @@ const RUN = {
 };
 const markTimes = () => (store.project.marks || []).map((m) => m.t).sort((a, b) => a - b);
 
+// Does the field with the keyboard need this key itself? A text field takes them all. A dropdown, slider or
+// check box only takes the keys that change it: the rest are the app's shortcuts (Ctrl+A there marked
+// every word of the window, and Space did not play).
+const TEXT_FIELD = "textarea, [contenteditable], input:not([type=range], [type=checkbox], [type=radio], [type=color], [type=button])";
+function fieldTakes(e) {
+  const el = e.target.closest?.("input, select, textarea, [contenteditable]");
+  if (!el) return false;
+  if (el.matches(TEXT_FIELD)) return true;
+  if (e.ctrlKey || e.metaKey) return false;
+  const move = /^(Arrow|Home|End|Page)/.test(e.key);
+  return el.matches("select") ? move || e.key.length === 1 || e.key === "Enter" || e.key === "Escape" : el.type === "range" ? move : e.key === " " || (el.type === "radio" && move);
+}
+// ... and used with the mouse, they give the keyboard back at once
+let byMouse = false;
+window.addEventListener("pointerdown", () => { byMouse = true; }, true);
+window.addEventListener("keydown", () => { byMouse = false; }, true);
+document.addEventListener("change", (e) => { if (byMouse && e.target.matches?.("select, input[type=range], input[type=checkbox], input[type=radio], input[type=color]")) e.target.blur(); });
+
 function keys(e) {
-  if (e.target.closest?.("input, select, textarea") || document.querySelector(".modal-back")) return;
+  if (fieldTakes(e) || document.querySelector(".modal-back")) return;
   if (!store.project) return;
   if (pageKeys?.(e)) { e.preventDefault(); return; }
   if (maskUi?.keys(e)) { e.preventDefault(); return; }

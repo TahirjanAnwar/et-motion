@@ -354,7 +354,7 @@
  "tSound": "Ses",
  "tMusic": "Müzik",
  "tCameraSound": "Kamera sesi",
- "hint_select": "Seçmek için tıklayın, taşımak için sürükleyin, kırpmak için kenarı sürükleyin. Shift seçime ekler. Alt: yapıştırma yok.",
+ "hint_select": "Seçmek için tıklayın, taşımak için sürükleyin, kırpmak için kenarı sürükleyin. Shift seçime ekler. Alt: yapıştırma yok. Ctrl + sürükle: kopya oluşturur. Yukarı veya aşağı sürükle: başka iz.",
  "hint_ripple": "Klip kenarını sürükleyin: klip kısalır veya uzar, sonraki klipler de kayar.",
  "hint_roll": "Bir kesimi sürükleyin: bir klip uzar, diğeri kısalır. Toplam süre aynı kalır.",
  "hint_rate": "İçeriği yerine hızını değiştirmek için klip kenarını sürükleyin.",

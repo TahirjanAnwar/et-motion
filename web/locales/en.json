@@ -354,7 +354,7 @@
  "tSound": "Sound",
  "tMusic": "Music",
  "tCameraSound": "Camera sound",
- "hint_select": "Click to select, drag to move, drag an edge to trim. Shift adds to the selection. Alt: no snapping.",
+ "hint_select": "Click to select, drag to move, drag an edge to trim. Shift adds to the selection. Alt: no snapping. Ctrl + drag: make a copy. Drag up or down: another track.",
  "hint_ripple": "Drag a clip edge: the clip gets shorter or longer and the clips after it move with it.",
  "hint_roll": "Drag a cut: one clip gets longer, the other shorter. The total stays the same.",
  "hint_rate": "Drag a clip edge to change its speed instead of its content.",

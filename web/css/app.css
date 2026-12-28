@@ -1147,3 +1147,7 @@ html.rtl-text :is(.lum-row .val, .slider .val, .menu button .mi-hint, .sync-res,
 .mask-ov.drawing { cursor: crosshair; }
 .mask-ov .sh-catch { pointer-events: all; cursor: crosshair; }
 
+/* An app, not a page of text: its words are not marked by dragging over them or by Ctrl+A. What one may want
+   to copy (fields, reports, addresses, messages) can be. */
+body { -webkit-user-select: none; user-select: none; }
+input, textarea, [contenteditable], pre, code, .modal-body p, .modal-body .dim, #toasts * { -webkit-user-select: text; user-select: text; }
