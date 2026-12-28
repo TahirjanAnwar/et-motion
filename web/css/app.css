@@ -1151,3 +1151,29 @@ html.rtl-text :is(.lum-row .val, .slider .val, .menu button .mi-hint, .sync-res,
    to copy (fields, reports, addresses, messages) can be. */
 body { -webkit-user-select: none; user-select: none; }
 input, textarea, [contenteditable], pre, code, .modal-body p, .modal-body .dim, #toasts * { -webkit-user-select: text; user-select: text; }
+
+/* Bug report: the pictures, and the last step on GitHub */
+.modal-body .field { align-items: stretch; }
+.bug-shots { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.bug-shot { position: relative; width: 132px; border: 1px solid #3a3a3a; border-radius: 5px; background: #151515; overflow: hidden; display: flex; flex-direction: column; }
+.bug-shot img { width: 100%; height: 78px; object-fit: contain; background: #0c0c0c; display: block; }
+.bug-shot > span { padding: 3px 7px; color: #a8a8a8; font-size: calc(10.5px * var(--fs)); }
+.bug-shot-x { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%; background: rgba(0,0,0,.75); border: 1px solid #666; font-size: 10px; line-height: 1; }
+.bug-shot-add { width: 132px; min-height: 100px; justify-content: center; border: 1px dashed #555; background: #191919; color: #cfcfcf; border-radius: 5px; white-space: normal; }
+.bug-shot-add[hidden] { display: none; }
+.bug-shot-box.drop-on .bug-shot-add, .bug-shot-box.drop-on .bug-shot { border-color: #4f97f2; background: #1d2a3a; }
+.bug-shot-msg { color: #ffb454; font-size: calc(12px * var(--fs)); }
+.bug-shot-msg:empty { display: none; }
+html.rtl-text .tx { direction: rtl; unicode-bidi: isolate; }
+.bug-public { color: #c9b27a; }
+.bug-finish { margin: 4px 0 10px; font-size: calc(15px * var(--fs)); }
+.bug-steps { margin: 0 0 14px; padding-inline-start: 22px; line-height: 1.8; }
+.bug-shot.big { width: 180px; padding-bottom: 6px; align-items: center; }
+.bug-shot.big img { height: 104px; margin-bottom: 6px; }
+
+/* Import page: a file that is in the project already */
+.imp-tsub { display: flex; justify-content: space-between; gap: 8px; }
+.imp-done { color: #6fcf7c; white-space: nowrap; text-transform: none; }
+.imp-tile.done:not(.sel) .imp-pic { border-color: #3c6b45; }
+.imp-tile.done:not(.sel):not(:hover) .imp-pic img { opacity: .62; }
+.imp-lname .imp-done { margin-inline-start: 8px; font-size: calc(11px * var(--fs)); }

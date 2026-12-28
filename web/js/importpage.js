@@ -20,6 +20,8 @@ const fmtSize = (b) => (b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : b 
 const sep = (p) => (p.includes("\\") ? "\\" : "/");
 const baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 
+const norm = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
+
 export class ImportPage {
   constructor({ store, layout, jobs, onDone }) {
     this.store = store; this.layout = layout; this.jobs = jobs; this.onDone = onDone;
@@ -32,12 +34,26 @@ export class ImportPage {
     this.el = h("div", { id: "import-page", class: "imp", hidden: true });
     document.body.append(this.el);
     window.addEventListener("resize", () => { if (this.isOpen()) this.place(); });
+    // files that arrive while the page is open (another import) get their mark at once
+    store.on("change", () => { if (!this.isOpen()) return; const was = this.knownSig; this.known(); if (was !== this.knownSig && !this.busy) this.render(); });
     this.el.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !e.target.closest("input")) { e.preventDefault(); this.close(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && !e.target.closest("input")) { e.preventDefault(); this.selectAll(true); }
       e.stopPropagation();
     });
   }
+  // The files the project has already, by path, and by name and size (a copy made by "Copy media" lies
+  // somewhere else). Marked "Imported" on this page.
+  known() {
+    const p = this.store.project, sig = p ? p.id + "|" + Object.keys(p.media).join() : "";
+    if (this.knownSig !== sig) {
+      this.knownSig = sig;
+      this.has = new Set(Object.values(p?.media || {}).flatMap((m) => [norm(m.path), m.size ? `${m.name}|${m.size}`.toLowerCase() : ""]).filter(Boolean));
+    }
+    return this.has;
+  }
+  isIn(e) { return !e.dir && (this.known().has(norm(e.path)) || (e.size > 0 && this.known().has(`${e.name}|${e.size}`.toLowerCase()))); }
+  doneMark(e) { return this.isIn(e) ? h("span", { class: "imp-done", title: t("importedHelp") }, "✓ " + t("imported")) : null; }
   save() { localStorage.setItem(KEY, JSON.stringify(this.st)); }
   isOpen() { return !this.el.hidden; }
   // over the work area, under the top bar
@@ -156,16 +172,16 @@ export class ImportPage {
   }
   tile(e) {
     const on = this.sel.has(e.path);
-    const tile = h("div", { class: "imp-tile" + (on ? " sel" : "") + (e.dir ? " dir" : ""), title: e.path, "data-path": e.path, "data-kind": e.kind || "" },
+    const tile = h("div", { class: "imp-tile" + (on ? " sel" : "") + (e.dir ? " dir" : "") + (this.isIn(e) ? " done" : ""), title: e.path, "data-path": e.path, "data-kind": e.kind || "" },
       this.pic(e, "imp-pic"), this.check(e),
-      h("div", { class: "imp-tname", dir: "auto" }, e.name), h("div", { class: "imp-tsub" }, this.sub(e)));
+      h("div", { class: "imp-tname", dir: "auto" }, e.name), h("div", { class: "imp-tsub" }, h("span", { class: "imp-tlen" }, this.sub(e)), this.doneMark(e)));
     tile.onclick = () => this.toggle(e, !this.sel.has(e.path));
     tile.ondblclick = () => { if (e.dir) this.go(e.path); };
     return tile;
   }
   row(e) {
     const r = h("div", { class: "imp-lrow" + (this.sel.has(e.path) ? " sel" : ""), title: e.path, "data-path": e.path, "data-kind": e.kind || "" },
-      this.check(e), h("span", { class: "imp-lname", dir: "auto" }, h("span", { html: icon(e.dir ? "folder" : e.kind === "audio" ? "audio" : e.kind === "image" ? "image" : "film", 14) }), " " + e.name),
+      this.check(e), h("span", { class: "imp-lname", dir: "auto" }, h("span", { html: icon(e.dir ? "folder" : e.kind === "audio" ? "audio" : e.kind === "image" ? "image" : "film", 14) }), " " + e.name, this.doneMark(e)),
       h("span", {}, e.dir ? t("folderWord") : { video: t("video"), audio: t("audio"), image: t("picturesWord"), model: "3D" }[e.kind] || ""), h("span", { class: "imp-len" }, e.dir ? "" : fmtLen(this.lengths.get(e.path))),
       h("span", {}, e.dir ? "" : fmtSize(e.size || 0)), h("span", {}, e.mtime ? new Date(e.mtime).toLocaleDateString() : ""));
     r.onclick = () => this.toggle(e, !this.sel.has(e.path));
@@ -183,7 +199,7 @@ export class ImportPage {
         this.lengths.set(p, 0);
         get(`/api/fs-length?path=${encodeURIComponent(p)}`).then((r) => {
           this.lengths.set(p, r.duration || 0);
-          const s = en.target.querySelector(".imp-tsub, .imp-len"); if (s) s.textContent = fmtLen(r.duration);
+          const s = en.target.querySelector(".imp-tlen, .imp-len"); if (s) s.textContent = fmtLen(r.duration);
         }).catch(() => {});
       }
     }, { root: g });

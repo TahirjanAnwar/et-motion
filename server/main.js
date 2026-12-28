@@ -6,7 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, execFileSync } from "node:child_process";
 import { APP_DIR, VERSION, PACKAGED, RELEASES_URL, openUrl, findTools, hasNvenc, readJson, mediaKindOf, lanAddresses, run } from "./util.js";
-import { recentLog, saveBugReport, sendBugReport } from "./bugs.js";   // first: it keeps the error log
+import { recentLog, saveBugReport, sendBugReport, issuePage } from "./bugs.js";   // first: it keeps the error log
 import { Settings, LANGS } from "./settings.js";
 import { Jobs, Events } from "./jobs.js";
 import { Projects } from "./project.js";
@@ -741,6 +741,21 @@ route("POST", "/api/bugs", async (req) => {
   const { _file, ...saved } = saveBugReport(settings.dataDir, b);
   if (!b.send) return saved;
   return { ...saved, ...(await sendBugReport({ ...saved, _file })) };
+});
+// GitHub's page for a report opens in the computer's own browser (where one is signed in), not in the
+// app's window. Its address is too long to hand to Windows, so the browser gets a short one that leads there.
+route("POST", "/api/bugs/:id/open", (req, q, { id }) => {
+  pcOnly(req);
+  if (!issuePage(id)) throw new HttpError(404, "Not found");
+  openUrl(`http://127.0.0.1:${PORT}/api/bugs/${id}/open`);
+  return { ok: true };
+});
+route("GET", "/api/bugs/:id/open", (req, q, { id }, res) => {
+  pcOnly(req);
+  const to = issuePage(id);
+  if (!to) throw new HttpError(404, "Not found");
+  res.writeHead(302, { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  res.end();
 });
 route("POST", "/api/bugs/reveal", (req) => {
   pcOnly(req);

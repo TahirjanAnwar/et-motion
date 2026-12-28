@@ -224,6 +224,7 @@ fonts, blue values):
   **Put them in a new bin** (named after the folder), **Copy media** (copy them to a folder first and
   use the copies), **Add them to the timeline** (at the end: video and pictures on V1, sound on A1).
   At the bottom the picked files, **Cancel** and **Import**.
+  Files that are in the project already show a green **✓ Imported** under them.
 - **Hover preview**: move the mouse across a video's picture (Import page tiles, Project panel icon
   view) to see the clip from start (left) to end (right), without clicking or opening it.
 - **Export page** (laid out like the big editors' export screen): at the left the **Source** and the
@@ -318,8 +319,11 @@ fonts, blue values):
   3840×2160) with the look, effects, titles and shapes, made by the export engine.
 - **Bug Reporter** (Help → Report a bug, or the red bug button that shows when an error happens):
   write what happened; computer, project and error details are added. **Save** keeps it in the
-  app's `bug-reports` folder; **Send** opens it as a GitHub issue (with the `gh` tool, else the
-  report is copied and the GitHub page opens). Videos and file contents are never sent.
+  app's `bug-reports` folder; **Send** makes a GitHub issue of it (with the `gh` tool, else
+  GitHub's page opens with the report filled in). Videos are never sent.
+  **Screenshots**: *Add screenshot*, `Ctrl+V` or drop pictures on the window: up to 3 pictures
+  (PNG, JPG, WebP), 5 MB each. GitHub only takes pictures on its own page, so a report with
+  pictures opens that page and the first picture is already copied: paste it and press the green button.
 
 ## Wedding Teaser plugin
 
