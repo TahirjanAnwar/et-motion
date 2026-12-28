@@ -46,6 +46,7 @@ import { pickClipAt } from "./monitorpick.js";
 import { Nesting } from "./nestui.js";
 import { exportTimeline as exportTimelineFile, parseTimeline, neededPaths, placeTimeline } from "./interchange.js";
 import { srcTimeOf } from "./keyframes.js";
+import { flushPanels } from "./lazy.js";
 
 const $ = (s) => document.querySelector(s);
 const store = new Store();
@@ -948,20 +949,22 @@ async function main() {
   });
 
   // program monitor
-  let wasPlaying = null;
+  let wasPlaying = null, panelsAt = 0, shownTC = "";
   const durText = () => { const io = store.project?.io; return fmtTC(io && io.out > io.in ? io.out - io.in : store.end(), store.fps); };
   viewer.onTime((tm, playing) => {
     if (playing) timeline.follow_(tm);
     timeline.invalidate();
-    ec.onTime();
-    props.onTime();
-    captions.onTime(tm);
+    // while playing, the numbers and key lanes of the panels follow 10 times a second
+    const now = performance.now();
+    if (!playing || now - panelsAt > 100) { panelsAt = now; ec.onTime(); props.onTime(); captions.onTime(tm); }
     const tc = fmtTC(tm, store.fps);
-    $("#t-time").textContent = tc; $("#tl-time").textContent = tc;
+    if (tc !== shownTC) { shownTC = tc; $("#t-time").textContent = tc; $("#tl-time").textContent = tc; }
     if (playing !== wasPlaying) { wasPlaying = playing; $("#t-play").innerHTML = icon(playing ? "pause" : "play", 18); $("#t-play").title = playing ? t("pause") : t("play"); }
     progScrub.draw();
   });
   viewer.onDraw(() => scopes.update());
+  layout.onTab(() => flushPanels());
+  layout.onPage(() => flushPanels());
   tcEntry($("#t-time"), (tm) => viewer.seek(tm));
   tcEntry($("#tl-time"), (tm) => viewer.seek(tm));
 

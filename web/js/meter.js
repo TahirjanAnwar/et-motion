@@ -210,16 +210,26 @@ export class MeterPanel {
     this.c = canvas; this.g = canvas.getContext("2d"); this.isPlaying = isPlaying;
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
-    const tick = () => { this.draw(); requestAnimationFrame(tick); };
+    // about 30 times a second while playing; when stopped until the bars are down, then it rests
+    let at = 0, rest = 0;
+    const tick = (now) => {
+      const on = this.isPlaying();
+      if (on) rest = 0;
+      if (now - at >= 30 && rest < 90) { at = now; if (!on) rest++; this.draw(); }
+      requestAnimationFrame(tick);
+    };
+    this.wake = () => { rest = 0; };
     requestAnimationFrame(tick);
     canvas.title = "M / S / I: LUFS";
-    canvas.addEventListener("dblclick", resetLoudness);
+    canvas.addEventListener("dblclick", () => { resetLoudness(); this.wake(); });
+    window.addEventListener("etm-ui", () => this.wake());
   }
   resize() {
     const r = this.c.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1);
     this.W = Math.max(20, r.width); this.H = Math.max(40, r.height);
     this.c.width = Math.round(this.W * d); this.c.height = Math.round(this.H * d);
     this.g.setTransform(d, 0, 0, d, 0, 0);
+    this.wake?.();
   }
   draw() {
     // FilmCraft's meter: two wide bars, a dB scale on the right (0 to -57), loudness read-outs below

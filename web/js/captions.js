@@ -8,6 +8,7 @@ import { fmtTC } from "./timeline.js";
 import { newClipId } from "./store.js";
 import { CAPTION_STYLE } from "./fx.js";
 import { Props } from "./controls.js";
+import { lazyPanel } from "./lazy.js";
 
 // ---------- SRT / VTT ----------
 const tcSec = (s) => {
@@ -54,7 +55,7 @@ export class CaptionsPanel {
     this.tab = "captions"; this.query = ""; this.editing = false;
     this.P = new Props(store, this);
     el.classList.add("side-panel", "cap-panel");
-    store.on("change", () => { if (!this.editing) this.render(); });
+    lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
     store.on("select", () => this.mark());
     this.render();
   }

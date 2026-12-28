@@ -4,6 +4,7 @@
 // (gl.js) then uses as the clip's picture. The export does the same with FFmpeg (server/render.js);
 // the light sums are in aifx.js (lightAt, raysAt) and are written out here the same way.
 import { RAYS_N, RAYS_THR, RAYS_DECAY, SLOPE_MAX } from "./aifx.js";
+import { startProgram } from "./glprog.js";
 
 const VS = `#version 300 es
 in vec2 pos; out vec2 uv;
@@ -100,23 +101,7 @@ const U = { src: 12, patch: 5, skyM: 13, skyP: 14, depth: 15 };
 export class AiPrep {
   constructor(gl) {
     this.gl = gl;
-    const sh = (type, src) => {
-      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-      return s;
-    };
-    const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
-    gl.bindAttribLocation(p, 0, "pos");
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    this.prog = p;
-    this.u = {};
-    for (const n of UNIFORMS) this.u[n] = gl.getUniformLocation(p, n);
-    for (const n of ["uLp", "uLc", "uLrw", "uLon", "uLsun"]) for (const i of [0, 1]) this.u[`${n}${i}`] = gl.getUniformLocation(p, `${n}[${i}]`);
-    gl.useProgram(p);
-    gl.uniform1i(this.u.uSrc, U.src); gl.uniform1i(this.u.uPatch, U.patch); gl.uniform1i(this.u.uSkyM, U.skyM);
-    gl.uniform1i(this.u.uSkyP, U.skyP); gl.uniform1i(this.u.uDepth, U.depth);
+    this.start = startProgram(gl, VS, FS);       // ready() waits for it, when the first sky or light runs
     const lin = [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]];
     const near = [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]];
     const tex = (params) => {
@@ -128,6 +113,16 @@ export class AiPrep {
     };
     // per slot (A, B): the source, the patch, the sky matte, the sky picture, the depth; and the result
     this.slots = [0, 1].map(() => ({ src: tex(lin), patch: tex(lin), skyM: tex(lin), skyP: tex(lin), depth: tex(near), up: {}, fb: null, out: tex(lin), w: 0, h: 0 }));
+  }
+  ready() {
+    if (this.prog) return;
+    const gl = this.gl, p = (this.prog = this.start.finish());
+    this.u = {};
+    for (const n of UNIFORMS) this.u[n] = gl.getUniformLocation(p, n);
+    for (const n of ["uLp", "uLc", "uLrw", "uLon", "uLsun"]) for (const i of [0, 1]) this.u[`${n}${i}`] = gl.getUniformLocation(p, `${n}[${i}]`);
+    gl.useProgram(p);
+    gl.uniform1i(this.u.uSrc, U.src); gl.uniform1i(this.u.uPatch, U.patch); gl.uniform1i(this.u.uSkyM, U.skyM);
+    gl.uniform1i(this.u.uSkyP, U.skyP); gl.uniform1i(this.u.uDepth, U.depth);
   }
 
   // Puts picture img on unit u in texture t (only when it changed; up remembers per name).
@@ -145,6 +140,7 @@ export class AiPrep {
   // L: {source, sw, sh, patch: {img, rect}, sky: {matte, pic, lo, hi, amount, rect, skyGain, fgGain, flip},
   //     light: {P (aifx.js lightParams), depth: {img, w, h} | null}}
   run(i, L, W, H) {
+    this.ready();
     const gl = this.gl, s = this.slots[i], u = this.u;
     // the frame buffer (first: its texture must not stay bound to a unit this pass reads)
     if (!s.fb || s.w !== W || s.h !== H) {

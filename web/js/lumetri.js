@@ -5,6 +5,7 @@ import { t } from "./i18n.js";
 import { Props } from "./controls.js";
 import { GRADE_DEFAULT, GRADE_RANGES, TEASER_LOOK, LOOK_IDS, curveTable, wheelRgb, smoothTable, HUE_CURVES, HSL_DEFAULT, HSL_RANGES } from "./grade.js";
 import { hexRgb, rgbHsl } from "./effects.js";
+import { lazyPanel } from "./lazy.js";
 
 const CH = [["m", "#e6e6e6"], ["r", "#e5534b"], ["g", "#3fb27f"], ["b", "#4f97f2"]];
 
@@ -13,8 +14,8 @@ export class Lumetri {
     this.el = el; this.store = store;
     this.target = "auto"; this.editing = false; this.curveCh = "m"; this.hcKind = "hs";
     this.props = new Props(store, this);
-    store.on("select", () => this.render());
-    store.on("change", () => { if (!this.editing) this.render(); });
+    const ask = lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
+    store.on("select", () => ask());
   }
 
   // The clip being graded (or null for the project look).

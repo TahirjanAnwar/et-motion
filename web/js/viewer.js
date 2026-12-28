@@ -3,10 +3,10 @@
 import { PictureGL } from "./gl.js";
 import { gradeStack, bakeLut, stackLuts, spatial, parseCube, TRANSITIONS, colorStages } from "./grade.js";
 import { windowPass, lutPass, vignettePass } from "./fxgl.js";
-import { motionAt, opacityAt, volAt, motionKeyed, fxAt, liveParts, cropAt, srcTimeOf, speedAt, realSpeed } from "./keyframes.js";
+import { motionAt, opacityAt, volAt, motionKeyed, fxAt, fxKeyed, liveParts, cropAt, srcTimeOf, speedAt, realSpeed } from "./keyframes.js";
 import { stabOf, stabBox, stabAt } from "./stab.js";
 import { matteOf, eraseOf, matteLevels, seqIndex, skyOf, skyGains, skyFit, skyCentre, relightOf, lightParams } from "./aifx.js";
-import { drawOverlays, drawBars, loadFonts, overlayClips } from "./fx.js";
+import { drawOverlays, drawBars, loadFonts, overlayClips, lightMoments, hasLight, putLight } from "./fx.js";
 import { hasMasks, maskAlpha, maskSig } from "./masks.js";
 import { nestSounds } from "./nest.js";
 import { duckGainJs, soundRanges } from "./sound.js";
@@ -16,6 +16,8 @@ import { colorFx, picFx } from "./effects.js";
 
 const POOL = 8;
 const PUSH_ZOOM = 0.07;
+const PRE = 0.3;            // seconds a clip starts to play (unseen) before its cut, so its first frames are there
+const QUICK_LUT = 17;       // the size of the quick colour table shown until the full one is baked
 const dbToGain = (db) => Math.pow(10, (db || 0) / 20);
 
 export class Viewer {
@@ -42,10 +44,16 @@ export class Viewer {
       const again = () => { this.requestDraw(); setTimeout(() => this.requestDraw(), 120); setTimeout(() => this.requestDraw(), 400); };
       v.addEventListener("seeked", again);
       v.addEventListener("loadeddata", again);
-      if (v.requestVideoFrameCallback) { const cb = () => { this.requestDraw(); v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
+      const slot = { v, clip: null, src: "", lag: 0 };
+      // a new frame of a clip on screen: while playing the next loop() draws it
+      if (v.requestVideoFrameCallback) { const cb = () => { if (!this.playing) this.requestDraw(); else if (this.activeIds?.includes(slot.clip)) this.fresh = true; v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
+      else this.noFrameInfo = true;
+      // how long a jump takes on this element: the next jump while playing aims that much ahead
+      v.addEventListener("seeking", () => { slot.jump = performance.now(); });
+      v.addEventListener("seeked", () => { if (slot.jump) slot.lag = Math.min(0.6, slot.lag * 0.5 + ((performance.now() - slot.jump) / 1000) * 0.5); slot.jump = 0; });
       el.appendChild(v);
       attach(v);
-      this.pool.push({ v, clip: null, src: "" });
+      this.pool.push(slot);
     }
     this.images = new Map();
     this.stabs = new Map();
@@ -58,8 +66,21 @@ export class Viewer {
     this.listeners = new Set(); this.drawListeners = new Set();
     loadFonts().then(() => this.requestDraw());
     new ResizeObserver(() => this.resize()).observe(el);
-    store.on("change", () => { this.exactStale(); this.requestDraw(); updateMix(store.project); });
+    this.kept = new Map();                 // things worked out from the project, until it changes (keep())
+    this.luts = { asked: new Set(), none: new Set(), now: [], ahead: [], busy: null, sent: new Set() };
+    this.gl.onReady(() => this.requestDraw());
+    store.on("change", (ev) => { this.exactStale(); this.requestDraw(); updateMix(store.project); if (!ev?.live) this.warmSoon(); });
     store.on("load", () => { this.stopAll(); this.t = 0; this.exactInfo = null; this.useExact = false; this.requestDraw(); });
+  }
+
+  // A value worked out from the project, kept until the project changes: the loop needs the same ones for
+  // every frame.
+  keep(key, make) {
+    if (this.keptV !== this.store.version || this.keptP !== this.store.project) { this.kept.clear(); this.keptV = this.store.version; this.keptP = this.store.project; }
+    if (this.kept.has(key)) return this.kept.get(key);
+    const v = make();
+    this.kept.set(key, v);
+    return v;
   }
 
   onTime(fn) { this.listeners.add(fn); }
@@ -157,7 +178,7 @@ export class Viewer {
     if (rate > 0 && this.t >= this.duration - 0.05) this.t = 0;
     this.rate = rate;
     this.playing = true;
-    this.startWall = performance.now(); this.startT = this.t;
+    this.startWall = performance.now(); this.startT = this.t; this.drawnFrame = -1;
     if (this.useExact && rate === 1) { this.exact.currentTime = this.t; this.exact.muted = false; this.exact.play().catch(() => {}); }
     else this.syncSound(true);
     if (!this.looping) { this.looping = true; this.loop(); }
@@ -200,7 +221,9 @@ export class Viewer {
       if (this.t >= this.duration) { this.t = this.duration; this.pause(); this.looping = false; return; }
       if (this.t <= 0) { this.t = 0; this.pause(); this.looping = false; return; }
     }
-    this.draw();
+    // draw when there is something new to see: the next frame of the timeline, or of a video on screen
+    const f = Math.floor(this.t * this.store.fps + 1e-6);
+    if (f !== this.drawnFrame || this.fresh || this.noFrameInfo) { this.drawnFrame = f; this.fresh = false; this.draw(); }
     this.tell();
     requestAnimationFrame(() => this.loop());
   }
@@ -242,9 +265,11 @@ export class Viewer {
     return Math.max(0, Math.min(v, (m?.duration || Infinity) - 0.04));
   }
 
-  slotFor(c, assign = true) {
+  slotFor(c, assign = true, soon = true) {
     let s = this.pool.find((x) => x.clip === c.id);
     if (s || !assign) return s;
+    // opening several 4K files at once holds up the graphics card: the ones not needed yet go one by one
+    if (!soon) { if (performance.now() - (this.openedAt || 0) < 120) { this.requestDraw(); return null; } this.openedAt = performance.now(); }
     const m = this.store.project.media[c.media];
     const url = this.mediaUrl(m);
     const keep = new Set([...(this.upcomingIds || []), ...(this.activeIds || [])]);
@@ -254,6 +279,7 @@ export class Viewer {
     s.clip = c.id;
     if (s.src !== url) { s.src = url; s.v.src = url; }
     s.v.pause();
+    s.v.muted = true;
     try { s.v.currentTime = this.srcTime(c, Math.max(this.t, c.start)); } catch { /* not ready */ }
     return s;
   }
@@ -263,8 +289,9 @@ export class Viewer {
   trackAt(tr, t) {
     const fps = this.store.fps, inW = (w) => t >= w.t0 - 1e-6 && t < w.t1 - 1e-6;
     const prog = (w) => ({ id: w.type, t: (t - w.t0) / (w.t1 - w.t0) });
-    for (const w of transitionWindows(tr.clips, fps)) if (inW(w)) return { clips: [w.a, w.b], trans: prog(w) };
-    for (const w of edgeWindows(tr.clips, fps)) if (inW(w)) return { clips: w.side === "in" ? [null, w.clip] : [w.clip, null], trans: prog(w) };
+    const [cuts, edges] = this.keep("win:" + tr.id, () => [transitionWindows(tr.clips, fps), edgeWindows(tr.clips, fps)]);
+    for (const w of cuts) if (inW(w)) return { clips: [w.a, w.b], trans: prog(w) };
+    for (const w of edges) if (inW(w)) return { clips: w.side === "in" ? [null, w.clip] : [w.clip, null], trans: prog(w) };
     const c = tr.clips.find((x) => t >= x.start - 1e-6 && t < x.start + x.dur - 1e-6);
     return { clips: c ? [c] : [] };
   }
@@ -289,13 +316,20 @@ export class Viewer {
     const v = slot.v, want = this.srcTime(c, this.t), speed = speedAt(c, this.t) * (this.rate || 1);
     const sound = withSound && this.playing && (this.rate || 1) === 1 && c.sound && realSpeed(c) && m.audio;
     // the track's fader, pan and processing are on its bus (meter.js)
-    const g = sound && trackGain(p, track) > 0 ? dbToGain(volAt(c, this.t)) : 0;
+    const g = sound && this.gainOf(track) > 0 ? dbToGain(volAt(c, this.t)) : 0;
     v.muted = !sound || g <= 0;
     if (sound) setClipFx(v, c, track?.id);
     if (sound) v.volume = Math.max(0, Math.min(1, g));
     if (this.playing && speed > 0 && speed <= 16) {
-      if (v.playbackRate !== speed) v.playbackRate = speed;
-      if (Math.abs(v.currentTime - want) > 0.15 * Math.max(1, speed) && !v.seeking) v.currentTime = want;
+      // a little late or early: play a bit faster or slower until it fits (a jump shows as a stutter);
+      // sound may only change by 2 %, more can be heard. Far off: jump, aiming at where it will be then.
+      const off = want - v.currentTime, far = Math.max(0.35, 0.35 * speed);
+      let rate = speed;
+      if (Math.abs(off) > far) { if (!v.seeking) v.currentTime = this.srcTime(c, this.t + slot.lag * (this.rate || 1)); }
+      else if (Math.abs(off) > 0.02 * Math.max(1, speed)) { const m = sound ? 0.02 : 0.2; rate = speed * (1 + Math.max(-m, Math.min(m, off / speed))); }
+      rate = Math.max(0.0625, Math.min(16, Math.round(rate * 50) / 50 || speed));
+      if (Math.abs(rate - speed) < 0.015) rate = Math.max(0.0625, speed);
+      if (v.playbackRate !== rate) v.playbackRate = rate;
       if (v.paused) v.play().catch(() => {});
     } else {
       if (!v.paused) v.pause();
@@ -303,14 +337,17 @@ export class Viewer {
     }
   }
 
+  gainOf(track) { return this.keep("gain:" + track?.id, () => trackGain(this.store.project, track)); }
+
   updateVideo() {
     const p = this.store.project;
     const { layers, trans, stack, v1 } = this.activeLayers();
     this.activeIds = [...layers, ...stack.flatMap((s) => s.clips)].filter(Boolean).map((c) => c.id);
+    const list = this.keep("videos", () => videoTracks(p).filter((tr) => !tr.hide).flatMap((tr) => tr.clips.filter((c) => p.media[c.media]?.kind === "video").map((c) => ({ c, tr }))).sort((a, b) => a.c.start - b.c.start));
     const ahead = [];
-    for (const tr of videoTracks(p)) if (!tr.hide) ahead.push(...tr.clips.filter((c) => c.start > this.t && c.start < this.t + 3 && p.media[c.media]?.kind === "video" && !this.activeIds.includes(c.id)));
-    ahead.sort((a, b) => a.start - b.start);
-    this.upcomingIds = ahead.slice(0, Math.max(0, POOL - this.activeIds.length - 1)).map((c) => c.id);
+    for (const x of list) { if (x.c.start >= this.t + 3) break; if (x.c.start > this.t && !this.activeIds.includes(x.c.id)) ahead.push(x); }
+    ahead.length = Math.min(ahead.length, Math.max(0, POOL - this.activeIds.length - 1));
+    this.upcomingIds = ahead.map((x) => x.c.id);
     const cur = this.clipAt("video", this.t);
     const used = new Set();
     const one = (c, track, sound) => {
@@ -323,8 +360,21 @@ export class Viewer {
     const out = layers.map((c) => one(c, v1, c === cur));
     const at = (c) => !!c && this.t >= c.start - 1e-6 && this.t < c.start + c.dur - 1e-6;
     const up = stack.map((s) => ({ items: s.clips.map((c) => one(c, s.track, at(c))), trans: s.trans, track: s.track }));
+    for (const { c, tr } of ahead) {
+      const slot = this.slotFor(c, true, c.start - this.t < 0.7);
+      if (!slot) continue;
+      // while playing, the next clips wait a moment before their first frame and start to play, unseen
+      // and silent, when that moment comes: at the cut they are already running (when their footage
+      // reaches back that far). Stopped, they wait at their first frame, for stepping over the cut.
+      const v = slot.v, lead = c.start - this.t, pre = this.playing && (this.rate || 1) === 1 && srcTimeOf(c, c.start - PRE) >= 0;
+      if (pre && lead <= PRE) {
+        if (!v.paused || Math.abs(v.currentTime - this.srcTime(c, this.t)) < 0.12) { this.syncSlot(slot, c, false, tr); used.add(slot); }
+      } else if (v.paused && !v.seeking && (!pre || lead > PRE + 0.15)) {
+        const at = this.srcTime(c, pre ? c.start - PRE : c.start);
+        if (Math.abs(v.currentTime - at) > 0.02) v.currentTime = at;
+      }
+    }
     for (const s of this.pool) if (!used.has(s) && !s.v.paused) s.v.pause();
-    for (const id of this.upcomingIds) { const f = this.store.findClip(id); if (f) this.slotFor(f.clip); }
     return { layers: out, trans, stack: up };
   }
 
@@ -343,11 +393,83 @@ export class Viewer {
       this.userLuts.set(path, "loading");
       fetch(`/api/lut?path=${encodeURIComponent(path)}`).then((r) => r.text()).then((text) => {
         this.userLuts.set(path, parseCube(text));
-        this.gl.luts.clear();
+        this.gl.luts.clear(); this.luts.asked.clear(); this.luts.none.clear();
         this.requestDraw();
       }).catch((e) => { console.warn("LUT", e); this.userLuts.set(path, "bad"); });
     }
     return null;
+  }
+
+  // The colour of a clip: its grades in order, what of them is not colour (sharpen, vignette) and the stages
+  // between Color page windows, each with the key of its colour table.
+  colourOf(c, track) {
+    const p = this.store.project, make = () => {
+      const stack = this.bypass ? [] : gradeStack(lookFor(p, c, track), c.grade, colorFx(fxAt(c, this.t)), c.cnodes, timelineNodes(p, c, track));
+      return { files: stackLuts(stack), sp: spatial(stack), stages: colorStages(stack).map((s) => ({ ...s, key: s.stack.length ? JSON.stringify(s.stack) : "" })) };
+    };
+    return fxKeyed(c) ? make() : this.keep(`col:${c.id}:${this.bypass ? 1 : 0}`, make);
+  }
+
+  // The colour table of a stage. When it is not there yet: a quick small one now (a few ms), and the
+  // full one from the worker a moment later.
+  tableFor(st, ready) {
+    if (!st.key) return null;
+    const key = st.key + (ready ? "" : "~"), full = this.gl.getLut(key);
+    if (full || this.luts.none.has(key)) return full || null;
+    this.askLut(key, st.stack);
+    if (this.luts.worker === null) return this.gl.lut(key, () => bakeLut(st.stack, (x) => this.getLut(x)));      // no worker here
+    return this.gl.lut("quick|" + key, () => bakeLut(st.stack, (x) => this.getLut(x), QUICK_LUT));
+  }
+  askLut(key, stack, ahead = false) {
+    const q = this.luts;
+    if (q.asked.has(key) || q.worker === null) return;
+    q.asked.add(key);
+    const list = ahead ? q.ahead : q.now;
+    list.push({ key, stack });
+    // a slider being dragged asks for one per step: only the newest matter
+    while (q.now.length > 4) q.asked.delete(q.now.shift().key);
+    this.nextLut();
+  }
+  nextLut() {
+    const q = this.luts;
+    if (q.busy) return;
+    if (q.worker === undefined) {
+      try {
+        q.worker = new Worker(new URL("./lutworker.js", import.meta.url), { type: "module" });
+        q.worker.onmessage = ({ data }) => {
+          q.busy = null; q.asked.delete(data.key);
+          if (data.cube) { this.gl.putLut(data.key, data.cube); this.fresh = true; this.requestDraw(); }
+          else { if (data.error) console.warn("colour table", data.error); q.none.add(data.key); }
+          this.nextLut();
+        };
+        q.worker.onerror = (e) => { console.warn("colour table worker", e.message); q.worker = null; q.busy = null; q.asked.clear(); q.now = []; q.ahead = []; this.requestDraw(); };
+      } catch { q.worker = null; }
+    }
+    if (!q.worker) return;
+    const job = q.now.pop() || q.ahead.shift();
+    if (!job) return;
+    const cubes = {};
+    for (const f of stackLuts(job.stack)) if (!q.sent.has(f)) { const c = this.getLut(f); if (c) { cubes[f] = c; q.sent.add(f); } }
+    q.busy = job.key;
+    q.worker.postMessage({ key: job.key, stack: job.stack, cubes });
+  }
+  // After a change: the tables of the clips on the timeline, nearest to the playhead first, so playing
+  // over a cut finds them ready.
+  warmSoon() { clearTimeout(this.warmTimer); this.warmTimer = setTimeout(() => this.warm(), 400); }
+  warm() {
+    const p = this.store.project;
+    if (!p || this.bypass) return;
+    const q = this.luts, near = [];
+    for (const job of q.ahead.splice(0)) q.asked.delete(job.key);
+    for (const tr of videoTracks(p)) if (!tr.hide) for (const c of tr.clips) near.push({ c, tr, d: c.start + c.dur < this.t ? 1e4 + this.t - c.start : Math.max(0, c.start - this.t) });
+    near.sort((a, b) => a.d - b.d);
+    this.askLights(this.t, 60);
+    let n = 0;
+    for (const { c, tr } of near) {
+      const col = this.colourOf(liveParts(c), tr);
+      if (!col.files.every((x) => this.getLut(x))) continue;
+      for (const st of col.stages) if (st.key && n < 60 && !this.gl.luts.has(st.key) && !q.none.has(st.key) && !q.asked.has(st.key)) { this.askLut(st.key, st.stack, true); n++; }
+    }
   }
 
   // A clip's Opacity masks as a picture the size of the monitor (masks.js), made again only when
@@ -375,20 +497,18 @@ export class Viewer {
     else if (m?.kind === "video" && slot && slot.v.readyState >= 2) { source = slot.v; sw = slot.v.videoWidth; sh = slot.v.videoHeight; }
     else if (m?.kind === "image") { const im = this.image(m); if (im) { source = im; sw = im.naturalWidth; sh = im.naturalHeight; } }
     if (!source) return null;
-    const stack = this.bypass ? [] : gradeStack(lookFor(this.store.project, c, track), c.grade, colorFx(fxAt(c, this.t)), c.cnodes, timelineNodes(this.store.project, c, track));
-    const luts = stackLuts(stack);
-    const ready = luts.every((x) => this.getLut(x));
-    const bake = (st) => { const key = st.length ? JSON.stringify(st) + (ready ? "" : "~") : ""; return key ? this.gl.lut(key, () => bakeLut(st, (x) => this.getLut(x))) : null; };
-    const sp = spatial(stack);
+    const { files, sp, stages } = this.colourOf(c, track);
+    const ready = files.every((x) => this.getLut(x));
+    const bake = (st) => this.tableFor(st, ready);
     // Color page windows: the first LUT as usual, then each window's node and the LUT after it as passes
     // (the vignette moves after them); VFX nodes come before all colour (so the first LUT is a pass too)
-    const stages = colorStages(stack), vfx = this.vfxFor?.(c, track, m) || null;
+    const vfx = this.vfxFor?.(c, track, m) || null;
     let lut, vig = sp.vig, post = [];
-    if (stages.length === 1 && !vfx) lut = bake(stages[0].stack);
+    if (stages.length === 1 && !vfx) lut = bake(stages[0]);
     else {
-      lut = vfx ? null : bake(stages[0].stack);
-      if (vfx) { const l0 = bake(stages[0].stack); if (l0) post.push(lutPass(l0)); }
-      for (const st of stages.slice(1)) { const l = bake(st.stack); if (l) post.push(st.win ? windowPass(st.win, l) : lutPass(l)); }
+      lut = vfx ? null : bake(stages[0]);
+      if (vfx) { const l0 = bake(stages[0]); if (l0) post.push(lutPass(l0)); }
+      for (const st of stages.slice(1)) { const l = bake(st); if (l) post.push(st.win ? windowPass(st.win, l) : lutPass(l)); }
       if (vig) { post.push(vignettePass(vig)); vig = null; }
     }
     const zoom = c.push ? 1 + PUSH_ZOOM * Math.min(1, Math.max(0, (this.t - c.start) / c.dur)) : 1;
@@ -496,15 +616,14 @@ export class Viewer {
   syncSound(force = false) {
     const p = this.store.project;
     if (!p || (this.useExact && (this.rate || 1) === 1)) return;
-    const ranges = soundRanges(p);
-    updateMix(p);
+    const ranges = this.keep("ranges", () => soundRanges(p));
+    if (force) updateMix(p);                  // (changes of the project update it too, and a new track's bus sets itself)
     const want = new Set();
     const normal = (this.rate || 1) === 1;
     // the sound tracks' clips, then the sounds inside graphics nests (a stand-in track with their volume)
-    const groups = p.tracks.filter((t) => t.kind === "music" || t.kind === "audio").map((tr) => [tr, tr.clips]);
-    for (const { clip, db } of nestSounds(p)) groups.push([{ id: "nest-sounds", kind: "audio", vol: db }, [clip]]);
-    for (const [tr, clips] of groups) {
-      const tg = trackGain(p, tr);
+    const groups = this.keep("sounds", () => [...p.tracks.filter((t) => t.kind === "music" || t.kind === "audio").map((tr) => [tr, tr.clips, trackGain(p, tr)]),
+      ...nestSounds(p).map(({ clip, db }) => { const tr = { id: "nest-sounds", kind: "audio", vol: db }; return [tr, [clip], trackGain(p, tr)]; })]);
+    for (const [tr, clips, tg] of groups) {
       for (const c of clips) {
         const m = p.media[c.media];
         if (!m || c.mute || !normal || tg <= 0) continue;
@@ -551,12 +670,44 @@ export class Viewer {
       this.lastKey = this.activeIds.join();
     } else if (all.length && this.lastKey === this.activeIds.join()) drawn = true;   // keep the last picture while loading
     if (!drawn) { if (!all.length) this.gl.clear(); else if (this.lastKey && !all.some((l) => this.lastKey.includes(l.clip.id))) this.gl.clear(); }
-    const o = this.ovCanvas.getContext("2d");
-    const W = this.ovCanvas.width, H = this.ovCanvas.height;
-    o.clearRect(0, 0, W, H);
-    drawOverlays(o, W, H, overlayClips(p), this.t);
-    drawBars(o, W, H, p.settings.bars);
+    this.drawTop(p);
     for (const fn of this.drawListeners) fn();
+  }
+
+  // The graphics over the picture (titles, leaks, captions, bars), at the timeline's frames as in the
+  // export: while playing they are drawn once per frame, however often the video under them changes.
+  drawTop(p) {
+    const W = this.ovCanvas.width, H = this.ovCanvas.height, fps = this.store.fps;
+    const f = Math.floor(this.t * fps + 1e-6), sig = `${f}|${this.store.version}|${W}x${H}`;
+    if (this.playing && this.topSig === sig) return;
+    this.topSig = this.playing ? sig : "";
+    const o = this.ovCanvas.getContext("2d"), list = this.keep("overlays", () => overlayClips(p));
+    o.clearRect(0, 0, W, H);
+    drawOverlays(o, W, H, list, this.playing ? f / fps : this.t);
+    drawBars(o, W, H, p.settings.bars);
+    if (this.playing && f % 5 === 0) this.askLights(this.t, 4);
+  }
+
+  // Light leaks that start within `ahead` seconds: their pictures are drawn by a worker beforehand.
+  askLights(from, ahead) {
+    const q = (this.lights ||= { asked: new Set(), jobs: [], busy: false });
+    if (q.worker === null || !this.store.project) return;
+    const list = this.keep("lights", () => overlayClips(this.store.project).filter((c) => c.type === "light").sort((a, b) => a.start - b.start));
+    let n = 0;
+    for (const c of list) {
+      if (c.start > from + ahead || n > 100) break;
+      if (c.start + c.dur < from) continue;
+      for (const m of lightMoments(c, this.store.fps)) { n++; if (!hasLight(m.key) && !q.asked.has(m.key)) { q.asked.add(m.key); q.jobs.push(m); } }
+    }
+    if (!q.worker && q.jobs.length) {
+      try {
+        q.worker = new Worker(new URL("./lightworker.js", import.meta.url), { type: "module" });
+        q.worker.onmessage = ({ data }) => { q.busy = false; q.asked.delete(data.key); if (data.pic) putLight(data.key, data.pic); q.next(); };
+        q.worker.onerror = () => { q.worker = null; q.jobs = []; };
+        q.next = () => { const m = !q.busy && q.worker && q.jobs.shift(); if (m) { q.busy = true; q.worker.postMessage(m); } };
+      } catch { q.worker = null; }
+    }
+    q.next?.();
   }
 
   // The current frame as a PNG data URL (picture + titles/lights + bars).

@@ -26,6 +26,7 @@ import { icon } from "./icons.js";
 import { fmtTC } from "./timeline.js";
 import { isFxDrag, dropFx, draggedFx, needsClip } from "./fxdrag.js";
 import { clipboard } from "./editcmds.js";
+import { lazyPanel } from "./lazy.js";
 
 const sign = (v) => (v > 0 ? "+" : "") + v;
 
@@ -43,7 +44,8 @@ export class EffectControls {
     this.fxSel = null;                       // the selected effect: {id (clip), key ("fx:<id>", "sky" ...)}
     this.graphs = new Set();                 // properties whose value graph is open
     this.props = new Props(store, this);
-    store.on("select", () => { this.kfSel = null; this.fxSel = null; this.render(); });
+    const ask = lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
+    store.on("select", () => { this.kfSel = null; this.fxSel = null; ask(); });
     // effects dragged from the Effects panel are added to the clip shown here
     const target = () => { const sel = this.store.selected(); return sel.length === 1 && isVideoKind(sel[0].track.kind) ? sel[0].clip : null; };
     // (cinema bars, light leaks, titles and the like need no clip)
@@ -53,7 +55,6 @@ export class EffectControls {
     el.addEventListener("drop", (e) => { el.classList.remove("drop-on"); if (!isFxDrag(e) || !ok()) return; e.preventDefault(); dropFx(this.store, target()?.id || null); });
     // a click beside the effects lets go of the selected one
     el.addEventListener("pointerdown", (e) => { if (this.fxSel && !e.target.closest(".fx-head.selable")) { this.fxSel = null; el.querySelectorAll(".fx-head.sel").forEach((x) => x.classList.remove("sel")); } });
-    store.on("change", () => { if (!this.editing) this.render(); });
     // Stabilize analyses: show their progress on the selected clip
     onStabRun(() => {
       const st = this.el.querySelector(".stab-status");

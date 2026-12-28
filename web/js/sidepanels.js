@@ -15,6 +15,7 @@ import { isVideoKind, isSoundKind } from "./edit.js";
 import { TITLE_STYLES, drawTitle, END_POS } from "./fx.js";
 import { newFx, fxParams } from "./effects.js";
 import { AFX, newAfx, afxParams } from "./audiofx.js";
+import { lazyPanel } from "./lazy.js";
 
 const r1 = (x) => Math.round(x * 10) / 10;
 
@@ -35,8 +36,8 @@ export class PropertiesPanel {
     this.editing = false; this.rows = [];
     this.P = new Props(store, this);
     el.classList.add("side-panel", "props-panel");
-    store.on("select", () => this.render());
-    store.on("change", () => { if (!this.editing) this.render(); });
+    const ask = lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
+    store.on("select", () => ask());
     this.render();
   }
 
@@ -162,8 +163,9 @@ export class GraphicsPanel {
     this.tab = "browse"; this.editing = false;
     this.P = new Props(store, this);
     el.classList.add("side-panel", "eg-panel");
-    store.on("select", () => { const c = this.title(); if (c && this.tab === "browse") this.tab = "edit"; this.render(); });
-    store.on("change", () => { if (!this.editing && this.tab === "edit") this.render(); });
+    const ask = lazyPanel(store, el, () => this.render(), { busy: () => this.editing, change: false });
+    store.on("select", () => { const c = this.title(); if (c && this.tab === "browse") this.tab = "edit"; ask(); });
+    store.on("change", (ev) => { if (this.tab === "edit") ask(!!ev?.live); });
     new ResizeObserver(() => this.drawThumbs()).observe(el);
     this.render();
   }
@@ -232,8 +234,8 @@ export class SoundPanel {
     this.el = el; this.store = store; this.getTime = getTime; this.editing = false;
     this.P = new Props(store, this);
     el.classList.add("side-panel", "es-panel");
-    store.on("select", () => this.render());
-    store.on("change", () => { if (!this.editing) this.render(); });
+    const ask = lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
+    store.on("select", () => ask());
     this.render();
   }
 

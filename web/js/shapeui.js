@@ -58,7 +58,8 @@ export class ShapeOverlay {
     const { W, H } = this.size();
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     svg.style.display = "";
-    const tool = this.getTool();
+    const tool = this.getTool(), c0 = DRAW_TOOLS.has(tool) ? null : this.clip();
+    if (!DRAW_TOOLS.has(tool) && !c0) { svg.classList.remove("drawing"); return; }    // nothing to draw (px() asks for a layout)
     const px = this.px();
     if (DRAW_TOOLS.has(tool)) {
       // the whole picture catches the pointer: drag a box, or click pen points

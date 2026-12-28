@@ -17,10 +17,12 @@ export class Store {
     this.saveTimer = null;
     this.saving = null;
     this.dirty = false;
+    this.version = 0;
   }
 
   on(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); return () => this.listeners.get(type).delete(fn); }
-  emit(type, data) { for (const fn of this.listeners.get(type) || []) { try { fn(data); } catch (e) { console.error(e); } } }
+  // version: counts the changes, for things worked out from the project and kept until it changes
+  emit(type, data) { if (type === "change" || type === "load") this.version++; for (const fn of this.listeners.get(type) || []) { try { fn(data); } catch (e) { console.error(e); } } }
 
   get fps() { return this.project?.settings.fps || 25; }
   track(kind) { return this.project?.tracks.find((t) => t.kind === kind); }
@@ -46,7 +48,7 @@ export class Store {
     if (before === after) return;
     if (undo) this.pushHistory(before, label);
     this.dirty = true;
-    this.emit("change", {});
+    this.emit("change", undo ? {} : { live: true });      // live: a step of a drag (lazy.js, viewer.js)
     this.scheduleSave();
   }
 

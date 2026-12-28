@@ -1,5 +1,5 @@
 // Source monitor (mark In/Out on a file, then insert or overwrite it into the sequence), the Program
-// monitor's scrub bar, Lumetri Scopes (waveform, RGB parade, vectorscope, histogram) and the Audio
+// monitor's scrub bar, colour scopes (waveform, RGB parade, vectorscope, histogram) and the Audio
 // Track Mixer.
 import { cf } from "./ui.js";
 import { h } from "./dialogs.js";
@@ -9,6 +9,8 @@ import { fmtTC } from "./timeline.js";
 import { overwrite, newClipId } from "./store.js";
 import { rippleOpen, MARK_COLORS } from "./edit.js";
 import { attach, resume } from "./meter.js";
+import { lazyPanel } from "./lazy.js";
+import { drawScopes, SCOPE_W, SCOPE_H } from "./scopedraw.js";
 
 // ---------- a scrub bar: playhead, In/Out, markers ----------
 export class ScrubBar {
@@ -143,7 +145,7 @@ export class SourceMonitor {
   }
 }
 
-// ---------- Lumetri Scopes ----------
+// ---------- Color scopes ----------
 export class Scopes {
   constructor(el, { source, visible }) {
     this.el = el; this.source = source; this.visible = visible;
@@ -152,73 +154,35 @@ export class Scopes {
     el.append(h("div", { class: "scopes" },
       h("div", { class: "scope-bar" }, h("span", { class: "dim" }, t("scopesHelp"))),
       h("div", { class: "scope-grid" }, ...this.cvs.map((c, i) => h("div", { class: "scope-cell" }, h("span", { class: "scope-name" }, t(["sWaveform", "sParade", "sVector", "sHisto"][i])), c)))));
-    this.small = document.createElement("canvas"); this.small.width = 256; this.small.height = 144;
-    this.last = 0;
+    this.last = 0; this.busy = false; this.again = false;
+    try {
+      const w = new Worker(new URL("./scopeworker.js", import.meta.url), { type: "module" });
+      const off = this.cvs.map((c) => c.transferControlToOffscreen());
+      w.postMessage({ cvs: off }, off);
+      w.onmessage = () => { this.busy = false; if (this.again) { this.again = false; this.update(true); } };
+      w.onerror = (e) => console.warn("scopes", e.message);
+      this.worker = w;
+    } catch { this.small = document.createElement("canvas"); this.small.width = SCOPE_W; this.small.height = SCOPE_H; }
   }
   update(force = false) {
     if (!this.visible()) return;
     const now = performance.now();
     if (!force && now - this.last < 120) return;
+    // one picture at a time; the last one asked for is always drawn
+    if (this.busy) { this.again = true; return; }
     this.last = now;
     const src = this.source();
-    if (!src || !src.width) return;
+    const w = src?.videoWidth || src?.width;
+    if (!w) return;
+    const font = cf("9px 'Segoe UI', sans-serif");
+    if (this.worker) {
+      this.busy = true;
+      createImageBitmap(src, { resizeWidth: SCOPE_W, resizeHeight: SCOPE_H }).then((pic) => this.worker.postMessage({ pic, font }, [pic])).catch(() => { this.busy = false; });
+      return;
+    }
     const sg = this.small.getContext("2d", { willReadFrequently: true });
-    sg.drawImage(src, 0, 0, 256, 144);
-    const d = sg.getImageData(0, 0, 256, 144).data;
-    this.waveform(d, false); this.waveform(d, true); this.vector(d); this.histo(d);
-  }
-  grid(g, W, H, lines) {
-    g.fillStyle = "#0b0b0b"; g.fillRect(0, 0, W, H);
-    g.strokeStyle = "#262626"; g.lineWidth = 1; g.font = cf("9px 'Segoe UI', sans-serif"); g.fillStyle = "#555";
-    for (const v of lines) { const y = H - (v / 100) * H; g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke(); g.fillText(String(v), 2, Math.max(9, y - 2)); }
-  }
-  waveform(d, parade) {
-    const c = this.cvs[parade ? 1 : 0], g = c.getContext("2d"), W = c.width, H = c.height;
-    this.grid(g, W, H, [0, 25, 50, 75, 100]);
-    const img = g.getImageData(0, 0, W, H), o = img.data;
-    const plot = (x, v, rgb) => { const y = H - 1 - Math.round(v * (H - 1)); const i = (y * W + x) * 4; o[i] = Math.min(255, o[i] + rgb[0]); o[i + 1] = Math.min(255, o[i + 1] + rgb[1]); o[i + 2] = Math.min(255, o[i + 2] + rgb[2]); };
-    for (let y = 0; y < 144; y++) for (let x = 0; x < 256; x++) {
-      const i = (y * 256 + x) * 4, r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255;
-      if (!parade) plot(Math.floor((x / 256) * W), 0.2126 * r + 0.7152 * gg + 0.0722 * b, [40, 70, 40]);
-      else { const third = W / 3, px = Math.floor((x / 256) * third); plot(px, r, [70, 18, 18]); plot(Math.floor(px + third), gg, [18, 70, 18]); plot(Math.floor(px + 2 * third), b, [25, 35, 90]); }
-    }
-    g.putImageData(img, 0, 0);
-  }
-  vector(d) {
-    const c = this.cvs[2], g = c.getContext("2d"), W = c.width, H = c.height, R = H / 2 - 8, cx = W / 2, cy = H / 2;
-    g.fillStyle = "#0b0b0b"; g.fillRect(0, 0, W, H);
-    g.strokeStyle = "#2a2a2a"; g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
-    // targets for the 75% colour bars, and the skin tone line
-    const uv = (r, gg, b) => [-0.1146 * r - 0.3854 * gg + 0.5 * b, 0.5 * r - 0.4542 * gg - 0.0458 * b];
-    g.font = cf("9px 'Segoe UI', sans-serif"); g.fillStyle = "#666";
-    for (const [n, col] of [["R", [0.75, 0, 0]], ["Mg", [0.75, 0, 0.75]], ["B", [0, 0, 0.75]], ["Cy", [0, 0.75, 0.75]], ["G", [0, 0.75, 0]], ["Yl", [0.75, 0.75, 0]]]) {
-      const [u, v] = uv(...col); const x = cx + u * 2 * R, y = cy - v * 2 * R; g.strokeStyle = "#555"; g.strokeRect(x - 4, y - 4, 8, 8); g.fillText(n, x + 6, y + 3);
-    }
-    g.strokeStyle = "#4a3a2a"; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(-2.15) * R, cy + Math.sin(-2.15) * R); g.stroke();
-    const img = g.getImageData(0, 0, W, H), o = img.data;
-    for (let i = 0; i < d.length; i += 8) {
-      const r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255;
-      const [u, v] = uv(r, gg, b);
-      const x = Math.round(cx + u * 2 * R), y = Math.round(cy - v * 2 * R);
-      if (x < 0 || y < 0 || x >= W || y >= H) continue;
-      const k = (y * W + x) * 4;
-      o[k] = Math.min(255, o[k] + 30 + r * 40); o[k + 1] = Math.min(255, o[k + 1] + 30 + gg * 40); o[k + 2] = Math.min(255, o[k + 2] + 30 + b * 40);
-    }
-    g.putImageData(img, 0, 0);
-  }
-  histo(d) {
-    const c = this.cvs[3], g = c.getContext("2d"), W = c.width, H = c.height;
-    g.fillStyle = "#0b0b0b"; g.fillRect(0, 0, W, H);
-    const bins = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
-    for (let i = 0; i < d.length; i += 4) { bins[0][d[i]]++; bins[1][d[i + 1]]++; bins[2][d[i + 2]]++; }
-    const max = Math.max(1, ...bins.map((b) => Math.max(...b.slice(2, 254))));
-    g.globalCompositeOperation = "lighter";
-    ["#c0392b", "#27ae60", "#2f6fd6"].forEach((col, ch) => {
-      g.fillStyle = col; g.beginPath(); g.moveTo(0, H);
-      for (let i = 0; i < 256; i++) g.lineTo((i / 255) * W, H - Math.min(1, bins[ch][i] / max) * (H - 6));
-      g.lineTo(W, H); g.closePath(); g.globalAlpha = 0.65; g.fill(); g.globalAlpha = 1;
-    });
-    g.globalCompositeOperation = "source-over";
+    sg.drawImage(src, 0, 0, SCOPE_W, SCOPE_H);
+    drawScopes(this.cvs, sg.getImageData(0, 0, SCOPE_W, SCOPE_H).data, font);
   }
 }
 
@@ -226,7 +190,7 @@ export class Scopes {
 export class AudioMixer {
   constructor(el, store) {
     this.el = el; this.store = store; this.editing = false;
-    store.on("change", () => { if (!this.editing) this.render(); });
+    lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
   }
   render() {
     const p = this.store.project, el = this.el;

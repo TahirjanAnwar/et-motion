@@ -10,6 +10,7 @@ import { newClipId, overwrite } from "./store.js";
 import { fmtTC } from "./timeline.js";
 import { MARK_COLORS, marksCsv } from "./edit.js";
 import { hoverScrub } from "./hoverscrub.js";
+import { lazyPanel } from "./lazy.js";
 
 const folderOf = (p) => { const parts = String(p || "").split(/[\\/]/); return parts.length > 1 ? parts[parts.length - 2] : ""; };
 const kindIcon = (m) => (m.kind === "audio" ? "audio" : m.kind === "image" ? "image" : m.kind === "model" ? "cube" : "film");
@@ -23,7 +24,18 @@ export class ProjectPanel {
     this.openBin = null;               // the bin shown in the icon view (null: the top)
     this.sels = new Set();             // the selected files (click, Ctrl+click, Shift+click)
     this.shown = [];                   // the files in the order they are listed (for Shift+click)
-    store.on("change", () => { for (const id of [...this.sels]) if (!store.project?.media[id]) this.sels.delete(id); if (this.sel && !store.project?.media[this.sel]) this.sel = null; this.render(); });
+    // drawn again only when the files or bins changed: with many files that is slow, and most changes
+    // (moving a clip, dragging a value) do not touch them
+    const ask = lazyPanel(store, el, () => this.render(), { change: false });
+    let sig = "";
+    store.on("change", () => {
+      let gone = false;
+      for (const id of [...this.sels]) if (!store.project?.media[id]) { this.sels.delete(id); gone = true; }
+      if (this.sel && !store.project?.media[this.sel]) { this.sel = null; gone = true; }
+      const now = this.sig();
+      if (now === sig && !gone) return;
+      sig = now; ask();
+    });
     store.on("load", () => { this.sels.clear(); this.sel = null; });
     el.addEventListener("contextmenu", (e) => {
       if (e.target.closest("input, textarea")) return;
@@ -39,6 +51,12 @@ export class ProjectPanel {
       if (!e.target.closest("[data-media], [data-bin], button, input, .folder, select")) { this.sels.clear(); this.sel = null; this.render(); }
     });
     this.render();
+  }
+
+  // what this panel shows of the project
+  sig() {
+    const p = this.store.project;
+    return p ? JSON.stringify([p.id, p.name, p.bins, p.settings.fps, Object.values(p.media)]) : "";
   }
 
   async importDialog() {
@@ -380,7 +398,8 @@ export class ProjectPanel {
 export class InfoPanel {
   constructor(el, store, { getBinSel }) {
     this.el = el; this.store = store; this.getBinSel = getBinSel;
-    for (const ev of ["change", "select"]) store.on(ev, () => this.render());
+    const ask = lazyPanel(store, el, () => this.render());
+    store.on("select", () => ask());
   }
   render() {
     const p = this.store.project, el = this.el;
@@ -418,7 +437,7 @@ export class InfoPanel {
 export class MarkersPanel {
   constructor(el, store, { getTime, seek, saveFile }) {
     this.el = el; this.store = store; this.getTime = getTime; this.seek = seek; this.saveFile = saveFile;
-    store.on("change", () => { if (!this.editing) this.render(); });
+    lazyPanel(store, el, () => this.render(), { busy: () => this.editing });
   }
   add(at = this.getTime(), extra = {}) {
     const id = "m" + Math.random().toString(16).slice(2, 10);

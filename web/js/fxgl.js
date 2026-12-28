@@ -5,6 +5,7 @@
 // convolution (emboss). Sizes come in pixels of this frame (already scaled from 1080 lines).
 import { FX, fxParams, cropParams, lensK1, blurSigma } from "./effects.js";
 import { WIN_DEFAULT, WIN_SHAPES } from "./grade.js";
+import { startProgram } from "./glprog.js";
 
 const VS = `#version 300 es
 in vec2 pos; out vec2 vt;
@@ -208,20 +209,14 @@ export function passesOf(e, W, H, k) {
 export class FxGL {
   constructor(gl) {
     this.gl = gl;
-    const sh = (type, src) => {
-      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-      return s;
-    };
-    const prog = gl.createProgram();
-    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-    gl.bindAttribLocation(prog, 0, "pos");
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-    this.prog = prog;
+    this.start = startProgram(gl, VS, FS);       // ready() waits for it, when the first effect runs
+    this.fbs = new Map();
+  }
+  ready() {
+    if (this.prog) return;
+    const gl = this.gl, prog = (this.prog = this.start.finish());
     this.u = {};
     for (const n of ["uSrc", "uOrig", "uImg", "uLut", "uLutN", "uEff", "uP0", "uP1", "uRes", "uSeed", "uPoly", "uPolyN"]) this.u[n] = gl.getUniformLocation(prog, n);
-    this.fbs = new Map();
   }
 
   // A frame buffer by name (RGBA, W×H).
@@ -253,6 +248,7 @@ export class FxGL {
     const passes = [];
     for (const e of list) { const ps = e.pass ? [e.pass] : passesOf(e, W, H, k); ps.forEach((q, i) => passes.push({ ...q, first: i === 0 })); }
     if (!passes.length) return input;
+    this.ready();
     gl.useProgram(this.prog);
     gl.viewport(0, 0, W, H);
     gl.uniform2f(this.u.uRes, W, H);

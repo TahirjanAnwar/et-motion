@@ -139,9 +139,10 @@ export class MaskOverlay {
     const { W, H } = this.size();
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     svg.style.display = "";
-    const px = this.px();
     const pen = maskState.pen, pc = pen && this.clip(pen.clipId);
     svg.classList.toggle("drawing", !!pc);
+    if (!pc && !maskState.maskId) return;
+    const px = this.px();
     if (pc) { this.drawPen(pc, px); return; }
     const c = this.clip();
     const m0 = c && (c.masks || []).find((m) => m.id === maskState.maskId);

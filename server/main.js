@@ -27,6 +27,7 @@ import { skyPreset, pictureInfo, SKY_IDS } from "./skies.js";
 import * as util from "./util.js";
 import { checkUpdate, installUpdate, afterUpdate } from "./updater.js";
 import { places, fileThumb, fileLength, copyMedia } from "./importer.js";
+import { pipeline } from "node:stream";
 
 // ---------- options ----------
 const argv = process.argv.slice(2);
@@ -95,13 +96,17 @@ function sendFile(req, res, file, { cache = "no-cache" } = {}) {
     end = Math.min(end, st.size - 1);
     res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${st.size}`, "Content-Length": end - start + 1 });
     if (req.method === "HEAD") return res.end();
-    fs.createReadStream(file, { start, end }).pipe(res);
+    send(fs.createReadStream(file, { start, end, highWaterMark: PIECE }), res);
   } else {
     res.writeHead(200, { ...headers, "Content-Length": st.size });
     if (req.method === "HEAD") return res.end();
-    fs.createReadStream(file).pipe(res);
+    send(fs.createReadStream(file, { highWaterMark: PIECE }), res);
   }
 }
+// 1 MB pieces (Node's 64 KB make a disk jump about when several clips are read at once), and the file is
+// closed when the page stops reading, as it does at every jump in a video.
+const PIECE = 1 << 20;
+const send = (from, res) => pipeline(from, res, () => {});
 
 const isLocal = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
 

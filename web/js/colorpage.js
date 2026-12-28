@@ -53,7 +53,8 @@ export class ColorPage {
     this.el = { strip: document.getElementById("cstrip"), nodes: document.getElementById("cnodes"), tools: document.getElementById("ctools"), gallery: document.getElementById("gallery") };
     this.svg = s("svg", { class: "trk-ov cp-ov" });
     this.viewer.wrap.append(this.svg);
-    const all = () => this.renderAll();
+    // (its strip is on the VFX page too; on the other pages there is nothing of it to draw)
+    const all = () => { if (this.stripOn()) this.renderAll(); else this.drawOverlay(); };
     this.store.on("select", () => { this.nodeSels.clear(); all(); });
     this.store.on("change", () => { if (!this.editing) all(); else this.drawOverlay(); });
     this.store.on("load", () => { this.nodeSel = null; this.nodeSels.clear(); this.wipe = null; all(); });

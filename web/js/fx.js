@@ -71,9 +71,33 @@ export function lightParams(clip) {
   return { ...base, ...(clip.light || {}) };
 }
 
+// Pictures of lights drawn ahead (lightworker.js) by what they show: the light's settings and the moment.
+const lightPics = new Map(), LIGHT_KEEP = 120;
+export const lightKey = (L, p) => JSON.stringify(L) + "@" + p.toFixed(4);
+export const hasLight = (key) => lightPics.has(key);
+export function putLight(key, pic) {
+  lightPics.set(key, pic);
+  if (lightPics.size > LIGHT_KEEP) { const [k, old] = lightPics.entries().next().value; old.close?.(); lightPics.delete(k); }
+}
+// The moments of a light clip on the timeline's frames: [{key, L, p}]
+export function lightMoments(clip, fps) {
+  const L = lightParams(clip), out = [], n = Math.max(1, Math.round(clip.dur * fps));
+  for (let i = 0; i < n; i++) { const p = Math.min(1, i / fps / clip.dur); out.push({ key: lightKey(L, p), L, p }); }
+  return out;
+}
+
 // Draws one light (p = 0..1 through the effect) into ctx at W x H.
 export function drawLight(ctx, W, H, clip, p) {
   const L = lightParams(clip);
+  const pic = lightPics.get(lightKey(L, p)) || lightPicture(L, p);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(pic, 0, 0, W, H);
+  ctx.restore();
+}
+
+// The small picture of a light (LW x LH, straight alpha).
+export function lightPicture(L, p) {
   const pal = PALETTES[L.pal] || PALETTES.warm;
   if (!lightCanvas) { lightCanvas = makeCanvas(LW, LH); lightOut = makeCanvas(LW, LH); }
   const g = lightCanvas.getContext("2d", { willReadFrequently: true });
@@ -149,10 +173,7 @@ export function drawLight(ctx, W, H, clip, p) {
     }
   }
   lightOut.getContext("2d").putImageData(img, 0, 0);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(lightOut, 0, 0, W, H);
-  ctx.restore();
+  return lightOut;
 }
 
 // ---------- titles ----------
